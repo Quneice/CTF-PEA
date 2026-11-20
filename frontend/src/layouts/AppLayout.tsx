@@ -11,7 +11,7 @@ const NAV_ITEMS = [
   { to: '/chat', label: '对话', icon: MessageSquare, end: false },
   { to: '/tasks', label: '任务', icon: ListChecks, end: false },
   { to: '/findings', label: '漏洞发现', icon: Bug, end: false },
-  { to: '/settings', label: '设置', icon: Settings, end: false },
+  { to: '/settings/llm', label: 'LLM 配置', icon: Settings, end: false },
 ] as const;
 
 /**

@@ -4,6 +4,7 @@ import ChatPage from '@/pages/ChatPage';
 import DashboardPage from '@/pages/DashboardPage';
 import FindingsPage from '@/pages/FindingsPage';
 import LoginPage from '@/pages/LoginPage';
+import LlmSettingsPage from '@/pages/LlmSettingsPage';
 import TaskDetailPage from '@/pages/TaskDetailPage';
 import SetupPage from '@/pages/SetupPage';
 import TasksPage from '@/pages/TasksPage';
@@ -55,6 +56,7 @@ export default function AppRoutes() {
         <Route path="/tasks" element={<TasksPage />} />
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
         <Route path="/findings" element={<FindingsPage />} />
+        <Route path="/settings/llm" element={<LlmSettingsPage />} />
         {/* Phase 2 起挂上游其余页面路径 */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
