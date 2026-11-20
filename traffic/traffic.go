@@ -387,6 +387,12 @@ func (t *Traffic) Start() error { return t.proxy.Start() }
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
 // shutdown for — the next deletion resumes it.
 func (t *Traffic) Close() error {
+	// Stop the mitm listener first: without this the proxy port stays bound
+	// until process exit (upstream never noticed because main exits right
+	// after Close; the desktop shell keeps the process alive past shutdown).
+	if t.proxy != nil {
+		_ = t.proxy.Close()
+	}
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}

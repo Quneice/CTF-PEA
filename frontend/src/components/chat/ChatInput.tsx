@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Send, Square } from 'lucide-react';
 
 // 输入框:Enter 发送,Shift+Enter 换行;running 时提供停止按钮。
+// onSend 返回 false(发送被拒/失败)时保留输入,避免用户文本被吞。
 export default function ChatInput({
   disabled,
   running,
@@ -10,7 +11,7 @@ export default function ChatInput({
 }: {
   disabled?: boolean;
   running: boolean;
-  onSend: (text: string) => void;
+  onSend: (text: string) => boolean | Promise<boolean>;
   onStop: () => void;
 }) {
   const [text, setText] = useState('');
@@ -18,8 +19,14 @@ export default function ChatInput({
   const submit = () => {
     const t = text.trim();
     if (!t) return;
-    onSend(t);
-    setText('');
+    const r = onSend(t);
+    if (r && typeof r === 'object' && typeof r.then === 'function') {
+      void Promise.resolve(r).then((ok) => {
+        if (ok) setText('');
+      });
+    } else if (r) {
+      setText('');
+    }
   };
 
   return (

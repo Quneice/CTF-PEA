@@ -39,9 +39,12 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	// 2) 进程内启动 ARTEX server(SQLite + 禁自更新)。
+	// KeyDir 独立于工作区根:工作区可被 /api/workspace/* 浏览/下载,
+	// JWT 签名密钥放里面等于可被拉走铸造永久 token(上游同款约束)。
 	handle, err := desktop.Boot(ctx, desktop.BootOptions{
 		Addr:      desktop.Addr(),
 		DataDir:   desktop.DataDir(),
+		KeyDir:    desktop.KeyDir(),
 		ProxyAddr: desktop.ProxyAddr(),
 		SkillDir:  skillsDir,
 	})

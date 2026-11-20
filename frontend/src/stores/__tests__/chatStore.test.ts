@@ -170,4 +170,43 @@ describe("useChatStore.send / stop / result", () => {
     await useChatStore.getState().stop();
     expect(String(fetchMock.mock.calls[0][0])).toContain("/api/tasks/7/chat/stop");
   });
+
+  it("rule 模式(200 mode:rule)→ running 保持 false,输入不冻结", async () => {
+    // 首次启动未配 LLM 即此路径:同步 200 返回,服务端只会发 text 事件,永不发 result。
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/chat/status")) return Promise.resolve(jsonResponse(200, { running: false }));
+      if (url.includes("/exploration/activity?")) return Promise.resolve(jsonResponse(200, { items: [], cursor: 0 }));
+      if (url.endsWith("/api/chat?task=7")) {
+        return Promise.resolve(jsonResponse(200, { reply: "规则回复", mode: "rule" }));
+      }
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
+    await useChatStore.getState().open("7");
+    const ok = await useChatStore.getState().send("你好");
+    expect(ok).toBe(true);
+    expect(useChatStore.getState().running).toBe(false);
+  });
+
+  it("LLM 轮出错(text + is_error)→ running 复位", async () => {
+    wire();
+    await useChatStore.getState().open("7");
+    await useChatStore.getState().send("x");
+    expect(useChatStore.getState().running).toBe(true);
+    EventSourceStub.last!.onmessage?.({
+      data: activity(9, "mainagent", "text", { is_error: true, summary: "（主 Agent 出错：bad key）" }),
+    } as MessageEvent);
+    expect(useChatStore.getState().running).toBe(false);
+  });
+
+  it("stop 成功 → running 复位(服务端已清 busy,前端不冻结)", async () => {
+    wire();
+    await useChatStore.getState().open("7");
+    await useChatStore.getState().send("x");
+    expect(useChatStore.getState().running).toBe(true);
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValue(jsonResponse(200, {}));
+    await useChatStore.getState().stop();
+    expect(useChatStore.getState().running).toBe(false);
+  });
 });

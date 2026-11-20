@@ -131,20 +131,24 @@ describe("useLlmSettingsStore.activate / remove", () => {
 });
 
 describe("useLlmSettingsStore.test", () => {
-  it("POST /api/llm/test → ok 返回 true", async () => {
+  it("POST /api/llm/test → 200 {ok:true} 才算成功;body 带 provider=format", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { ok: true, reply: "hi" }));
     const ok = await useLlmSettingsStore.getState().test({
       name: "t",
-      format: "openai",
+      format: "openai-responses",
       model: "m",
       apiKey: "k",
     });
     expect(ok).toBe(true);
     expect(String(fetchMock.mock.calls[0][0])).toContain("/api/llm/test");
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    // 服务端 agent.ConfigFrom(req.Provider,…) 按 provider 选线协议;缺省会落
+    // anthropic——openai 系配置必传 provider 才能测对端点。
+    expect(body.provider).toBe("openai-responses");
   });
 
-  it("测试失败 → 返回 false 且 error 带服务端消息", async () => {
-    fetchMock.mockResolvedValue(jsonResponse(400, { error: "provider init failed: bad key", code: "http_400" }));
+  it("真实契约:失败是 200 {ok:false,error:…} → 返回 false 且 error 带服务端消息", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: false, error: "provider init failed: bad key" }));
     const ok = await useLlmSettingsStore.getState().test({
       name: "t",
       format: "openai",
@@ -153,5 +157,19 @@ describe("useLlmSettingsStore.test", () => {
     });
     expect(ok).toBe(false);
     expect(useLlmSettingsStore.getState().error).toContain("provider init failed");
+  });
+
+  it("编辑已有 profile 时 body 带 profile_id(服务端据此回退已存 key)", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true, reply: "hi" }));
+    await useLlmSettingsStore.getState().test({
+      id: "5",
+      name: "t",
+      format: "openai",
+      model: "m",
+      apiKey: "",
+      hasStoredKey: true,
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.profile_id).toBe(5);
   });
 });

@@ -6,6 +6,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,35 +19,50 @@ import (
 type BootOptions struct {
 	Addr      string // 后端监听地址(127.0.0.1:18787)
 	DataDir   string // 数据目录(%APPDATA%/artex-desktop)
+	KeyDir    string // JWT 密钥目录(必须在工作区根之外,防 /api/workspace 拉走;空=沿用 DataDir)
 	ProxyAddr string // 流量代理地址("127.0.0.1:18788";空串禁用)
 	SkillDir  string // skills 解压目录
 }
 
 // BootHandle 表示一次成功启动的 server 实例。
 type BootHandle struct {
-	addr string
-	srv  *server.Server
-	http *http.Server
+	cancel context.CancelFunc
+	addr   string
+	srv    *server.Server
+	mgr    *server.Manager
+	http   *http.Server
 }
 
 // Addr 返回实际监听地址。
 func (h *BootHandle) Addr() string { return h.addr }
 
-// Stop 优雅停止:http.Server.Shutdown 使上游 srv 的 handler 请求自然结束,
-// 再经 srv.Close/mgr.Close(boot 内部以 goroutine 注册在 http.Server 关闭链之后)。
+// Stop 优雅停止,顺序照搬上游 main:先取消运行上下文(中止 agent/任务,
+// AbortShutdown 语义由 cancel 无 cause 近似),再 http.Server.Shutdown 排空
+// 在途请求,最后 srv.Close → mgr.Close(关代理/SQLite)。
 func (h *BootHandle) Stop(timeout time.Duration) error {
+	h.cancel()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	err := h.http.Shutdown(ctx)
-	// 给 srv.Close / mgr.Close 留出执行窗口(上游由 main 的 defer 链完成)。
-	time.Sleep(200 * time.Millisecond)
+	h.srv.Close()
+	if merr := h.mgr.Close(); err == nil {
+		err = merr
+	}
 	return err
 }
 
 // Boot 启动 ARTEX server 并开始监听。返回的 handle 用 Stop 停止。
+// 同步预绑定端口:被占时立即报错,而不是壳报 ready 后所有请求失败。
 func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 	if err := os.MkdirAll(opts.DataDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	keyDir := opts.KeyDir
+	if keyDir == "" {
+		keyDir = opts.DataDir
+	}
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create key dir: %w", err)
 	}
 	// SQLite DSN 经 env 注入:上游 NewManager 内部走 pgdb.DSN() 的 env 分支,
 	// 避免 diff 上游 manager.go。
@@ -57,19 +73,31 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 		return nil, fmt.Errorf("NewManager: %w", err)
 	}
 
-	srv := server.New(ctx, mgr, opts.SkillDir, opts.DataDir, opts.DataDir)
+	// 派生可取消 ctx:上游由信号触发 shutdown(AbortShutdown);桌面由 Stop 触发。
+	runCtx, cancel := context.WithCancel(ctx)
+	srv := server.New(runCtx, mgr, opts.SkillDir, opts.DataDir, keyDir)
+
+	ln, err := net.Listen("tcp", opts.Addr)
+	if err != nil {
+		cancel()
+		if cerr := mgr.Close(); cerr != nil {
+			err = fmt.Errorf("%w (close manager: %v)", err, cerr)
+		}
+		return nil, fmt.Errorf("listen %s: %w", opts.Addr, err)
+	}
+
 	httpSrv := &http.Server{
 		Addr:    opts.Addr,
 		Handler: srv.Handler(),
 	}
 	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			// 监听失败(端口被占等)记录到日志;壳的连接态页会呈现不可用。
-			fmt.Println("[desktop] listen:", err)
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			// Serve 期的意外错误记录到日志;壳的连接态页会呈现不可用。
+			fmt.Println("[desktop] serve:", err)
 		}
 	}()
 
-	return &BootHandle{addr: opts.Addr, srv: srv, http: httpSrv}, nil
+	return &BootHandle{cancel: cancel, addr: ln.Addr().String(), srv: srv, mgr: mgr, http: httpSrv}, nil
 }
 
 // sqliteDSN 构造与 db.sqliteFileDSN 相同形态的文件 DSN(避免导出上游包内部)。

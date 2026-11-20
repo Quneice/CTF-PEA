@@ -160,8 +160,12 @@ func sqliteFileDSN(path string) string {
 // busy_timeout 排队,无需上游 PG MVCC 时代的进程内写互斥。
 type DB struct{ *sql.DB }
 
-// ensureDSNPragmas 兜底:调用方给的 DSN 缺 pragma 时补上关键三项。
-// modernc 对重复的 _pragma 参数无害。
+// ensureDSNPragmas 兜底:调用方给的 DSN 缺 pragma 时补上关键四项,
+// 含 _txlock=immediate——WAL 下读后写升级(snapshot conflict)会立即返回
+// SQLITE_BUSY 且 busy_timeout 不生效,immediate 让并发写在 BEGIN 处排队。
+// 持锁从 BEGIN 开始的风险场景(evidence 恢复回调贯穿事务持锁)已由
+// WithInstalledSnapshots 降级为无事务顺序执行而结构性移除。
+// 调用方自带 _txlock 时不强改(尊重显式选择);modernc 对重复 _pragma 无害。
 func ensureDSNPragmas(dsn string) string {
 	need := []string{}
 	if !strings.Contains(dsn, "journal_mode") {

@@ -81,6 +81,21 @@ function bodyOf(input: SaveProfileInput): Record<string, unknown> {
   return body;
 }
 
+/** /api/llm/test 的请求体:provider(线协议选择)+ profile_id(已存 key 回退)。 */
+function testBodyOf(input: SaveProfileInput): Record<string, unknown> {
+  const body = bodyOf(input);
+  // 服务端 agent.ConfigFrom(req.Provider,…) 按 provider 选线协议;缺省会落
+  // anthropic,openai 系配置必须显式传 provider。
+  body.provider = input.format;
+  // 编辑已存 profile 时传 profile_id:api_key 留空时服务端从 DB 取已存 key 测试。
+  if (input.id != null) body.profile_id = Number(input.id);
+  delete body.id;
+  delete body.name;
+  delete body.streaming;
+  delete body.rate_per_second;
+  return body;
+}
+
 export const useLlmSettingsStore = create<LlmSettingsState>()((set, get) => ({
   profiles: [],
   loading: false,
@@ -146,8 +161,15 @@ export const useLlmSettingsStore = create<LlmSettingsState>()((set, get) => ({
   test: async (input) => {
     set({ error: null });
     try {
-      await api("/api/llm/test", { method: "POST", body: JSON.stringify(bodyOf(input)) });
-      return true;
+      // 真实契约:失败也返回 200,body 里 ok:false + error 文本;HTTP 层错误
+      // 只在请求格式坏掉时出现。成功与否以 body.ok 为准。
+      const res = await api<{ ok?: boolean; error?: string; reply?: string }>("/api/llm/test", {
+        method: "POST",
+        body: JSON.stringify(testBodyOf(input)),
+      });
+      if (res.ok === true) return true;
+      set({ error: res.error || "测试失败" });
+      return false;
     } catch (e) {
       set({ error: e instanceof ApiError ? e.message : "测试失败" });
       return false;

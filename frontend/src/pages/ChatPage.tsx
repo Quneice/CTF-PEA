@@ -74,7 +74,7 @@ export default function ChatPage() {
           <ChatInput
             disabled={!taskId}
             running={running}
-            onSend={(t) => void send(t)}
+            onSend={(t) => send(t)}
             onStop={() => void stop()}
           />
         </>

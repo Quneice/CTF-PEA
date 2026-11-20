@@ -70,9 +70,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
     if (!m) return;
     const state = get();
     if (state.messages.some((x) => x.seq >= m.seq)) return; // 重连补播重叠 → 按 seq 去重
+    // 一轮结束的信号:result(正常完成)或 is_error 的 text(主 Agent 出错,
+    // 上游不发 result)。二者都把 running 复位,否则输入永久冻结。
+    const turnOver = m.kind === "result" || (m.isError && m.kind === "text");
     set({
       messages: [...state.messages, m],
-      running: m.kind === "result" ? false : state.running,
+      running: turnOver ? false : state.running,
     });
   };
 
@@ -109,8 +112,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (!taskId || running) return false;
       set({ error: null });
       try {
-        await api(`/api/chat?task=${taskId}`, { method: "POST", body: JSON.stringify({ message: text }) });
-        set({ running: true });
+        const res = await api<{ mode?: string }>(`/api/chat?task=${taskId}`, {
+          method: "POST",
+          body: JSON.stringify({ message: text }),
+        });
+        // mode=rule(未配 LLM)是同步完成的一轮:服务端只发 text 事件、永不发
+        // result——置 running 会永久冻结输入。202/llm 模式才有异步流要等。
+        if (res.mode === "rule") {
+          set({ running: false });
+        } else {
+          set({ running: true });
+        }
         return true;
       } catch (e) {
         set({ error: e instanceof ApiError ? e.message : "发送失败" });
@@ -123,6 +135,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (!taskId) return;
       try {
         await api(`/api/tasks/${taskId}/chat/stop`, { method: "POST" });
+        // 服务端在 cancel 后即清 chatBusy;流上不会再有 result 事件,
+        // 前端同步复位,避免输入冻结(新一轮 send 由 409 守护兜底)。
+        set({ running: false });
       } catch (e) {
         set({ error: e instanceof ApiError ? e.message : "停止失败" });
       }

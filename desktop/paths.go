@@ -48,5 +48,25 @@ func Addr() string { return defaultAddr }
 // ProxyAddr 返回流量记录代理默认监听地址。
 func ProxyAddr() string { return defaultProxyAddr }
 
+// KeyDir 返回 JWT 签名密钥目录(%APPDATA%/artex-desktop-keys)。
+// 必须在工作区根(DataDir,可被 /api/workspace/* 浏览/下载)之外——
+// 密钥放里面等于任何已登录会话(含读了恶意目标内容的 agent)可拉走
+// 铸造永久 token。与 DataDir 平级,卸载/重置时一并删除。
+func KeyDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		if exe, e := os.Executable(); e == nil {
+			base = filepath.Dir(exe)
+		} else {
+			base = "."
+		}
+	}
+	dir := filepath.Join(base, appDirName+"-keys")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return dir
+	}
+	return dir
+}
+
 // SQLitePath 返回主数据库文件路径。
 func SQLitePath() string { return filepath.Join(DataDir(), "artex.db") }

@@ -25,11 +25,13 @@ var (
 const findingEvidenceLockKey int64 = 7337741004
 
 // WithEvidenceTx 在归档/证据的复合事务里运行 fn。
-// SQLite 桌面版注意:DSN 不得使用 txlock=immediate——否则本事务从 BEGIN 起
-// 持有写锁并贯穿整个恢复回调,与池内其他连接的写入互相 BUSY 死锁(WAL 下
-// deferred 事务只在真正写入时取写锁,足以保证一致性)。
+// SQLite 桌面版:DSN 带 _txlock=immediate(见 ensureDSNPragmas),本事务从
+// BEGIN 起持写锁——回调里的文件操作(证据落盘/归档拷贝)期间其他写入会在
+// BEGIN 处排队(busy_timeout 兜底)。曾导致死锁的场景是恢复回调
+// (WithInstalledSnapshots)贯穿本事务并另开池连接写入,该路径已降级为
+// 无事务顺序执行,持锁链路不复存在;新增 WithEvidenceTx 回调时不得在其中
+// 再开池连接写入(会自锁)。
 func (d *DB) WithEvidenceTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	// 主池 + immediate:并发写由 busy_timeout 串行化(桌面单用户,竞争极短)。
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
