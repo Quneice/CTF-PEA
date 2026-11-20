@@ -18,7 +18,7 @@
 | 禁用在线自更新 | `server/update*.go`、selfupdate 调用路径 | 防止官方构建覆盖二开版 |
 | 前端嵌入 | `server/webui_embed.go` | Wails 自带 assetserver 承载,此路径不再使用 |
 | 数据目录桌面化 | `config/` | `%APPDATA%/artex-desktop` |
-| skills 内嵌解压 | `desktop/` | 新增适配层 |
+| skills 内嵌解压 | `desktop/skills/`(自仓库根移入)| 新增适配层,首启解压到 `%APPDATA%/artex-desktop/skills` |
 | 增量 API | `server/desktop_extras.go` | 新文件,不动存量端点契约 |
 
 ## 上游合并方法
