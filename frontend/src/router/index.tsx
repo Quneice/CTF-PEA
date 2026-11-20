@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import AppLayout from '@/layouts/AppLayout';
 import ChatPage from '@/pages/ChatPage';
 import DashboardPage from '@/pages/DashboardPage';
+import FindingsPage from '@/pages/FindingsPage';
 import LoginPage from '@/pages/LoginPage';
 import TaskDetailPage from '@/pages/TaskDetailPage';
 import SetupPage from '@/pages/SetupPage';
@@ -53,6 +54,7 @@ export default function AppRoutes() {
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/tasks" element={<TasksPage />} />
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
+        <Route path="/findings" element={<FindingsPage />} />
         {/* Phase 2 起挂上游其余页面路径 */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

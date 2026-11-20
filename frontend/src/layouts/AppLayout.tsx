@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { NavLink, Navigate, Outlet } from 'react-router-dom';
-import { LayoutDashboard, ListChecks, MessageSquare, Moon, PanelLeftClose, PanelLeftOpen, Settings, ShieldAlert, Sun } from 'lucide-react';
+import { Bug, LayoutDashboard, ListChecks, MessageSquare, Moon, PanelLeftClose, PanelLeftOpen, Settings, ShieldAlert, Sun } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useUiStore } from '@/stores/useUiStore';
 
@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { to: '/', label: '仪表盘', icon: LayoutDashboard, end: true },
   { to: '/chat', label: '对话', icon: MessageSquare, end: false },
   { to: '/tasks', label: '任务', icon: ListChecks, end: false },
+  { to: '/findings', label: '漏洞发现', icon: Bug, end: false },
   { to: '/settings', label: '设置', icon: Settings, end: false },
 ] as const;
 
