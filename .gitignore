@@ -24,9 +24,10 @@ web/public/demo-version.json
 *.swp
 *.swo
 
-# docs(二开保留 FORK 说明与计划文档,其余忽略)
+# docs(二开保留 FORK 说明、发布说明与计划文档,其余忽略)
 /docs/*
 !/docs/FORK.md
+!/docs/RELEASE.md
 !/docs/superpowers/
 
 # os
