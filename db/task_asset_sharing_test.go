@@ -1,7 +1,6 @@
 package db
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 )
@@ -51,14 +50,7 @@ func TestTaskAssetSharingLegacyArchiveDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.DeleteTask(task.ID)
-	var raw []byte
-	if err := d.QueryRow(`SELECT row_to_json(t) FROM tasks t WHERE id=$1`, task.ID).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	var row map[string]any
-	if err := json.Unmarshal(raw, &row); err != nil {
-		t.Fatal(err)
-	}
+	row := queryRowMap(t, d, `SELECT * FROM tasks WHERE id=?1`, task.ID)
 	delete(row, "share_global_assets")
 	tx, err := d.Begin()
 	if err != nil {
@@ -69,7 +61,7 @@ func TestTaskAssetSharingLegacyArchiveDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	var enabled bool
-	if err := tx.QueryRow(`SELECT share_global_assets FROM tasks WHERE id=$1`, task.ID).Scan(&enabled); err != nil {
+	if err := tx.QueryRow(`SELECT share_global_assets FROM tasks WHERE id=?1`, task.ID).Scan(&enabled); err != nil {
 		t.Fatal(err)
 	}
 	if enabled {

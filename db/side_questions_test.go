@@ -208,7 +208,7 @@ func TestSideMemoryClearRace(t *testing.T) {
 		}()
 		wg.Wait()
 		var raw []byte
-		if err = d.QueryRow(`SELECT memory FROM side_question_sessions WHERE session_key=$1`, s.Parent.Key()).Scan(&raw); err != nil || string(raw) != "{}" {
+		if err = d.QueryRow(`SELECT memory FROM side_question_sessions WHERE session_key=?1`, s.Parent.Key()).Scan(&raw); err != nil || string(raw) != "{}" {
 			t.Fatalf("late cache write: %s %v", raw, err)
 		}
 	}
@@ -227,12 +227,41 @@ func TestSideArchiveRowsWithoutNewFields(t *testing.T) {
 	defer tx.Rollback()
 	rows := map[string]json.RawMessage{}
 	for _, table := range []string{"side_question_sessions", "side_question_requests"} {
-		var raw []byte
-		if err = tx.QueryRow(`SELECT json_agg(t) FROM `+table+` t WHERE session_key=$1`, s.Parent.Key()).Scan(&raw); err != nil {
-			t.Fatal(err)
+		// SQLite 无 json_agg:逐行 SELECT *,Go 侧组装。
+		arcRows, err2 := tx.Query(`SELECT * FROM `+table+` WHERE session_key=?1`, s.Parent.Key())
+		if err2 != nil {
+			t.Fatal(err2)
 		}
+		cols, _ := arcRows.Columns()
 		var items []map[string]json.RawMessage
-		if err = json.Unmarshal(raw, &items); err != nil {
+		for arcRows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := arcRows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			item := map[string]json.RawMessage{}
+			for i, c := range cols {
+				switch v := vals[i].(type) {
+				case []byte:
+					item[c] = json.RawMessage(v)
+				case string:
+					b, _ := json.Marshal(v)
+					item[c] = json.RawMessage(b)
+				case nil:
+					item[c] = json.RawMessage("null")
+				default:
+					b, _ := json.Marshal(v)
+					item[c] = json.RawMessage(b)
+				}
+			}
+			items = append(items, item)
+		}
+		arcRows.Close()
+		if err := arcRows.Err(); err != nil {
 			t.Fatal(err)
 		}
 		for _, item := range items {
@@ -244,7 +273,7 @@ func TestSideArchiveRowsWithoutNewFields(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = tx.Exec(`DELETE FROM side_question_sessions WHERE session_key=$1`, s.Parent.Key()); err != nil {
+	if _, err = tx.Exec(`DELETE FROM side_question_sessions WHERE session_key=?1`, s.Parent.Key()); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"side_question_sessions", "side_question_requests"} {
@@ -253,7 +282,7 @@ func TestSideArchiveRowsWithoutNewFields(t *testing.T) {
 		}
 	}
 	var info, memory []byte
-	if err = tx.QueryRow(`SELECT context_info,memory FROM side_question_requests r JOIN side_question_sessions s USING(session_key) WHERE r.id=$1`, e.ID).Scan(&info, &memory); err != nil || string(info) != "{}" || string(memory) != "{}" {
+	if err = tx.QueryRow(`SELECT context_info,memory FROM side_question_requests r JOIN side_question_sessions s USING(session_key) WHERE r.id=?1`, e.ID).Scan(&info, &memory); err != nil || string(info) != "{}" || string(memory) != "{}" {
 		t.Fatalf("legacy defaults: %s %s %v", info, memory, err)
 	}
 }
@@ -336,7 +365,7 @@ func TestSideTaskArchiveVersions(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() {
-				_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+				_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=?1`, task.ID)
 				_ = d.DeleteTask(task.ID)
 			}()
 			iid, err := d.Exploration(task.ExplorationID).AddNode(KindIntent, map[string]any{"summary": "worker"}, 1, "paused", "planner", nil)
@@ -383,7 +412,7 @@ func TestSideTaskArchiveVersions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if archive.FormatVersion != 3 || archive.DataCounts["side_question_sessions"] != 2 || archive.DataCounts["side_question_requests"] != 2 {
+			if archive.FormatVersion != TaskArchiveFormatVersion || archive.DataCounts["side_question_sessions"] != 2 || archive.DataCounts["side_question_requests"] != 2 {
 				t.Fatalf("missing side archive: %+v", archive.DataCounts)
 			}
 			if err = d.CompleteTaskArchive(job.ID, archive, "/tmp/side-fixture.tar.zst", "fixture", 1, 1); err != nil {

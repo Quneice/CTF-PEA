@@ -32,7 +32,7 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = m.pg.DeleteTaskSchedule(schedule.ID) }()
-	if _, err := m.pg.Exec(`UPDATE task_schedules SET status='completed',last_window_key='preserve-window',last_error='preserve-error',last_transition_at=now() WHERE id=$1`, schedule.ID); err != nil {
+	if _, err := m.pg.Exec(`UPDATE task_schedules SET status='completed',last_window_key='preserve-window',last_error='preserve-error',last_transition_at=now() WHERE id=?1`, schedule.ID); err != nil {
 		t.Fatal(err)
 	}
 	original, err := m.pg.GetTaskSchedule(schedule.ID)

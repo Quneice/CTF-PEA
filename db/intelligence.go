@@ -140,8 +140,8 @@ const intelligenceCols = `id,task_id,node_id,kind,title,content,evidence,confide
 // Resolve provenance from the graph, never from a worker's display number.
 // A fact with ambiguous/missing parents deliberately has no exact session link.
 const intelligenceSourceSession = `, COALESCE(
- (SELECT 'intent:' || n.id::text FROM exploration_nodes n WHERE n.id=i.node_id AND n.exploration_id=t.exploration_id AND n.kind='intent'),
- (SELECT 'intent:' || min(n.id)::text FROM exploration_edges e JOIN exploration_nodes n ON n.id=e.src_id AND n.kind='intent'
+ (SELECT 'intent:' || CAST(n.id AS TEXT) FROM exploration_nodes n WHERE n.id=i.node_id AND n.exploration_id=t.exploration_id AND n.kind='intent'),
+ (SELECT 'intent:' || CAST(min(n.id) AS TEXT) FROM exploration_edges e JOIN exploration_nodes n ON n.id=e.src_id AND n.kind='intent'
   WHERE e.dst_id=i.node_id AND e.rel='yields' AND e.exploration_id=t.exploration_id AND n.exploration_id=t.exploration_id HAVING count(*)=1),
  CASE WHEN i.worker='planner' THEN 'plan' ELSE '' END)`
 
@@ -180,7 +180,7 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 	}
 	defer tx.Rollback()
 	var found int64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&found)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id=?1 AND deleted_at IS NULL`, taskID).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrIntelligenceNotFound
 	}
@@ -189,7 +189,7 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 	}
 	var node *int64
 	if nodeID > 0 {
-		err = tx.QueryRowContext(ctx, `SELECT n.id FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id WHERE t.id=$1 AND n.id=$2`, taskID, nodeID).Scan(&found)
+		err = tx.QueryRowContext(ctx, `SELECT n.id FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id WHERE t.id=?1 AND n.id=?2`, taskID, nodeID).Scan(&found)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: 来源节点不属于当前任务", ErrIntelligenceInvalid)
 		}
@@ -200,7 +200,7 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 	}
 	if len(in.AssetIDs) > 0 {
 		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM assets WHERE id=ANY($1::bigint[])`, in.AssetIDs).Scan(&count); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM assets WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))`, jsonIDs(in.AssetIDs)).Scan(&count); err != nil {
 			return nil, err
 		}
 		if count != len(in.AssetIDs) {
@@ -209,7 +209,7 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 	}
 	assets, _ := json.Marshal(in.AssetIDs)
 	item, err := scanIntelligence(tx.QueryRowContext(ctx, `INSERT INTO task_intelligence(task_id,node_id,kind,title,content,evidence,confidence,status,asset_ids,worker,fingerprint)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
  ON CONFLICT(task_id,kind,fingerprint) DO UPDATE SET updated_at=now(),
  evidence=CASE WHEN task_intelligence.confidence='inferred' AND EXCLUDED.confidence='observed' OR task_intelligence.status IN ('unverified','suspected','pending') AND EXCLUDED.status NOT IN ('unverified','suspected','pending') THEN EXCLUDED.evidence ELSE task_intelligence.evidence END,
  confidence=CASE WHEN task_intelligence.confidence='observed' THEN 'observed' ELSE EXCLUDED.confidence END,
@@ -227,8 +227,8 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 // Direct task inheritance is explicit; shared asset membership alone grants no task provenance.
 func intelligenceScope() string {
 	return ` FROM task_intelligence i JOIN tasks t ON t.id=i.task_id AND t.deleted_at IS NULL WHERE
- ($1::bigint=0 OR i.task_id=$1 OR EXISTS(SELECT 1 FROM task_relations r WHERE r.task_id=$1 AND r.source_task_id=i.task_id))
- AND ($2::bigint=0 OR i.asset_ids @> jsonb_build_array($2::bigint))`
+ (CAST(?1 AS INTEGER)=0 OR i.task_id=?1 OR EXISTS(SELECT 1 FROM task_relations r WHERE r.task_id=?1 AND r.source_task_id=i.task_id))
+ AND (CAST(?2 AS INTEGER)=0 OR EXISTS (SELECT 1 FROM json_each(i.asset_ids) je WHERE je.value = CAST(?2 AS INTEGER)))`
 }
 func (d *DB) ListIntelligence(ctx context.Context, f IntelligenceFilter) (*IntelligencePage, error) {
 	if f.Limit <= 0 || f.Limit > 100 {
@@ -261,14 +261,14 @@ func (d *DB) ListIntelligence(ctx context.Context, f IntelligenceFilter) (*Intel
 		return nil, err
 	}
 	// Search titles, content, evidence, and reporters; return the recorded content directly in each row.
-	where := scope + ` AND ($3='' OR kind=$3) AND ($4='' OR i.status=$4) AND ($5='' OR i.title ILIKE '%'||$5||'%' OR i.content ILIKE '%'||$5||'%' OR i.evidence ILIKE '%'||$5||'%' OR i.worker ILIKE '%'||$5||'%')`
+	where := scope + ` AND (?3='' OR kind=?3) AND (?4='' OR i.status=?4) AND (?5='' OR i.title LIKE '%'||?5||'%' OR i.content LIKE '%'||?5||'%' OR i.evidence LIKE '%'||?5||'%' OR i.worker LIKE '%'||?5||'%')`
 	args = append(args, f.Kind, f.Status, f.Query)
 	if err = d.QueryRowContext(ctx, `SELECT count(*)`+where, args...).Scan(&page.Total); err != nil {
 		return nil, err
 	}
 	args = append(args, f.Limit, f.Offset)
 	cols := `i.id,i.task_id,i.node_id,i.kind,i.title,i.content,i.evidence,i.confidence,i.status,i.asset_ids,i.worker,i.created_at,i.updated_at,i.credential_analysis`
-	rows, err = d.QueryContext(ctx, `SELECT `+cols+intelligenceSourceSession+where+` ORDER BY i.id DESC LIMIT $6 OFFSET $7`, args...)
+	rows, err = d.QueryContext(ctx, `SELECT `+cols+intelligenceSourceSession+where+` ORDER BY i.id DESC LIMIT ?6 OFFSET ?7`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +284,7 @@ func (d *DB) ListIntelligence(ctx context.Context, f IntelligenceFilter) (*Intel
 	return page, rows.Err()
 }
 func (d *DB) GetIntelligence(ctx context.Context, id int64) (*Intelligence, error) {
-	item, err := scanIntelligence(d.QueryRowContext(ctx, `SELECT i.id,i.task_id,i.node_id,i.kind,i.title,i.content,i.evidence,i.confidence,i.status,i.asset_ids,i.worker,i.created_at,i.updated_at,i.credential_analysis`+intelligenceSourceSession+` FROM task_intelligence i JOIN tasks t ON t.id=i.task_id AND t.deleted_at IS NULL WHERE i.id=$1`, id), true)
+	item, err := scanIntelligence(d.QueryRowContext(ctx, `SELECT i.id,i.task_id,i.node_id,i.kind,i.title,i.content,i.evidence,i.confidence,i.status,i.asset_ids,i.worker,i.created_at,i.updated_at,i.credential_analysis`+intelligenceSourceSession+` FROM task_intelligence i JOIN tasks t ON t.id=i.task_id AND t.deleted_at IS NULL WHERE i.id=?1`, id), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrIntelligenceNotFound
 	}
@@ -301,7 +301,7 @@ func (d *DB) UpdateIntelligenceStatus(ctx context.Context, taskID, id int64, sta
 	if !ValidIntelligenceStatus(item.Kind, status) {
 		return fmt.Errorf("%w: 状态无效", ErrIntelligenceInvalid)
 	}
-	result, err := d.ExecContext(ctx, `UPDATE task_intelligence SET status=$3,updated_at=now() WHERE id=$1 AND task_id=$2 AND EXISTS(SELECT 1 FROM tasks WHERE tasks.id=$2 AND deleted_at IS NULL)`, id, taskID, status)
+	result, err := d.ExecContext(ctx, `UPDATE task_intelligence SET status=?3,updated_at=now() WHERE id=?1 AND task_id=?2 AND EXISTS(SELECT 1 FROM tasks WHERE tasks.id=?2 AND deleted_at IS NULL)`, id, taskID, status)
 	if err != nil {
 		return err
 	}

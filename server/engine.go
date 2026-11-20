@@ -16,29 +16,25 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE
-// 23503) — e.g. an activity insert whose exploration_id has no parent row.
+// isFKViolation reports whether err is a foreign-key violation (SQLite 787 /
+// PG 23503 等价) — e.g. an activity insert whose exploration_id has no parent row.
 func isFKViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+	return err != nil && strings.Contains(err.Error(), "constraint failed") &&
+		strings.Contains(err.Error(), "FOREIGN KEY")
 }
 
 // dropReason classifies why an activity write was dropped, so the log can be
 // grouped/analysed by cause rather than by raw error text.
 func dropReason(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23503":
-			return "fk_violation(23503,父exploration不存在)"
-		case "23505":
-			return "unique_violation(23505)"
-		default:
-			return "pg_error(" + pgErr.Code + ")"
-		}
+	switch {
+	case isFKViolation(err):
+		return "fk_violation(父exploration不存在)"
+	case err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed"):
+		return "unique_violation"
+	case err != nil:
+		return "write_error(" + err.Error() + ")"
 	}
 	return "write_error"
 }

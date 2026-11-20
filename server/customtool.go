@@ -1,6 +1,7 @@
 package server
 
 import (
+	"runtime"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -187,6 +188,11 @@ const settingPythonInterp = "python_interpreter"
 func detectPython() string {
 	for _, c := range []string{"python3", "python"} {
 		if p, err := exec.LookPath(c); err == nil {
+			// Windows:Microsoft Store 的 WindowsApps 占位 stub 启动即弹商店/
+			// 退出,不是可用解释器——跳过,优先找真身。
+			if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(p), "windowsapps") {
+				continue
+			}
 			return p
 		}
 	}

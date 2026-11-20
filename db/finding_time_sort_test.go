@@ -14,16 +14,16 @@ func TestFindingGroupTimeSort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE task_id=$1`, other.ID); _ = d.DeleteTask(other.ID) })
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE task_id=?1`, other.ID); _ = d.DeleteTask(other.ID) })
 	marker := fmt.Sprintf("time-sort-%d", time.Now().UnixNano())
-	if _, err := d.Exec(`UPDATE findings SET vulnclass=$2 WHERE task_id=$1`, task.ID, marker); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass=?2 WHERE task_id=?1`, task.ID, marker); err != nil {
 		t.Fatal(err)
 	}
 	latest, err := d.AddFinding(other.ID, 0, marker, "latest low", "low", "summary", "evidence", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET created_at='2026-10-28T12:00:00Z' WHERE id=$1`, latest); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET created_at='2026-10-28T12:00:00Z' WHERE id=?1`, latest); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -59,14 +59,14 @@ func timeSortFixture(t *testing.T) (*DB, *Task, []int64) {
 	t.Helper()
 	d, task, ids := caseTestDB(t)
 	for i, day := range []int{25, 26, 27, 24} {
-		if _, err := d.Exec(`UPDATE findings SET created_at=$2::timestamptz WHERE id=$1`, ids[i], fmt.Sprintf("2026-10-%dT12:00:00Z", day)); err != nil {
+		if _, err := d.Exec(`UPDATE findings SET created_at=?2 WHERE id=?1`, ids[i], fmt.Sprintf("2026-10-%dT12:00:00Z", day)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := d.Exec(`UPDATE findings SET severity='critical' WHERE id=$1`, ids[0]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET severity='critical' WHERE id=?1`, ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET severity='high' WHERE id=$1`, ids[1]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET severity='high' WHERE id=?1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
 	return d, task, ids
@@ -101,7 +101,7 @@ func TestFindingTimeSortPages(t *testing.T) {
 			}
 		})
 	}
-	if _, err := d.Exec(`UPDATE findings SET created_at='2026-10-27T12:00:00Z' WHERE task_id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET created_at='2026-10-27T12:00:00Z' WHERE task_id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, direction := range []string{"asc", "desc"} {
@@ -127,7 +127,7 @@ func TestFindingCaseTimeSortPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET created_at='2026-10-28T12:00:00Z' WHERE id=$1`, latest); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET created_at='2026-10-28T12:00:00Z' WHERE id=?1`, latest); err != nil {
 		t.Fatal(err)
 	}
 	f := func(id int64) string { return fmt.Sprintf("f:%d", id) }

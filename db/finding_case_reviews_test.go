@@ -32,7 +32,7 @@ func TestFindingCaseReviewConcurrentReservation(t *testing.T) {
 	if success != 1 {
 		t.Fatalf("created %d reviews instead of one", success)
 	}
-	rows, err := d.Query(`SELECT conversation_id FROM finding_case_review_runs WHERE task_id=$1`, task.ID)
+	rows, err := d.Query(`SELECT conversation_id FROM finding_case_review_runs WHERE task_id=?1`, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +47,10 @@ func TestFindingCaseReviewConcurrentReservation(t *testing.T) {
 	rows.Close()
 	t.Cleanup(func() {
 		for _, id := range convs {
-			d.Exec(`DELETE FROM conversations WHERE id=$1`, id)
+			d.Exec(`DELETE FROM conversations WHERE id=?1`, id)
 		}
 	})
-	if _, err := d.Exec(`UPDATE finding_case_review_runs SET state='done' WHERE task_id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE finding_case_review_runs SET state='done' WHERE task_id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	next, err := d.CreateFindingCaseReviews(t.Context(), map[int64][]int64{task.ID: ids[2:]})
@@ -66,7 +66,7 @@ func TestFindingCaseReviewMixedRequestRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { d.Exec(`DELETE FROM findings WHERE task_id=$1`, other.ID); d.DeleteTask(other.ID) })
+	t.Cleanup(func() { d.Exec(`DELETE FROM findings WHERE task_id=?1`, other.ID); d.DeleteTask(other.ID) })
 	fid, err := d.AddFinding(other.ID, 0, "IDOR", "other", "low", "other", "proof", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -75,12 +75,12 @@ func TestFindingCaseReviewMixedRequestRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM conversations WHERE id=$1`, current[0].ConversationID)
+	defer d.Exec(`DELETE FROM conversations WHERE id=?1`, current[0].ConversationID)
 	if _, err := d.CreateFindingCaseReviews(t.Context(), map[int64][]int64{task.ID: ids, other.ID: {fid}}); !errors.Is(err, ErrFindingCaseReviewBusy) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := d.QueryRow(`SELECT count(*) FROM finding_case_review_runs WHERE task_id=$1`, task.ID).Scan(&count); err != nil || count != 0 {
+	if err := d.QueryRow(`SELECT count(*) FROM finding_case_review_runs WHERE task_id=?1`, task.ID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("partial enqueue: %d %v", count, err)
 	}
 }

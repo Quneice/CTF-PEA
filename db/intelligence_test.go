@@ -89,7 +89,7 @@ func TestIntelligenceProvenanceDedupAndDirectContent(t *testing.T) {
 	if err != nil || page.Total != 0 {
 		t.Fatal("unrelated task sees intelligence")
 	}
-	if _, err = d.Exec(`INSERT INTO task_relations(task_id,source_task_id) VALUES($1,$2)`, second.ID, first.ID); err != nil {
+	if _, err = d.Exec(`INSERT INTO task_relations(task_id,source_task_id) VALUES(?1,?2)`, second.ID, first.ID); err != nil {
 		t.Fatal(err)
 	}
 	page, err = d.ListIntelligence(t.Context(), IntelligenceFilter{TaskID: second.ID})
@@ -220,7 +220,7 @@ func TestIntelligenceSourceSessionUsesGraphProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM assets WHERE id=$1`, assetID)
+	defer d.Exec(`DELETE FROM assets WHERE id=?1`, assetID)
 	assets, err := d.Assets().QueryDSL(fmt.Sprintf("id==%d", assetID), "", 0, 1, 0)
 	if err != nil || len(assets) != 1 || assets[0].ID != assetID {
 		t.Fatalf("asset ID lookup failed: %+v %v", assets, err)

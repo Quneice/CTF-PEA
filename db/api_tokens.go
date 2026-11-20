@@ -209,7 +209,7 @@ func (d *DB) CreateAPIToken(in APITokenInput) (*APIToken, string, error) {
 	}
 	t, err := scanAPIToken(d.QueryRow(`
 INSERT INTO api_tokens(name, token_hash, token_prefix, scopes, company_ids, max_active_tasks, max_tasks_per_hour, expires_at)
-VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
 RETURNING `+apiTokenCols, in.Name, HashAPIToken(plaintext), plaintext[:len(APITokenPrefix)+6],
 		string(scopes), string(companies), in.MaxActiveTasks, in.MaxTasksPerHour, expires))
 	if err != nil {
@@ -240,7 +240,7 @@ func (d *DB) ListAPITokens() ([]*APIToken, error) {
 // (nil, nil) when no such token exists; revocation and expiry are the caller's
 // check so the reason can be reported.
 func (d *DB) APITokenByHash(hash string) (*APIToken, error) {
-	t, err := scanAPIToken(d.QueryRow(`SELECT `+apiTokenCols+` FROM api_tokens WHERE token_hash=$1`, hash))
+	t, err := scanAPIToken(d.QueryRow(`SELECT `+apiTokenCols+` FROM api_tokens WHERE token_hash=?1`, hash))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -251,13 +251,13 @@ func (d *DB) APITokenByHash(hash string) (*APIToken, error) {
 func (d *DB) TouchAPIToken(id int64) error {
 	_, err := d.Exec(`
 UPDATE api_tokens SET last_used_at = now()
-WHERE id=$1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, id)
+WHERE id=?1 AND (last_used_at IS NULL OR sqlite_epoch(last_used_at) < sqlite_epoch('now') - 60)`, id)
 	return err
 }
 
 // RevokeAPIToken disables a token immediately. Revoking twice is a no-op.
 func (d *DB) RevokeAPIToken(id int64) error {
-	res, err := d.Exec(`UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE id=$1`, id)
+	res, err := d.Exec(`UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE id=?1`, id)
 	if err != nil {
 		return err
 	}
@@ -269,7 +269,7 @@ func (d *DB) RevokeAPIToken(id int64) error {
 
 // DeleteAPIToken removes a token. Its audit rows are kept.
 func (d *DB) DeleteAPIToken(id int64) error {
-	res, err := d.Exec(`DELETE FROM api_tokens WHERE id=$1`, id)
+	res, err := d.Exec(`DELETE FROM api_tokens WHERE id=?1`, id)
 	if err != nil {
 		return err
 	}
@@ -281,7 +281,7 @@ func (d *DB) DeleteAPIToken(id int64) error {
 
 // RecordAPITokenTask notes that a token created a task (quota accounting).
 func (d *DB) RecordAPITokenTask(tokenID, taskID int64) error {
-	_, err := d.Exec(`INSERT INTO api_token_tasks(token_id, task_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, tokenID, taskID)
+	_, err := d.Exec(`INSERT INTO api_token_tasks(token_id, task_id) VALUES (?1,?2) ON CONFLICT DO NOTHING`, tokenID, taskID)
 	return err
 }
 
@@ -289,7 +289,7 @@ func (d *DB) RecordAPITokenTask(tokenID, taskID int64) error {
 // and the ids of every task it ever created (for the active-task count).
 func (d *DB) APITokenTaskUsage(tokenID int64) (lastHour int, taskIDs []int64, err error) {
 	rows, err := d.Query(`
-SELECT task_id, created_at > now() - interval '1 hour' FROM api_token_tasks WHERE token_id=$1`, tokenID)
+SELECT task_id, sqlite_epoch(created_at) > sqlite_epoch('now') - 3600 FROM api_token_tasks WHERE token_id=?1`, tokenID)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -329,11 +329,11 @@ func (d *DB) InsertMCPAudit(e MCPAuditEntry) error {
 	var id int64
 	if err := d.QueryRow(`
 INSERT INTO mcp_audit_log(token_id, token_name, tool, args, ok, result, remote_addr, duration_ms)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8) RETURNING id`,
 		e.TokenID, e.TokenName, e.Tool, e.Args, e.OK, e.Result, e.RemoteAddr, e.DurationMS).Scan(&id); err != nil {
 		return err
 	}
-	_, err := d.Exec(`DELETE FROM mcp_audit_log WHERE id <= $1`, id-mcpAuditKeep)
+	_, err := d.Exec(`DELETE FROM mcp_audit_log WHERE id <= ?1`, id-mcpAuditKeep)
 	return err
 }
 
@@ -344,7 +344,7 @@ func (d *DB) ListMCPAudit(tokenID int64, limit int) ([]MCPAuditEntry, error) {
 	}
 	rows, err := d.Query(`
 SELECT id, token_id, token_name, tool, args, ok, result, remote_addr, duration_ms, created_at
-FROM mcp_audit_log WHERE ($1 = 0 OR token_id = $1) ORDER BY id DESC LIMIT $2`, tokenID, limit)
+FROM mcp_audit_log WHERE (?1 = 0 OR token_id = ?1) ORDER BY id DESC LIMIT ?2`, tokenID, limit)
 	if err != nil {
 		return nil, err
 	}

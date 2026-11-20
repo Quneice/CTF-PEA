@@ -8,7 +8,7 @@ import "testing"
 func TestActivityPageSessions(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 
@@ -16,7 +16,7 @@ func TestActivityPageSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	defer d.Exec(`DELETE FROM explorations WHERE id=?1`, expID)
 	es := d.Exploration(expID)
 
 	intentA, err := es.AddIntent(map[string]any{"summary": "intent A"}, 5, nil, "planner")
@@ -129,7 +129,7 @@ func TestActivityPageSessions(t *testing.T) {
 func TestListByKindPage(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 
@@ -137,7 +137,7 @@ func TestListByKindPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	defer d.Exec(`DELETE FROM explorations WHERE id=?1`, expID)
 	es := d.Exploration(expID)
 
 	const total = 25

@@ -98,7 +98,7 @@ func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary
 	var id int64
 	err := d.QueryRow(
 		`INSERT INTO findings (task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id`,
 		tid, nid, vulnclass, name, severity, summary, evidence, worker, string(aidsJSON),
 	).Scan(&id)
 	return id, err
@@ -142,7 +142,7 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		ORDER BY f.created_at DESC
-		LIMIT $1`, limit)
+		LIMIT ?1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +187,7 @@ func (f FindingFilter) timeOrder() string {
 const FindingUnassignedTask = "__unassigned__"
 
 // where builds the WHERE clause (shared by the page and count queries) plus its
-// positional args. All values are parameterized; Query also escapes ILIKE
+// positional args. All values are parameterized; Query also escapes LIKE
 // wildcards so user input is always matched literally.
 func (f FindingFilter) where() (string, []any) {
 	var conds []string
@@ -197,21 +197,23 @@ func (f FindingFilter) where() (string, []any) {
 			return
 		}
 		args = append(args, val)
-		conds = append(conds, fmt.Sprintf("f.%s = $%d", col, len(args)))
+		conds = append(conds, fmt.Sprintf("f.%s = ?%d", col, len(args)))
 	}
 	add("severity", f.Severity)
 	add("status", f.Status)
 	add("vulnclass", f.VulnClass)
 	if from := strings.TrimSpace(f.From); from != "" {
 		if parsed, err := time.Parse(time.RFC3339, from); err == nil {
-			args = append(args, parsed)
-			conds = append(conds, fmt.Sprintf("f.created_at >= $%d", len(args)))
+			args = append(args, parsed.Unix())
+			// created_at 存储形态混合(RFC3339/Go String()/SQLite 文本),
+			// 统一经 sqlite_epoch 折算后比较。
+			conds = append(conds, fmt.Sprintf("sqlite_epoch(f.created_at) >= ?%d", len(args)))
 		}
 	}
 	if to := strings.TrimSpace(f.To); to != "" {
 		if parsed, err := time.Parse(time.RFC3339, to); err == nil {
-			args = append(args, parsed)
-			conds = append(conds, fmt.Sprintf("f.created_at <= $%d", len(args)))
+			args = append(args, parsed.Unix())
+			conds = append(conds, fmt.Sprintf("sqlite_epoch(f.created_at) <= ?%d", len(args)))
 		}
 	}
 	// task_id 是 bigint 列,按整数比较(不能走上面的文本 add);空/非法值忽略。
@@ -219,7 +221,7 @@ func (f FindingFilter) where() (string, []any) {
 		conds = append(conds, "(f.task_id IS NULL OR t.id IS NULL)")
 	} else if tid, err := strconv.ParseInt(f.TaskID, 10, 64); err == nil && tid > 0 {
 		args = append(args, tid)
-		conds = append(conds, fmt.Sprintf("f.task_id = $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("f.task_id = ?%d", len(args)))
 	}
 	// 资产筛选:asset_ids 是 jsonb 数组,@> ANY(...) 能走 idx_findings_asset_ids。
 	switch {
@@ -230,26 +232,28 @@ func (f FindingFilter) where() (string, []any) {
 		// (资产已被删除)。两类都进资产树的未关联桶,这里必须同样收下,否则桶上
 		// 的计数会大于点开后能查到的条数。
 		conds = append(conds, `(
-			jsonb_array_length(COALESCE(f.asset_ids, '[]'::jsonb)) = 0
+			json_array_length(COALESCE(f.asset_ids, '[]')) = 0
 			OR NOT EXISTS (
-				SELECT 1 FROM jsonb_array_elements_text(f.asset_ids) e(v)
-				JOIN assets a ON a.id = e.v::bigint
+				SELECT 1 FROM json_each(f.asset_ids) e
+				JOIN assets a ON a.id = CAST(e.value AS INTEGER)
 			)
 		)`)
 	case len(f.assetIDs) > 0:
-		args = append(args, assetIDContainments(f.assetIDs))
-		conds = append(conds, fmt.Sprintf("f.asset_ids @> ANY($%d::jsonb[])", len(args)))
+		args = append(args, jsonIDs(f.assetIDs))
+		// SQLite 版:@> ANY(...) → json_each 与入参数组求交集
+		conds = append(conds, fmt.Sprintf(
+			"EXISTS (SELECT 1 FROM json_each(f.asset_ids) je WHERE je.value IN (SELECT CAST(jv.value AS INTEGER) FROM json_each(?%d) jv))", len(args)))
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
 		args = append(args, "%"+escaped+"%")
-		placeholder := fmt.Sprintf("$%d", len(args))
+		placeholder := fmt.Sprintf("?%d", len(args))
 		conds = append(conds, fmt.Sprintf(`(
-			COALESCE(f.name, '') ILIKE %s ESCAPE '\' OR
-			f.vulnclass ILIKE %s ESCAPE '\' OR
-			f.summary ILIKE %s ESCAPE '\' OR
-			f.evidence ILIKE %s ESCAPE '\' OR
-			COALESCE(f.report, '') ILIKE %s ESCAPE '\'
+			COALESCE(f.name, '') LIKE %s ESCAPE '\' OR
+			f.vulnclass LIKE %s ESCAPE '\' OR
+			f.summary LIKE %s ESCAPE '\' OR
+			f.evidence LIKE %s ESCAPE '\' OR
+			COALESCE(f.report, '') LIKE %s ESCAPE '\'
 		)`, placeholder, placeholder, placeholder, placeholder, placeholder))
 	}
 	if len(conds) == 0 {
@@ -294,7 +298,7 @@ func (d *DB) ListFindingsPage(f FindingFilter, page, pageSize int) ([]*DBFinding
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id%s
 		ORDER BY %s
-		LIMIT $%d OFFSET $%d`, findingSelectCols, where, order, len(args)+1, len(args)+2)
+		LIMIT ?%d OFFSET ?%d`, findingSelectCols, where, order, len(args)+1, len(args)+2)
 	rows, err := d.Query(q, pageArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -349,7 +353,7 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 		return []FindingGroup{}, groupTotal, findingTotal, nil
 	}
 
-	order := "MAX(f.created_at) " + f.timeOrder() + ", t.id DESC NULLS LAST"
+	order := "CAST(strftime('%s', MAX(f.created_at)) AS INTEGER) " + f.timeOrder() + ", t.id DESC NULLS LAST"
 	if f.Sort == "severity" {
 		order = `MAX(CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) DESC, ` + order
 	}
@@ -366,8 +370,8 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 		COUNT(*) FILTER (WHERE f.severity='high'),
 		COUNT(*) FILTER (WHERE f.severity='medium'),
 		COUNT(*) FILTER (WHERE f.severity='low'),
-		MAX(f.created_at)%s
-		ORDER BY %s LIMIT $%d OFFSET $%d`, grouped, order, len(args)+1, len(args)+2)
+		CAST(strftime('%%s', MAX(f.created_at)) AS INTEGER)%s
+		ORDER BY %s LIMIT ?%d OFFSET ?%d`, grouped, order, len(args)+1, len(args)+2)
 	rows, err := d.Query(query, pageArgs...)
 	if err != nil {
 		return nil, 0, 0, err
@@ -377,9 +381,13 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 	for rows.Next() {
 		var group FindingGroup
 		var taskID sql.NullInt64
+		var lastFound sql.NullInt64
 		if err := rows.Scan(&taskID, &group.TaskName, &group.TaskDescription, &group.TaskStatus, &group.TaskStopReason, &group.Count,
-			&group.Critical, &group.High, &group.Medium, &group.Low, &group.LastFoundAt); err != nil {
+			&group.Critical, &group.High, &group.Medium, &group.Low, &lastFound); err != nil {
 			return nil, 0, 0, err
+		}
+		if lastFound.Valid {
+			group.LastFoundAt = time.Unix(lastFound.Int64, 0).UTC()
 		}
 		if taskID.Valid {
 			id := taskID.Int64
@@ -411,8 +419,8 @@ func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int
 		FROM findings f
 		JOIN tasks t ON t.id=f.task_id
 		JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=t.exploration_id
-		WHERE f.id=$1 AND f.node_id=$2 AND t.exploration_id=$3 AND n.kind='finding'
-		FOR SHARE OF f, t, n`, findingID, findingNodeID, s.expID).Scan(&liveNodeID)
+		WHERE f.id=?1 AND f.node_id=?2 AND t.exploration_id=?3 AND n.kind='finding'
+`, findingID, findingNodeID, s.expID).Scan(&liveNodeID)
 	if err == sql.ErrNoRows {
 		return 0, Activity{}, ErrFindingOriginUnavailable
 	}
@@ -421,7 +429,7 @@ func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int
 	}
 
 	anchors := []int64{}
-	anchorRows, err := tx.Query(`SELECT asset_id FROM exploration_anchors WHERE node_id=$1 ORDER BY asset_id`, liveNodeID)
+	anchorRows, err := tx.Query(`SELECT asset_id FROM exploration_anchors WHERE node_id=?1 ORDER BY asset_id`, liveNodeID)
 	if err != nil {
 		return 0, Activity{}, err
 	}
@@ -455,16 +463,16 @@ func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int
 	}
 	var intentID int64
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
-		VALUES ($1,'intent',$2,10,'open','human') RETURNING id`, s.expID, raw).Scan(&intentID); err != nil {
+		VALUES (?1,'intent',?2,10,'open','human') RETURNING id`, s.expID, raw).Scan(&intentID); err != nil {
 		return 0, Activity{}, err
 	}
 	if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id,asset_id)
-		SELECT $1, asset_id FROM exploration_anchors WHERE node_id=$2
+		SELECT ?1, asset_id FROM exploration_anchors WHERE node_id=?2
 		ON CONFLICT DO NOTHING`, intentID, liveNodeID); err != nil {
 		return 0, Activity{}, err
 	}
 	if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
-		VALUES ($1,$2,$3,$4)`, s.expID, liveNodeID, RelDerivedFrom, intentID); err != nil {
+		VALUES (?1,?2,?3,?4)`, s.expID, liveNodeID, RelDerivedFrom, intentID); err != nil {
 		return 0, Activity{}, err
 	}
 
@@ -480,7 +488,7 @@ func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int
 	}
 	if err := tx.QueryRow(`
 INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14)
+VALUES (?1,?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,''),NULLIF(?6,''),?7,NULLIF(?8,''),NULLIF(?9,''),?10,?11,?12,?13,?14)
 RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8Clean(audit.Kind), utf8Clean(audit.Tool), utf8Clean(audit.ToolUseID), audit.IsError,
 		utf8Clean(audit.Summary), utf8Clean(audit.Detail), metadata, audit.InputTokens, audit.OutputTokens, audit.CacheReadTokens, audit.CacheWriteTokens).
 		Scan(&audit.ID, &audit.CreatedAt); err != nil {
@@ -506,7 +514,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	if len(ids) > 0 {
 		ph := make([]string, len(ids))
 		for i, id := range ids {
-			ph[i] = fmt.Sprintf("$%d", i+1)
+			ph[i] = fmt.Sprintf("?%d", i+1)
 			args = append(args, id)
 		}
 		q = `SELECT ` + cols + `
@@ -703,7 +711,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, ''), f.report_conversation_id
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
-		WHERE f.id = $1`, id).Scan(
+		WHERE f.id = ?1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report, &reportConv)
@@ -726,7 +734,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 }
 
 func (d *DB) SetFindingReportConversationID(findingID, conversationID int64) error {
-	_, err := d.Exec(`UPDATE findings SET report_conversation_id=$2 WHERE id=$1`, findingID, conversationID)
+	_, err := d.Exec(`UPDATE findings SET report_conversation_id=?2 WHERE id=?1`, findingID, conversationID)
 	return err
 }
 
@@ -737,14 +745,14 @@ func (d *DB) ResolveFindingReportConversation(findingID int64) (*int64, error) {
 	err := d.QueryRow(`SELECT c.id FROM conversations c
 	JOIN conversation_activities a ON a.conversation_id=c.id
 	WHERE c.agent_key='reporter' AND (
-	 c.title = '漏洞报告 · finding#' || $1::text OR
-	 c.title ILIKE '%finding#' || $1::text || '%' OR
-	 a.detail ILIKE '%finding_id=' || $1::text || '%' OR
-	 a.detail ILIKE '%"finding_id":' || $1::text || '%'
+	 c.title = '漏洞报告 · finding#' || CAST(?1 AS TEXT) OR
+	 c.title LIKE '%finding#' || CAST(?1 AS TEXT) || '%' OR
+	 a.detail LIKE '%finding_id=' || CAST(?1 AS TEXT) || '%' OR
+	 a.detail LIKE '%"finding_id":' || CAST(?1 AS TEXT) || '%'
 	)
 	ORDER BY CASE WHEN EXISTS (
 		SELECT 1 FROM conversation_activities r
-		WHERE r.conversation_id=c.id AND (r.tool='update_finding_report' OR r.summary ILIKE 'finding % report updated%')
+		WHERE r.conversation_id=c.id AND (r.tool='update_finding_report' OR r.summary LIKE 'finding % report updated%')
 	) THEN 0 ELSE 1 END,
 	c.created_at ASC, c.id ASC LIMIT 1`, findingID).Scan(&id)
 	if err == sql.ErrNoRows {
@@ -773,11 +781,11 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 			return err
 		}
 		var nodeID sql.NullInt64
-		if err := tx.QueryRow(`DELETE FROM findings WHERE id=$1 RETURNING node_id`, id).Scan(&nodeID); err != nil {
+		if err := tx.QueryRow(`DELETE FROM findings WHERE id=?1 RETURNING node_id`, id).Scan(&nodeID); err != nil {
 			return err
 		}
 		if nodeID.Valid {
-			if _, err := tx.Exec(`DELETE FROM exploration_nodes WHERE id=$1 AND kind='finding'`, nodeID.Int64); err != nil {
+			if _, err := tx.Exec(`DELETE FROM exploration_nodes WHERE id=?1 AND kind='finding'`, nodeID.Int64); err != nil {
 				return err
 			}
 		}
@@ -791,7 +799,7 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 // exploration finding nodes are cascade-deleted separately when the task's
 // exploration subgraph is dropped. Returns rows deleted.
 func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
-	res, err := d.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID)
+	res, err := d.Exec(`DELETE FROM findings WHERE task_id=?1`, taskID)
 	if err != nil {
 		return 0, err
 	}
@@ -804,7 +812,7 @@ func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 // SetFindingStatusWithNotify —— 直接调本函数会让「状态变更推送」静默失效。
 // 保留它是为了让不关心通知的用例（参数校验、复测流程）能单独驱动状态。
 func (d *DB) SetFindingStatus(id int64, status string) (int64, error) {
-	res, err := d.Exec(`UPDATE findings SET status=$1 WHERE id=$2`, status, id)
+	res, err := d.Exec(`UPDATE findings SET status=?1 WHERE id=?2`, status, id)
 	if err != nil {
 		return 0, err
 	}
@@ -826,7 +834,7 @@ func (d *DB) SetFindingReportByNodeID(nodeID int64, report string) (int64, error
 // pass user input.
 func (d *DB) setFindingCol(id int64, col, jsonKey, val string) (int64, error) {
 	var nodeID *int64
-	err := d.QueryRow(`UPDATE findings SET `+col+`=$1 WHERE id=$2 RETURNING node_id`, val, id).Scan(&nodeID)
+	err := d.QueryRow(`UPDATE findings SET `+col+`=?1 WHERE id=?2 RETURNING node_id`, val, id).Scan(&nodeID)
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}
@@ -835,8 +843,8 @@ func (d *DB) setFindingCol(id int64, col, jsonKey, val string) (int64, error) {
 	}
 	if nodeID != nil {
 		_, _ = d.Exec(`UPDATE exploration_nodes
-			SET payload = jsonb_set(payload, '{`+jsonKey+`}', to_jsonb($1::text))
-			WHERE id = $2`, val, *nodeID)
+			SET payload = json_set(payload, '$."`+jsonKey+`"', CAST(?1 AS TEXT))
+			WHERE id = ?2`, val, *nodeID)
 	}
 	return 1, nil
 }
@@ -884,7 +892,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		return out, nil
 	}
 	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id) FROM findings
-		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
+		WHERE task_id=?1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
 		return out, err
 	}

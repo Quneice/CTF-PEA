@@ -9,7 +9,7 @@ import "testing"
 func TestProfileMaxTokensRoundTrip(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	// Close via Cleanup, registered FIRST so it runs LAST: cleanups are LIFO, and a
 	// plain `defer d.Close()` would fire before them — the row-deleting cleanups
@@ -23,7 +23,7 @@ func TestProfileMaxTokensRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	t.Cleanup(func() { d.Exec(`DELETE FROM llm_profiles WHERE id=?1`, id) })
 
 	// Keyed single-row load (profileColsKey).
 	p, err := d.ProfileByID(id)
@@ -77,7 +77,7 @@ func TestProfileMaxTokensRoundTrip(t *testing.T) {
 func TestProfileMaxTokensDefaults(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	// Close via Cleanup, registered FIRST so it runs LAST: cleanups are LIFO, and a
 	// plain `defer d.Close()` would fire before them — the row-deleting cleanups
@@ -88,7 +88,7 @@ func TestProfileMaxTokensDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	t.Cleanup(func() { d.Exec(`DELETE FROM llm_profiles WHERE id=?1`, id) })
 
 	p, err := d.ProfileByID(id)
 	if err != nil || p == nil {

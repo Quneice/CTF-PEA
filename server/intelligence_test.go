@@ -64,7 +64,7 @@ func TestIntelligenceHTTPSettingsAndScope(t *testing.T) {
 			t.Fatal("cross task access", method, r.Code, r.Body)
 		}
 	}
-	if _, err = s.m.pg.Exec(`INSERT INTO task_relations(task_id,source_task_id) VALUES($1,$2)`, other.ID, taskID); err != nil {
+	if _, err = s.m.pg.Exec(`INSERT INTO task_relations(task_id,source_task_id) VALUES(?1,?2)`, other.ID, taskID); err != nil {
 		t.Fatal(err)
 	}
 	r = request("GET", fmt.Sprintf("/api/tasks/%d/intelligence/%d", other.ID, item.ID), "")

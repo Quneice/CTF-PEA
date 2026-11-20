@@ -2,17 +2,14 @@ package server
 
 import (
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
-	"modernc.org/sqlite"
 )
 
 func TestJudgeConfigIncompleteScriptDefaultAndOverride(t *testing.T) {
@@ -33,9 +30,9 @@ func TestJudgeConfigIncompleteScriptDefaultAndOverride(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			if exists {
-				_, err = pg.Exec(`UPDATE settings SET value=$2 WHERE key=$1`, key, value)
+				_, err = pg.Exec(`UPDATE settings SET value=?2 WHERE key=?1`, key, value)
 			} else {
-				_, err = pg.Exec(`DELETE FROM settings WHERE key=$1`, key)
+				_, err = pg.Exec(`DELETE FROM settings WHERE key=?1`, key)
 			}
 			if err != nil {
 				t.Errorf("restore %s: %v", key, err)
@@ -85,15 +82,9 @@ func TestJudgeConfigRejectsInvalidRetryBeforeSaving(t *testing.T) {
 	}
 }
 
-var judgeConfigSQLiteNow sync.Once
-
 func TestJudgeConfigRetryRoundTrip(t *testing.T) {
 	// Exercise production settings SQL without requiring an external PG service.
-	judgeConfigSQLiteNow.Do(func() {
-		sqlite.MustRegisterDeterministicScalarFunction("now", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
-			return "2026-01-01 00:00:00", nil
-		})
-	})
+	// (now() 由 db 包全局注册,这里不再重复注册——modernc 同名重复注册会 panic。)
 	sqldb, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -131,11 +122,6 @@ func TestJudgeConfigRetryRoundTrip(t *testing.T) {
 }
 
 func TestJudgeConfidenceThresholdKeepsExplicitZeroAndRejectsOutOfRange(t *testing.T) {
-	judgeConfigSQLiteNow.Do(func() {
-		sqlite.MustRegisterDeterministicScalarFunction("now", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
-			return "2026-01-01 00:00:00", nil
-		})
-	})
 	sqldb, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)

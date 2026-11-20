@@ -95,12 +95,12 @@ func TestWorkerPoolSettingsRoundTrip(t *testing.T) {
 		if workersSet {
 			_ = m.pg.SetSetting(settingWorkers, oldWorkers)
 		} else {
-			_, _ = m.pg.Exec("DELETE FROM settings WHERE key=$1", settingWorkers)
+			_, _ = m.pg.Exec("DELETE FROM settings WHERE key=?1", settingWorkers)
 		}
 		if oldPools != "" {
 			_ = m.pg.SetSetting(settingWorkerPools, oldPools)
 		} else {
-			_, _ = m.pg.Exec("DELETE FROM settings WHERE key=$1", settingWorkerPools)
+			_, _ = m.pg.Exec("DELETE FROM settings WHERE key=?1", settingWorkerPools)
 		}
 	}()
 	if err := m.SetWorkerPools([]WorkerPool{{ProfileID: 9223372036854775807, Workers: 1}}); err == nil {
@@ -123,7 +123,7 @@ func TestWorkerPoolSettingsRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
-	if _, err := m.pg.Exec("DELETE FROM settings WHERE key=$1", settingWorkerPools); err != nil {
+	if _, err := m.pg.Exec("DELETE FROM settings WHERE key=?1", settingWorkerPools); err != nil {
 		t.Fatal(err)
 	}
 	res := httptest.NewRecorder()

@@ -13,12 +13,12 @@ const directTaskContextCTE = `
 context_tasks AS (
   SELECT t.id AS task_id, t.exploration_id
   FROM tasks t
-  WHERE t.id=$1 AND t.deleted_at IS NULL
+  WHERE t.id=?1 AND t.deleted_at IS NULL
   UNION ALL
   SELECT source.id, source.exploration_id
   FROM task_relations relation
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
-  WHERE relation.task_id=$1
+  WHERE relation.task_id=?1
 )`
 
 // taskAssetVisibilityCTE reads the policy on every query. Explicit source tasks
@@ -28,9 +28,9 @@ visible_assets AS (
   SELECT a.id FROM assets a
   WHERE EXISTS (
     SELECT 1 FROM tasks current
-    WHERE current.id=$1 AND current.deleted_at IS NULL AND current.share_global_assets
+    WHERE current.id=?1 AND current.deleted_at IS NULL AND current.share_global_assets
   )
-  OR EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+  OR EXISTS (SELECT 1 FROM context_tasks ctx WHERE EXISTS (SELECT 1 FROM json_each(a.task_ids) je WHERE je.value=ctx.task_id))
   OR EXISTS (
     SELECT 1 FROM exploration_anchors anchor
     JOIN exploration_nodes node ON node.id=anchor.node_id
@@ -48,7 +48,7 @@ target AS (
        (ts.kind='company'     AND a.company_id = ts.company_id)
     OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
     OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
+    OR (ts.kind IN ('ip','cidr') AND cidr_contains(ts.net, a.ip))
     OR (ts.kind='icp' AND (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
@@ -58,7 +58,7 @@ target AS (
   WHERE a.id IN (SELECT id FROM visible_assets)
     UNION
     SELECT a.id,a.type,COALESCE(a.url,a.domain,a.ip,a.app_name,a.root_domain,'') AS label
-    FROM assets a WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+    FROM assets a WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE EXISTS (SELECT 1 FROM json_each(a.task_ids) je WHERE je.value=ctx.task_id))
 	UNION
 	SELECT a.id, a.type,
 	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -85,11 +85,11 @@ target AS (SELECT id FROM visible_assets)
 func (s *AssetStore) ListTaskScopeWithSources(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`
 SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
-       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,'')
+       COALESCE(CAST(ts.net AS TEXT),''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,'')
 FROM task_scope ts
 JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 LEFT JOIN companies c ON c.id=ts.company_id
-ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
+ORDER BY CASE WHEN ts.task_id=?1 THEN 0 ELSE 1 END, ts.id`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func (s *AssetStore) ListUntestedAssetsWithSources(taskID int64, typ string, lim
 	typeFilter := ""
 	args := []any{taskID}
 	if typ != "" {
-		typeFilter = " AND target.type = $2"
+		typeFilter = " AND target.type = ?2"
 		args = append(args, typ)
 	}
 	var total int
@@ -169,7 +169,7 @@ SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
 SELECT target.id, target.type, target.label FROM target
 WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
-ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
+ORDER BY target.id LIMIT ?`+limitPosition+` OFFSET ?`+offsetPosition, pageArgs...)
 	if err != nil {
 		return nil, total, err
 	}
@@ -195,7 +195,7 @@ func (s *AssetStore) HostsByTaskWithSources(taskID int64) ([]string, error) {
 context_assets AS (
   SELECT DISTINCT a.id
   FROM assets a
-  WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+  WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE EXISTS (SELECT 1 FROM json_each(a.task_ids) je WHERE je.value=ctx.task_id))
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
@@ -208,7 +208,7 @@ context_assets AS (
        (ts.kind='company'     AND a.company_id=ts.company_id)
     OR (ts.kind='root_domain' AND a.root_domain=ts.domain)
     OR (ts.kind='subdomain'   AND a.domain=ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
+    OR (ts.kind IN ('ip','cidr') AND cidr_contains(ts.net, a.ip))
     OR (ts.kind='icp' AND (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value

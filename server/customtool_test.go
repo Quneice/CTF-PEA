@@ -1,6 +1,7 @@
 package server
 
 import (
+	"runtime"
 	"context"
 	"encoding/json"
 	"io"
@@ -87,6 +88,10 @@ func TestExecPython(t *testing.T) {
 	interp, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 unavailable")
+	}
+	// Windows:WindowsApps 占位 python3.exe 启动即弹商店,不是可用解释器。
+	if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(interp), "windowsapps") {
+		t.Skip("python3 是 Microsoft Store 占位 stub")
 	}
 	code := `import json,sys,os
 a = json.load(sys.stdin)

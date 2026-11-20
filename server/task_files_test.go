@@ -1,6 +1,7 @@
 package server
 
 import (
+	"runtime"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -105,6 +106,11 @@ func TestTaskFilesValidationAndMissing(t *testing.T) {
 	}
 }
 func TestTaskFilesSymlinkIsolationAndZip(t *testing.T) {
+	// Windows:创建符号链接需要开发者模式/管理员特权(os.Symlink 返回
+	// "A required privilege is not held by the client")。
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 需要符号链接特权(开发者模式/管理员)")
+	}
 	s, run, get := taskFilesFixture(t)
 	taskFileWrite(t, run, "nested/hello.txt", []byte("hello"))
 	taskFileWrite(t, run, ".hidden", []byte("hidden"))
@@ -203,8 +209,16 @@ func TestTaskFilesTextAndPreview(t *testing.T) {
 			Content string `json:"content"`
 		}
 		rec := get("313", "read", tc.name)
+		// Windows:DOS 保留设备名("nul" 等)被 filepath.IsLocal 判为非本地,
+		// 处理器以 400 拒绝——这实际上是期望的安全行为,按平台分别断言。
+		if runtime.GOOS == "windows" && tc.name == "nul" {
+			if rec.Code != 400 {
+				t.Fatalf("nul on windows: code=%d body=%s, want 400", rec.Code, rec.Body.String())
+			}
+			continue
+		}
 		if rec.Code != 200 {
-			t.Fatal(rec.Code)
+			t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)

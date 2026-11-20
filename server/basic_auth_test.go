@@ -442,7 +442,7 @@ func TestBasicAuthPostgresLoginFlow(t *testing.T) {
 			if exists {
 				_ = m.pg.SetSetting(key, old)
 			} else {
-				_, _ = m.pg.Exec("DELETE FROM settings WHERE key=$1", key)
+				_, _ = m.pg.Exec("DELETE FROM settings WHERE key=?1", key)
 			}
 		}(key, old, exists)
 	}

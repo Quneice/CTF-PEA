@@ -33,11 +33,11 @@ const countQualifyingFindingsSQL = `WITH observations AS (
  FROM findings f
  LEFT JOIN finding_case_members m ON m.finding_id=f.id
  LEFT JOIN finding_cases c ON c.id=m.case_id
- WHERE f.task_id=$1 AND f.status<>'false_positive'
+ WHERE f.task_id=?1 AND f.status<>'false_positive'
 )
 SELECT count(DISTINCT entity) FROM observations
-WHERE $2='' OR array_position(ARRAY['low','medium','high','critical'],severity)
- >= array_position(ARRAY['low','medium','high','critical'],$2)`
+WHERE ?2='' OR (CASE severity WHEN 'low' THEN 1 WHEN 'medium' THEN 2 WHEN 'high' THEN 3 WHEN 'critical' THEN 4 ELSE 0 END)
+ >= (CASE ?2 WHEN 'low' THEN 1 WHEN 'medium' THEN 2 WHEN 'high' THEN 3 WHEN 'critical' THEN 4 ELSE 0 END)`
 
 // CountQualifyingFindings counts task-local independent findings, using the case
 // severity for grouped observations. False positives never count; unassessed
@@ -67,7 +67,7 @@ func (d *DB) CheckNoResultCheckpoint(ctx context.Context, taskID int64, minFindi
 	var status string
 	var previous sql.NullTime
 	err = tx.QueryRowContext(ctx, `SELECT status, no_result_checked_at FROM tasks
- WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&status, &previous)
+ WHERE id=?1 AND deleted_at IS NULL`, taskID).Scan(&status, &previous)
 	if err == sql.ErrNoRows {
 		return 0, false, nil, nil
 	}
@@ -85,8 +85,8 @@ func (d *DB) CheckNoResultCheckpoint(ctx context.Context, taskID int64, minFindi
 	}
 	stop = count < max(1, minFindings)
 	var at time.Time
-	if err = tx.QueryRowContext(ctx, `UPDATE tasks SET no_result_checked_at=clock_timestamp(),
- stop_reason=CASE WHEN $2 THEN 'no_result' ELSE '' END WHERE id=$1
+	if err = tx.QueryRowContext(ctx, `UPDATE tasks SET no_result_checked_at=now(),
+ stop_reason=CASE WHEN ?2 THEN 'no_result' ELSE '' END WHERE id=?1
  RETURNING no_result_checked_at`, taskID, stop).Scan(&at); err != nil {
 		return 0, false, nil, err
 	}

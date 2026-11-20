@@ -223,7 +223,7 @@ func (p *dslParser) parseAtom() (*astNode, error) {
 //
 // Syntax:
 //
-//	field=value      fuzzy match (ILIKE '%value%')
+//	field=value      fuzzy match (LIKE '%value%')
 //	field==value     exact match
 //	field!=value     exclude fuzzy
 //	port>8080        numeric comparison
@@ -260,12 +260,12 @@ var fullTextCols = []string{
 
 type whereBuilder struct {
 	args []any
-	base int // placeholders are numbered base+1, base+2, …; 0 = the usual $1, $2, …
+	base int // placeholders are numbered base+1, base+2, …; 0 = the usual ?1, ?2, …
 }
 
 func (b *whereBuilder) next(v any) string {
 	b.args = append(b.args, v)
-	return fmt.Sprintf("$%d", b.base+len(b.args))
+	return fmt.Sprintf("?%d", b.base+len(b.args))
 }
 
 func (b *whereBuilder) build(node *astNode) (string, error) {
@@ -304,22 +304,22 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		p := b.next("%" + e.Value + "%")
 		var parts []string
 		for _, col := range fullTextCols {
-			parts = append(parts, col+" ILIKE "+p)
+			parts = append(parts, col+" LIKE "+p)
 		}
 		parts = append(parts,
-			"EXISTS (SELECT 1 FROM unnest(technologies) t(v) WHERE v ILIKE "+p+")",
-			"EXISTS (SELECT 1 FROM unnest(bound_domains) t(v) WHERE v ILIKE "+p+")",
+			"EXISTS (SELECT 1 FROM json_each(technologies) je WHERE CAST(je.value AS TEXT) LIKE "+p+")",
+			"EXISTS (SELECT 1 FROM json_each(bound_domains) je WHERE CAST(je.value AS TEXT) LIKE "+p+")",
 		)
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	}
 
-	// task_id: $N = ANY(task_ids)
+	// task_id: ?EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value=N)
 	if f == "task_id" {
 		n, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {
 			return "", fmt.Errorf("task_id 需要整数值: %s", e.Value)
 		}
-		return b.next(n) + " = ANY(task_ids)", nil
+		return "EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value = " + b.next(n) + ")", nil
 	}
 
 	// company_id: exact integer
@@ -353,10 +353,10 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		case "==":
 			return b.next(e.Value) + " = ANY(" + col + ")", nil
 		case "!=":
-			return "NOT (" + b.next(e.Value) + " = ANY(" + col + "))", nil
+			return "NOT EXISTS (SELECT 1 FROM json_each(" + col + ") je WHERE je.value = " + b.next(e.Value) + ")", nil
 		case "=":
 			p := b.next("%" + e.Value + "%")
-			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
+			return "EXISTS (SELECT 1 FROM json_each(" + col + ") je WHERE CAST(je.value AS TEXT) LIKE " + p + ")", nil
 		default:
 			return "", fmt.Errorf("数组字段 %s 不支持运算符 %s", f, e.Op)
 		}
@@ -366,11 +366,11 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 	if col, ok := knownStringFields[f]; ok {
 		switch e.Op {
 		case "=":
-			return col + " ILIKE " + b.next("%"+e.Value+"%"), nil
+			return col + " LIKE " + b.next("%"+e.Value+"%"), nil
 		case "==":
 			return col + " = " + b.next(e.Value), nil
 		case "!=":
-			return col + " NOT ILIKE " + b.next("%"+e.Value+"%"), nil
+			return col + " NOT LIKE " + b.next("%"+e.Value+"%"), nil
 		default:
 			return "", fmt.Errorf("字符串字段 %s 不支持运算符 %s", f, e.Op)
 		}
@@ -384,8 +384,8 @@ func buildDSLWhere(node *astNode) (string, []any, error) {
 }
 
 // buildDSLWhereBase is buildDSLWhere with a placeholder offset: emitted args are
-// numbered base+1 onward, leaving $1..$base free for the caller (e.g. a scope CTE
-// that reserves $1 for the task id).
+// numbered base+1 onward, leaving ?1..$base free for the caller (e.g. a scope CTE
+// that reserves ?1 for the task id).
 func buildDSLWhereBase(node *astNode, base int) (string, []any, error) {
 	if node == nil {
 		return "1=1", nil, nil
@@ -493,11 +493,11 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
 	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		where += fmt.Sprintf(" AND type = ?%d", len(args))
 	}
 	if taskID > 0 {
 		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+		where += fmt.Sprintf(" AND " + "EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
 	}
 	var n int
 	err = s.db.QueryRow("SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
@@ -526,15 +526,15 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		where += fmt.Sprintf(" AND type = ?%d", len(args))
 	}
 	if taskID > 0 {
 		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+		where += fmt.Sprintf(" AND " + "EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
 	}
 	args = append(args, limit, offset)
 	q := assetSelectCols + " WHERE " + where +
-		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT ?%d OFFSET ?%d", len(args)-1, len(args))
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -569,7 +569,7 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	if err != nil {
 		return nil, err
 	}
-	// $1 is reserved for taskID (scopeTargetCTE); DSL placeholders start at $2.
+	// ?1 is reserved for taskID (scopeTargetCTE); DSL placeholders start at ?2.
 	where, dslArgs, err := buildDSLWhereBase(node, 1)
 	if err != nil {
 		return nil, err
@@ -579,12 +579,12 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		where += fmt.Sprintf(" AND type = ?%d", len(args))
 	}
 	where += " AND id IN (SELECT id FROM target)"
 	args = append(args, limit, offset)
 	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols + " WHERE " + where +
-		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT ?%d OFFSET ?%d", len(args)-1, len(args))
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -610,10 +610,10 @@ func (s *AssetStore) GetByIDsInScope(taskID int64, ids []int64) ([]*Asset, error
 		return nil, nil
 	}
 	args := make([]any, 0, len(ids)+1)
-	args = append(args, taskID) // $1 reserved for scopeTargetCTE
+	args = append(args, taskID) // ?1 reserved for scopeTargetCTE
 	placeholders := make([]string, len(ids))
 	for i, id := range ids {
-		placeholders[i] = fmt.Sprintf("$%d", i+2)
+		placeholders[i] = fmt.Sprintf("?%d", i+2)
 		args = append(args, id)
 	}
 	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols +

@@ -41,14 +41,14 @@ func gone(t *testing.T, es *ExplorationStore, id int64) bool {
 func TestSoftDeleteIntent(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 	expID, err := d.CreateExploration("soft delete", "假删除")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	defer d.Exec(`DELETE FROM explorations WHERE id=?1`, expID)
 	es := d.Exploration(expID)
 
 	intent := mustIntent(t, es, "待删意图")
@@ -88,14 +88,14 @@ func TestSoftDeleteIntent(t *testing.T) {
 func TestHardDeleteCascadesExclusiveDescendants(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 	expID, err := d.CreateExploration("hard cascade", "级联删除")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	defer d.Exec(`DELETE FROM explorations WHERE id=?1`, expID)
 	es := d.Exploration(expID)
 
 	// intent1 --yields--> fact1 --derived_from--> intent2 --yields--> fact2(叶子)
@@ -125,14 +125,14 @@ func TestHardDeleteCascadesExclusiveDescendants(t *testing.T) {
 func TestHardDeletePreservesSharedAndGoal(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 	expID, err := d.CreateExploration("hard preserve", "保留共享/目标")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	defer d.Exec(`DELETE FROM explorations WHERE id=?1`, expID)
 	es := d.Exploration(expID)
 
 	goal, err := es.AddGoal(map[string]any{"text": "拿下后台"}, "human")

@@ -11,7 +11,7 @@ import (
 
 // GetSetting returns the stored value and ok=false when the key is unset.
 func (d *DB) GetSetting(key string) (value string, ok bool, err error) {
-	err = d.QueryRow(`SELECT value FROM settings WHERE key=$1`, key).Scan(&value)
+	err = d.QueryRow(`SELECT value FROM settings WHERE key=?1`, key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}
@@ -29,7 +29,7 @@ func (d *DB) SetSetting(key, value string) error {
 // SetSettingContext upserts a setting and respects cancellation or a deadline.
 func (d *DB) SetSettingContext(ctx context.Context, key, value string) error {
 	_, err := d.ExecContext(ctx, `
-INSERT INTO settings(key, value) VALUES ($1, $2)
+INSERT INTO settings(key, value) VALUES (?1, ?2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value)
 	return err
 }
@@ -52,7 +52,7 @@ func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) er
 	sort.Strings(keys)
 	for _, key := range keys {
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO settings(key, value) VALUES ($1, $2)
+INSERT INTO settings(key, value) VALUES (?1, ?2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, values[key]); err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key
 // 已有的值也不会被 ON CONFLICT DO UPDATE 顺手覆盖掉。
 func (d *DB) InsertSettingIfAbsent(key, value string) (inserted bool, err error) {
 	res, err := d.Exec(`
-INSERT INTO settings(key, value) VALUES ($1, $2)
+INSERT INTO settings(key, value) VALUES (?1, ?2)
 ON CONFLICT (key) DO NOTHING`, key, value)
 	if err != nil {
 		return false, err

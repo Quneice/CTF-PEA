@@ -30,7 +30,7 @@ type SkillUsage struct {
 func (d *DB) InsertSkillUsage(u *SkillUsage) error {
 	_, err := d.Exec(`
 INSERT INTO skill_usage(skill, agent_key, task_id, exploration_id, intent_id, session_id, args_len, found)
-VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8)`,
+VALUES (?1, NULLIF(?2,''), ?3, ?4, ?5, NULLIF(?6,''), ?7, ?8)`,
 		u.Skill, u.AgentKey, nullIfZero(u.TaskID), nullIfZero(u.ExplorationID),
 		nullIfZero(u.IntentID), u.SessionID, u.ArgsLen, u.Found)
 	return err
@@ -62,8 +62,8 @@ func (d *DB) SkillStats() ([]SkillStat, error) {
 	rows, err := d.Query(`
 SELECT skill, COUNT(*) AS calls,
        COUNT(DISTINCT task_id) AS tasks,
-       COALESCE(STRING_AGG(DISTINCT agent_key, ','), '') AS agents,
-       MAX(ts) AS last_used
+       COALESCE((SELECT group_concat(DISTINCT agent_key) FROM skill_usage s2 WHERE s2.found = skill_usage.found AND s2.skill = skill_usage.skill), '') AS agents,
+       CAST(sqlite_epoch(MAX(ts)) AS INTEGER) AS last_used
 FROM skill_usage
 WHERE found
 GROUP BY skill
@@ -76,7 +76,7 @@ ORDER BY COUNT(*) DESC, skill`)
 	for rows.Next() {
 		var s SkillStat
 		var agents string
-		var lastUsed sql.NullTime
+		var lastUsed sql.NullInt64
 		if err := rows.Scan(&s.Skill, &s.Calls, &s.Tasks, &agents, &lastUsed); err != nil {
 			return nil, err
 		}
@@ -84,10 +84,10 @@ ORDER BY COUNT(*) DESC, skill`)
 		if agents != "" {
 			s.Agents = strings.Split(agents, ",")
 		}
-		if lastUsed.Valid {
-			t := lastUsed.Time
-			s.LastUsed = &t
-		}
+	if lastUsed.Valid {
+		t := time.Unix(lastUsed.Int64, 0).UTC()
+		s.LastUsed = &t
+	}
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -109,8 +109,8 @@ func (d *DB) MissingSkillStats(limit int) ([]SkillStat, error) {
 	}
 	rows, err := d.Query(`
 SELECT skill, COUNT(*) AS calls,
-       COALESCE(STRING_AGG(DISTINCT agent_key, ','), '') AS agents,
-       MAX(ts) AS last_used
+       COALESCE((SELECT group_concat(DISTINCT agent_key) FROM skill_usage s2 WHERE s2.found = skill_usage.found AND s2.skill = skill_usage.skill), '') AS agents,
+       CAST(sqlite_epoch(MAX(ts)) AS INTEGER) AS last_used
 FROM skill_usage
 WHERE NOT found
 GROUP BY skill
@@ -123,7 +123,7 @@ ORDER BY COUNT(*) DESC, skill`)
 	for rows.Next() {
 		var s SkillStat
 		var agents string
-		var lastUsed sql.NullTime
+		var lastUsed sql.NullInt64
 		if err := rows.Scan(&s.Skill, &s.Calls, &agents, &lastUsed); err != nil {
 			return nil, err
 		}
@@ -131,10 +131,10 @@ ORDER BY COUNT(*) DESC, skill`)
 		if agents != "" {
 			s.Agents = strings.Split(agents, ",")
 		}
-		if lastUsed.Valid {
-			t := lastUsed.Time
-			s.LastUsed = &t
-		}
+	if lastUsed.Valid {
+		t := time.Unix(lastUsed.Int64, 0).UTC()
+		s.LastUsed = &t
+	}
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -168,9 +168,9 @@ func (d *DB) RecentSkillCalls(skill string, limit int) ([]SkillCall, error) {
 	rows, err := d.Query(`
 SELECT ts, COALESCE(agent_key,''), COALESCE(task_id,0), COALESCE(session_id,''), args_len
 FROM skill_usage
-WHERE skill = $1 AND found
+WHERE skill = ?1 AND found
 ORDER BY ts DESC
-LIMIT $2`, skill, limit)
+LIMIT ?2`, skill, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -190,9 +190,9 @@ LIMIT $2`, skill, limit)
 // view of which procedures its agents actually reached for.
 func (d *DB) SkillCallsByTask(taskID int64) ([]SkillStat, error) {
 	rows, err := d.Query(`
-SELECT skill, COUNT(*) AS calls, MAX(ts) AS last_used
+SELECT skill, COUNT(*) AS calls, CAST(sqlite_epoch(MAX(ts)) AS INTEGER) AS last_used
 FROM skill_usage
-WHERE task_id = $1 AND found
+WHERE task_id = ?1 AND found
 GROUP BY skill
 ORDER BY COUNT(*) DESC, skill`, taskID)
 	if err != nil {
@@ -202,15 +202,15 @@ ORDER BY COUNT(*) DESC, skill`, taskID)
 	out := []SkillStat{}
 	for rows.Next() {
 		var s SkillStat
-		var lastUsed sql.NullTime
+		var lastUsed sql.NullInt64
 		if err := rows.Scan(&s.Skill, &s.Calls, &lastUsed); err != nil {
 			return nil, err
 		}
 		s.Agents = []string{}
-		if lastUsed.Valid {
-			t := lastUsed.Time
-			s.LastUsed = &t
-		}
+	if lastUsed.Valid {
+		t := time.Unix(lastUsed.Int64, 0).UTC()
+		s.LastUsed = &t
+	}
 		out = append(out, s)
 	}
 	return out, rows.Err()

@@ -489,7 +489,7 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 			if exists {
 				_ = m.pg.SetSetting(key, old)
 			} else {
-				_, _ = m.pg.Exec("DELETE FROM settings WHERE key=$1", key)
+				_, _ = m.pg.Exec("DELETE FROM settings WHERE key=?1", key)
 			}
 		}(key, old, exists)
 	}
@@ -549,7 +549,7 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 		}
 		for _, id := range tokenIDs {
 			_ = m.pg.DeleteAPIToken(id)
-			_, _ = m.pg.Exec(`DELETE FROM mcp_audit_log WHERE token_id=$1`, id)
+			_, _ = m.pg.Exec(`DELETE FROM mcp_audit_log WHERE token_id=?1`, id)
 		}
 		_ = m.pg.Companies().DeleteCompany(allowedID)
 		_ = m.pg.Companies().DeleteCompany(otherID)

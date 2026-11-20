@@ -126,7 +126,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 				if pauseCause == agent.AbortPausedByProxy {
 					reason = "paused_by_proxy"
 				}
-				if _, err := s.m.pg.Exec(`UPDATE tasks SET schedule_paused=false, pause_reason=$2 WHERE id=$1`, t.ID, reason); err != nil {
+				if _, err := s.m.pg.Exec(`UPDATE tasks SET schedule_paused=false, pause_reason=?2 WHERE id=?1`, t.ID, reason); err != nil {
 					return out, err
 				}
 				t.updateLifecycle(func(state *taskLifecycleState) {

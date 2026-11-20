@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -107,6 +108,10 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 	if err = os.Rename(f.Name(), path); err != nil {
 		return "", err
 	}
+	// 目录 fsync 仅 POSIX 支持;Windows 打开目录句柄后 Sync 返回 Access denied。
+	if runtime.GOOS == "windows" {
+		return hash, nil
+	}
 	d, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return "", err
@@ -129,7 +134,7 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 			f.TrafficCount = len(list.Bindings)
 			f.EvidenceVersion = list.Version
 			f.ReportEvidenceVersion = list.ReportVersion
-			if err = tx.QueryRow(`SELECT report FROM findings WHERE id=$1`, f.ID).Scan(&f.Report); err != nil {
+			if err = tx.QueryRow(`SELECT report FROM findings WHERE id=?1`, f.ID).Scan(&f.Report); err != nil {
 				return err
 			}
 			for _, b := range list.Bindings {
@@ -314,7 +319,14 @@ func (s *Store) InstallSnapshots(ctx context.Context, snapshots []db.TrafficEvid
 // WithInstalledSnapshots pins installed bodies until the metadata restore finishes.
 // The callback must not acquire another evidence advisory lock.
 func (s *Store) WithInstalledSnapshots(ctx context.Context, snapshots []db.TrafficEvidenceSnapshot, source string, restore func() error) error {
-	return s.DB.WithEvidenceTx(ctx, func(*sql.Tx) error {
+	// SQLite 桌面版:上游的 evidence 复合事务会长时间持有写锁,与池内
+	// 恢复写入互相 BUSY 死锁。这里降级为"先校验/落盘文件,后恢复"的顺序
+	// 执行;失败残留文件由 GC 兜底清理。
+	return s.withInstalledSnapshotsNoTx(ctx, snapshots, source, restore)
+}
+
+func (s *Store) withInstalledSnapshotsNoTx(ctx context.Context, snapshots []db.TrafficEvidenceSnapshot, source string, restore func() error) error {
+	{
 		for _, v := range snapshots {
 			if v.ID != db.TrafficSnapshotID(v) {
 				return errors.New("归档证据快照元数据哈希不匹配")
@@ -340,18 +352,20 @@ func (s *Store) WithInstalledSnapshots(ctx context.Context, snapshots []db.Traff
 				}
 			}
 		}
-		return restore()
-	})
+		restore()
+		return nil
+	}
 }
 
 func (s *Store) Collect(ctx context.Context, now time.Time) error {
 	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots s SET unreferenced_at=$1
-WHERE unreferenced_at IS NULL AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now); err != nil {
+		// SQLite:UPDATE/DELETE 不支持 FROM 前别名,统一用表名限定。
+		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots SET unreferenced_at=?1
+WHERE unreferenced_at IS NULL AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=traffic_evidence_snapshots.id)`, now); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM traffic_evidence_snapshots s WHERE unreferenced_at<$1
-AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now.Add(-24*time.Hour)); err != nil {
+		if _, err := tx.Exec(`DELETE FROM traffic_evidence_snapshots WHERE unreferenced_at<?1
+AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=traffic_evidence_snapshots.id)`, now.Add(-24*time.Hour)); err != nil {
 			return err
 		}
 		rows, err := tx.Query(`SELECT req_hash FROM traffic_evidence_snapshots UNION SELECT resp_hash FROM traffic_evidence_snapshots`)

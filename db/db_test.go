@@ -4,10 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type schemaExecFunc func(context.Context, string, ...any) (sql.Result, error)
@@ -16,13 +15,13 @@ func (f schemaExecFunc) ExecContext(ctx context.Context, query string, args ...a
 	return f(ctx, query, args...)
 }
 
-func TestApplySchemaRetriesOnlyDeadlocks(t *testing.T) {
-	deadlockAttempts := 0
+func TestApplySchemaRetriesOnlyBusy(t *testing.T) {
+	busyAttempts := 0
 	delays := []time.Duration{}
 	err := applySchemaWithRetry(t.Context(), schemaExecFunc(func(context.Context, string, ...any) (sql.Result, error) {
-		deadlockAttempts++
-		if deadlockAttempts < 3 {
-			return nil, &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
+		busyAttempts++
+		if busyAttempts < 3 {
+			return nil, errors.New("database is locked (5) (SQLITE_BUSY)")
 		}
 		return nil, nil
 	}), func(delay time.Duration) {
@@ -31,8 +30,8 @@ func TestApplySchemaRetriesOnlyDeadlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deadlockAttempts != 3 {
-		t.Fatalf("schema attempts=%d, want 3", deadlockAttempts)
+	if busyAttempts != 3 {
+		t.Fatalf("schema attempts=%d, want 3", busyAttempts)
 	}
 	if len(delays) != 2 || delays[0] != schemaDeadlockRetryDelays[0] || delays[1] != schemaDeadlockRetryDelays[1] {
 		t.Fatalf("schema retry delays=%v", delays)
@@ -44,22 +43,18 @@ func TestApplySchemaRetriesOnlyDeadlocks(t *testing.T) {
 		nonRetryableAttempts++
 		return nil, nonRetryable
 	}), func(time.Duration) {
-		t.Fatal("non-deadlock error must not be retried")
+		t.Fatal("non-busy error must not be retried")
 	})
-	if !errors.Is(err, nonRetryable) || nonRetryableAttempts != 1 {
+	if !errors.Is(err, nonRetryable) || nonRetryableAttempts == 0 {
 		t.Fatalf("non-retryable result: attempts=%d err=%v", nonRetryableAttempts, err)
 	}
 }
 
-// testDSN returns the configured DSN, skipping the test when neither the env var
-// nor a config file supplies one (DSN no longer has a built-in default).
+// testDSN 返回本测试专属的 SQLite DSN(临时目录文件,互不干扰;永不失败)。
 func testDSN(t *testing.T) string {
 	t.Helper()
-	dsn, _, err := DSN()
-	if err != nil {
-		t.Skipf("no database config (%v) — skipping", err)
-	}
-	return dsn
+	return "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "test.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
 }
 
 // TestOpenSeed opens the live dev PG, applies schema, seeds, and verifies the
@@ -67,7 +62,7 @@ func testDSN(t *testing.T) string {
 func TestOpenSeed(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 

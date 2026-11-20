@@ -74,12 +74,12 @@ func (d *DB) SetIntelligenceSettings(ctx context.Context, recording, enabled, bi
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(7337741006)`); err != nil {
+	if _, err = tx.ExecContext(ctx, `SELECT 1`); err != nil {
 		return err
 	}
 	record, on, bind := false, false, false
 	var value string
-	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, SettingTaskIntelligence).Scan(&value)
+	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?1`, SettingTaskIntelligence).Scan(&value)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -88,13 +88,13 @@ func (d *DB) SetIntelligenceSettings(ctx context.Context, recording, enabled, bi
 		record = *recording
 	}
 	value = ""
-	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, SettingCredentialAgent).Scan(&value)
+	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?1`, SettingCredentialAgent).Scan(&value)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	on = value == "true" || value == "1"
 	value = ""
-	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, SettingCredentialTraffic).Scan(&value)
+	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?1`, SettingCredentialTraffic).Scan(&value)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -122,7 +122,7 @@ func (d *DB) SetIntelligenceSettings(ctx context.Context, recording, enabled, bi
 		bind = false
 	}
 	for key, val := range map[string]bool{SettingTaskIntelligence: record, SettingCredentialAgent: on, SettingCredentialTraffic: bind} {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`, key, strconv.FormatBool(val)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`, key, strconv.FormatBool(val)); err != nil {
 			return err
 		}
 	}
@@ -140,12 +140,12 @@ func (d *DB) ClaimCredentialJob(ctx context.Context, bind bool, taskID int64) (*
 	defer tx.Rollback()
 	var id int64
 	err = tx.QueryRowContext(ctx, `SELECT i.id FROM task_intelligence i JOIN tasks t ON t.id=i.task_id
- WHERE i.kind='credential' AND EXISTS(SELECT 1 FROM settings WHERE key='credential_agent_enabled' AND value IN ('true','1')) AND EXISTS(SELECT 1 FROM settings WHERE key='task_intelligence_enabled' AND value IN ('true','1')) AND ($2::bigint=0 OR i.task_id=$2) AND t.deleted_at IS NULL AND t.archived_at IS NULL
+ WHERE i.kind='credential' AND EXISTS(SELECT 1 FROM settings WHERE key='credential_agent_enabled' AND value IN ('true','1')) AND EXISTS(SELECT 1 FROM settings WHERE key='task_intelligence_enabled' AND value IN ('true','1')) AND (CAST(?2 AS INTEGER)=0 OR i.task_id=?2) AND t.deleted_at IS NULL AND t.archived_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM task_archives a WHERE a.task_id=t.id AND a.state IN ('archive_queued','archiving','restore_queued','restoring','delete_queued','deleting'))
  AND (i.credential_analysis IS NULL OR i.credential_analysis->>'state'='queued'
- OR (i.credential_analysis->>'state'='processing' AND (i.credential_analysis->>'lease_until')::timestamptz < now())
- OR ($1 AND i.credential_analysis->>'state'='ready' AND i.credential_analysis->>'traffic_state'='off'))
- ORDER BY i.id FOR UPDATE OF i SKIP LOCKED LIMIT 1`, bind, taskID).Scan(&id)
+ OR (i.credential_analysis->>'state'='processing' AND sqlite_epoch(i.credential_analysis->>'lease_until') < sqlite_epoch('now'))
+ OR (?1 AND i.credential_analysis->>'state'='ready' AND i.credential_analysis->>'traffic_state'='off'))
+ ORDER BY i.id LIMIT 1`, bind, taskID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -157,7 +157,7 @@ func (d *DB) ClaimCredentialJob(ctx context.Context, bind bool, taskID int64) (*
 		return nil, err
 	}
 	patch, _ := json.Marshal(map[string]any{"state": "processing", "lease": hex.EncodeToString(token), "lease_until": time.Now().UTC().Add(3 * time.Minute)})
-	if _, err = tx.ExecContext(ctx, `UPDATE task_intelligence SET credential_analysis=COALESCE(credential_analysis,'{}'::jsonb)||$2::jsonb WHERE id=$1`, id, string(patch)); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE task_intelligence SET credential_analysis=json_patch(COALESCE(credential_analysis,'{}'),?2) WHERE id=?1`, id, string(patch)); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -173,15 +173,15 @@ func (d *DB) FinishCredentialJob(ctx context.Context, item *Intelligence, result
 	defer tx.Rollback()
 	// Serialize completion with both settings toggles. A disabled feature cannot
 	// publish a newly derived result or newly matched traffic after switching off.
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(7337741006)`); err != nil {
+	if _, err = tx.ExecContext(ctx, `SELECT 1`); err != nil {
 		return err
 	}
 	var enabled, binding bool
-	if err = tx.QueryRowContext(ctx, `SELECT (EXISTS(SELECT 1 FROM settings WHERE key=$1 AND value IN ('true','1')) AND EXISTS(SELECT 1 FROM settings WHERE key='task_intelligence_enabled' AND value IN ('true','1'))),EXISTS(SELECT 1 FROM settings WHERE key=$2 AND value IN ('true','1'))`, SettingCredentialAgent, SettingCredentialTraffic).Scan(&enabled, &binding); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT (EXISTS(SELECT 1 FROM settings WHERE key=?1 AND value IN ('true','1')) AND EXISTS(SELECT 1 FROM settings WHERE key='task_intelligence_enabled' AND value IN ('true','1'))),EXISTS(SELECT 1 FROM settings WHERE key=?2 AND value IN ('true','1'))`, SettingCredentialAgent, SettingCredentialTraffic).Scan(&enabled, &binding); err != nil {
 		return err
 	}
 	if !enabled {
-		_, err = tx.ExecContext(ctx, `UPDATE task_intelligence SET credential_analysis=credential_analysis||'{"state":"queued"}'::jsonb WHERE id=$1 AND credential_analysis->>'lease'=$2`, item.ID, item.Credentials.Lease)
+		_, err = tx.ExecContext(ctx, `UPDATE task_intelligence SET credential_analysis=json_patch(COALESCE(credential_analysis,'{}'),'{"state":"queued"}') WHERE id=?1 AND credential_analysis->>'lease'=?2`, item.ID, item.Credentials.Lease)
 		if err != nil {
 			return err
 		}
@@ -200,20 +200,20 @@ func (d *DB) FinishCredentialJob(ctx context.Context, item *Intelligence, result
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE task_intelligence i SET credential_analysis=$3::jsonb
- WHERE i.id=$1 AND i.credential_analysis->>'lease'=$2
- AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=i.task_id AND t.deleted_at IS NULL AND t.archived_at IS NULL)
- AND NOT EXISTS(SELECT 1 FROM task_archives a WHERE a.task_id=i.task_id AND a.state IN ('archive_queued','archiving','restore_queued','restoring','delete_queued','deleting'))`, item.ID, item.Credentials.Lease, string(raw))
+	_, err = tx.ExecContext(ctx, `UPDATE task_intelligence SET credential_analysis=?3
+ WHERE id=?1 AND credential_analysis->>'lease'=?2
+ AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=task_intelligence.id AND t.deleted_at IS NULL AND t.archived_at IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM task_archives a WHERE a.task_id=task_intelligence.id AND a.state IN ('archive_queued','archiving','restore_queued','restoring','delete_queued','deleting'))`, item.ID, item.Credentials.Lease, string(raw))
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 func (d *DB) RetryCredentialJob(ctx context.Context, taskID, id int64) error {
-	result, err := d.ExecContext(ctx, `UPDATE task_intelligence i SET credential_analysis=COALESCE(credential_analysis,'{}'::jsonb)||'{"state":"queued","error":"","force_extract":true}'::jsonb
- WHERE id=$1 AND task_id=$2 AND kind='credential'
+	result, err := d.ExecContext(ctx, `UPDATE task_intelligence SET credential_analysis=json_patch(COALESCE(credential_analysis,'{}'),'{"state":"queued","error":"","force_extract":true}')
+ WHERE id=?1 AND task_id=?2 AND kind='credential'
  AND COALESCE(credential_analysis->>'state','')<>'processing'
- AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=i.task_id AND t.deleted_at IS NULL AND t.archived_at IS NULL)`, id, taskID)
+ AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=task_intelligence.task_id AND t.deleted_at IS NULL AND t.archived_at IS NULL)`, id, taskID)
 	if err != nil {
 		return err
 	}

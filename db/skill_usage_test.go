@@ -11,7 +11,7 @@ import (
 func TestSkillUsageLedger(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 
@@ -20,7 +20,7 @@ func TestSkillUsageLedger(t *testing.T) {
 		missing = "zz-test-skill-missing"
 	)
 	cleanup := func() {
-		_, _ = d.Exec(`DELETE FROM skill_usage WHERE skill IN ($1,$2)`, skillA, missing)
+		_, _ = d.Exec(`DELETE FROM skill_usage WHERE skill IN (?1,?2)`, skillA, missing)
 	}
 	cleanup()
 	defer cleanup()

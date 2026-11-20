@@ -100,10 +100,10 @@ func (s *AssetStore) SetTaskAssetSource(taskID, assetID int64, source, summary s
 	}
 	query := `
 INSERT INTO task_asset_links(task_id, asset_id, source, source_summary, source_node_id)
-SELECT task.id, asset.id, $3, $4, $5
+SELECT task.id, asset.id, ?3, ?4, ?5
 FROM tasks task
-JOIN assets asset ON asset.id=$2 AND task.id=ANY(asset.task_ids)
-WHERE task.id=$1 AND task.deleted_at IS NULL
+JOIN assets asset ON asset.id=?2 AND EXISTS (SELECT 1 FROM json_each(asset.task_ids) je WHERE je.value=task.id)
+WHERE task.id=?1 AND task.deleted_at IS NULL
 ON CONFLICT (task_id, asset_id) DO UPDATE
 SET source=EXCLUDED.source,
     source_summary=EXCLUDED.source_summary,
@@ -162,7 +162,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		return mutation, err
 	}
 	var taskExists bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); err != nil {
 		return mutation, err
 	}
 	if !taskExists {
@@ -182,14 +182,14 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 			taskScope.Kind = "root_domain"
 			taskScope.Domain = rule.Domain
 			var alreadyLinked bool
-			err := tx.QueryRow(`SELECT id, $2=ANY(task_ids) FROM assets WHERE type='root_domain' AND domain=$1`, rule.Domain, taskID).
+			err := tx.QueryRow(`SELECT id, EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value=?2) FROM assets WHERE type='root_domain' AND domain=?1`, rule.Domain, taskID).
 				Scan(&assetID, &alreadyLinked)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return mutation, err
 			}
 			assetID, err = scoped.UpsertRootDomain(UpsertRootDomainReq{Domain: rule.Domain, TaskID: taskID})
 			if err != nil {
-				return mutation, err
+				return mutation, fmt.Errorf("[UpsertRootDomain] %w", err)
 			}
 			if alreadyLinked {
 				mutation.AssetsExisting++
@@ -205,14 +205,14 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 			}
 			ipValue := ip.String()
 			var alreadyLinked bool
-			err := tx.QueryRow(`SELECT id, $2=ANY(task_ids) FROM assets WHERE type='ip' AND ip=$1`, ipValue, taskID).
+			err := tx.QueryRow(`SELECT id, EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value=?2) FROM assets WHERE type='ip' AND ip=?1`, ipValue, taskID).
 				Scan(&assetID, &alreadyLinked)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return mutation, err
 			}
 			assetID, err = scoped.UpsertIP(UpsertIPReq{IP: ipValue, TaskID: taskID})
 			if err != nil {
-				return mutation, err
+				return mutation, fmt.Errorf("[UpsertIP] %w", err)
 			}
 			if alreadyLinked {
 				mutation.AssetsExisting++
@@ -231,12 +231,12 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 
 		if assetID > 0 {
 			if err := scoped.SetTaskAssetSource(taskID, assetID, "manual", manualTaskScopeSummary, nil); err != nil {
-				return mutation, err
+				return mutation, fmt.Errorf("[SetTaskAssetSource] %w", err)
 			}
 		}
 		inserted, err := scoped.upsertTaskScopeResult(taskScope)
 		if err != nil {
-			return mutation, err
+			return mutation, fmt.Errorf("[upsertTaskScopeResult] %w", err)
 		}
 		if inserted {
 			mutation.ScopesAdded++
@@ -273,7 +273,7 @@ func (s *AssetStore) AttachAssetsToTask(taskID int64, assetIDs []int64, sourceSu
 	defer tx.Rollback() //nolint:errcheck
 
 	var taskExists bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); err != nil {
 		return mutation, err
 	}
 	if !taskExists {
@@ -281,8 +281,8 @@ func (s *AssetStore) AttachAssetsToTask(taskID int64, assetIDs []int64, sourceSu
 	}
 	var found, existing int
 	if err := tx.QueryRow(`
-SELECT count(*), count(*) FILTER (WHERE $1=ANY(task_ids))
-FROM assets WHERE id=ANY($2::bigint[])`, taskID, assetIDs).Scan(&found, &existing); err != nil {
+SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1))
+FROM assets WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))`, taskID, jsonIDs(assetIDs)).Scan(&found, &existing); err != nil {
 		return mutation, err
 	}
 	if found != len(assetIDs) {
@@ -294,16 +294,16 @@ FROM assets WHERE id=ANY($2::bigint[])`, taskID, assetIDs).Scan(&found, &existin
 	// two statements silently degrades every manual attach back to 'system'.
 	if _, err := tx.Exec(`
 UPDATE assets
-SET task_ids=CASE WHEN $1=ANY(task_ids) THEN task_ids ELSE array_append(task_ids,$1) END
-WHERE id=ANY($2::bigint[])`, taskID, assetIDs); err != nil {
+SET task_ids=CASE WHEN EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1) THEN task_ids ELSE json_insert(task_ids,'$[#]',?1) END
+WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))`, taskID, jsonIDs(assetIDs)); err != nil {
 		return mutation, err
 	}
 	if _, err := tx.Exec(`
 INSERT INTO task_asset_links(task_id, asset_id, source, source_summary)
-SELECT $1, id, 'manual', $3 FROM assets WHERE id=ANY($2::bigint[])
+SELECT ?1, id, 'manual', ?3 FROM assets WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))
 ON CONFLICT (task_id, asset_id) DO UPDATE
 SET source='manual', source_summary=EXCLUDED.source_summary, source_node_id=NULL`,
-		taskID, assetIDs, sourceSummary); err != nil {
+		taskID, jsonIDs(assetIDs), sourceSummary); err != nil {
 		return mutation, err
 	}
 	mutation.Existing = existing
@@ -319,8 +319,8 @@ func (s *AssetStore) DetachAssetFromTask(taskID, assetID int64) (bool, error) {
 	}
 	var detachedID int64
 	err := s.db.QueryRow(`
-UPDATE assets SET task_ids=array_remove(task_ids,$1)
-WHERE id=$2 AND $1=ANY(task_ids)
+UPDATE assets SET task_ids=(SELECT json_group_array(je.value) FROM json_each(task_ids) je WHERE je.value<>?1)
+WHERE id=?2 AND EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1)
 RETURNING id`, taskID, assetID).Scan(&detachedID)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -344,7 +344,7 @@ func (s *AssetStore) hydrateTaskAssetSources(taskID int64, assets []*Asset) erro
 	rows, err := s.db.Query(`
 SELECT asset_id, source, source_summary, source_node_id
 FROM task_asset_links
-WHERE task_id=$1 AND asset_id=ANY($2::bigint[])`, taskID, ids)
+WHERE task_id=?1 AND asset_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))`, taskID, jsonIDs(ids))
 	if err != nil {
 		return err
 	}
@@ -376,12 +376,12 @@ func (s *AssetStore) IntentAssets(taskID int64) ([]IntentAsset, error) {
 WITH context AS (
     SELECT task.id AS task_id, task.exploration_id, false AS inherited
     FROM tasks task
-    WHERE task.id=$1 AND task.deleted_at IS NULL
+    WHERE task.id=?1 AND task.deleted_at IS NULL
     UNION ALL
     SELECT source.id, source.exploration_id, true
     FROM task_relations relation
     JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
-    WHERE relation.task_id=$1
+    WHERE relation.task_id=?1
 )
 SELECT intent.id, asset.id, asset.type,
        CASE asset.type
@@ -389,9 +389,9 @@ SELECT intent.id, asset.id, asset.type,
          WHEN 'subdomain' THEN COALESCE(asset.domain,'')
          WHEN 'ip' THEN COALESCE(asset.ip,'')
          WHEN 'app' THEN COALESCE(asset.app_name,'')
-		 WHEN 'service' THEN COALESCE(NULLIF(asset.url,''), NULLIF(concat_ws(':', COALESCE(NULLIF(asset.domain,''), NULLIF(asset.ip,'')), asset.port::text),''), NULLIF(asset.service_name,''), '#' || asset.id::text)
-         WHEN 'endpoint' THEN COALESCE(NULLIF(asset.url,''), '#' || asset.id::text)
-         ELSE '#' || asset.id::text
+		 WHEN 'service' THEN COALESCE(NULLIF(asset.url,''), NULLIF(concat_ws(':', COALESCE(NULLIF(asset.domain,''), NULLIF(asset.ip,'')), CAST(asset.port AS TEXT)),''), NULLIF(asset.service_name,''), '#' || CAST(asset.id AS TEXT))
+         WHEN 'endpoint' THEN COALESCE(NULLIF(asset.url,''), '#' || CAST(asset.id AS TEXT))
+         ELSE '#' || CAST(asset.id AS TEXT)
        END,
        COALESCE(link.source,'anchor'),
        COALESCE(NULLIF(link.source_summary,''), '意图在黑板中锚定该资产'),

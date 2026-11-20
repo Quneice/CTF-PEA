@@ -447,7 +447,7 @@ func (s *Server) credentialTrafficDetail(w http.ResponseWriter, r *http.Request)
 	}
 	allowed := false
 	if f.TaskID > 0 {
-		err = s.m.pg.QueryRowContext(r.Context(), `SELECT $1::bigint=$2::bigint OR EXISTS(SELECT 1 FROM task_relations WHERE task_id=$1 AND source_task_id=$2)`, f.TaskID, item.TaskID).Scan(&allowed)
+		err = s.m.pg.QueryRowContext(r.Context(), `SELECT CAST(?1 AS INTEGER)=CAST(?2 AS INTEGER) OR EXISTS(SELECT 1 FROM task_relations WHERE task_id=?1 AND source_task_id=?2)`, f.TaskID, item.TaskID).Scan(&allowed)
 	} else {
 		for _, a := range item.AssetIDs {
 			if a == f.AssetID {

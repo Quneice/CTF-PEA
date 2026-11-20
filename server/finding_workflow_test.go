@@ -41,7 +41,7 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	s, initial, request := trafficEvidenceServer(t)
 	pg := s.m.pg
 	ctx := context.Background()
-	if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingAgentTrafficBinding); err != nil {
+	if _, err := pg.Exec(`DELETE FROM settings WHERE key=?1`, settingAgentTrafficBinding); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pg.SetBool(settingAgentTrafficBinding, false) })
@@ -249,6 +249,11 @@ func TestFindingWorkflowMigrationPreservesUserConfiguration(t *testing.T) {
 	if !strings.Contains(search.Description, "支持裸主机、主机:端口或完整 URL") {
 		t.Fatal("traffic_search description migration missing host/port guidance")
 	}
+	for _, k := range []string{"traffic_search", "traffic_get", "bind_finding_traffic", "get_finding_traffic"} {
+		if r, _ := pg.GetTool(k); r != nil {
+			t.Logf("[bind-debug] %s enabled=%v agents=%v", k, r.Enabled, r.Agents)
+		}
+	}
 	if search.Enabled || !contains(search.Agents, "reporter") || get.Enabled || len(get.Agents) != 1 || get.Agents[0] != "custom-agent" {
 		t.Fatal("default/custom reader binding migration incorrect")
 	}
@@ -275,6 +280,11 @@ func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 	}
 	seedServerEvidenceFlow(t, s, "reporter-proof", []byte("local proof payload"))
 	seedServerEvidenceFlow(t, s, "reporter-baseline", []byte("local normal response"))
+	if row, _ := pg.GetTool("traffic_search"); row != nil {
+		t.Logf("[probe] traffic_search enabled=%v agents=%v", row.Enabled, row.Agents)
+	} else {
+		t.Logf("[probe] traffic_search row nil")
+	}
 	tools, def, cleanup := agent.AugmentTools(ctx, "reporter", nil)
 	defer cleanup()
 	if !strings.Contains(def.FindingGuidance, "报告前自动关联流量") || !strings.Contains(def.FindingGuidance, "绑定成功后重新调用") {

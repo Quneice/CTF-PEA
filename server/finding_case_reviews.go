@@ -25,7 +25,7 @@ type findingReviewConclusion struct {
 
 func (s *Server) isHistoricalFindingReview(conv int64) (bool, error) {
 	var exists bool
-	err := s.m.pg.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_case_review_runs WHERE conversation_id=$1)`, conv).Scan(&exists)
+	err := s.m.pg.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_case_review_runs WHERE conversation_id=?1)`, conv).Scan(&exists)
 	return exists, err
 }
 
@@ -55,7 +55,7 @@ func (s *Server) saveFindingReviewConclusion(ctx context.Context, conv int64, a 
 	return s.m.pg.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var idsRaw, readsRaw json.RawMessage
 		var state string
-		if err := tx.QueryRow(`SELECT finding_ids,reviewed_ids,state FROM finding_case_review_runs WHERE conversation_id=$1 FOR UPDATE`, conv).Scan(&idsRaw, &readsRaw, &state); err != nil {
+		if err := tx.QueryRow(`SELECT CAST(finding_ids AS BLOB) AS finding_ids, CAST(reviewed_ids AS BLOB) AS reviewed_ids, state FROM finding_case_review_runs WHERE conversation_id=?1`, conv).Scan(&idsRaw, &readsRaw, &state); err != nil {
 			return err
 		}
 		if state != "running" {
@@ -91,7 +91,7 @@ func (s *Server) saveFindingReviewConclusion(ctx context.Context, conv int64, a 
 				return fmt.Errorf("记录 #%d 缺少判断理由或根因证据", id)
 			}
 			var cid sql.NullInt64
-			if err := tx.QueryRow(`SELECT m.case_id FROM findings f LEFT JOIN finding_case_members m ON m.finding_id=f.id WHERE f.id=$1`, id).Scan(&cid); err != nil {
+			if err := tx.QueryRow(`SELECT m.case_id FROM findings f LEFT JOIN finding_case_members m ON m.finding_id=f.id WHERE f.id=?1`, id).Scan(&cid); err != nil {
 				return err
 			}
 			switch d.Verdict {
@@ -103,7 +103,7 @@ func (s *Server) saveFindingReviewConclusion(ctx context.Context, conv int64, a 
 				var pending bool
 				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_case_suggestions s
                     JOIN finding_case_suggestion_members sm ON sm.suggestion_id=s.id
-                    WHERE s.state='pending' AND sm.finding_id=$1)`, id).Scan(&pending); err != nil {
+                    WHERE s.state='pending' AND sm.finding_id=?1)`, id).Scan(&pending); err != nil {
 					return err
 				}
 				if !pending {
@@ -118,7 +118,7 @@ func (s *Server) saveFindingReviewConclusion(ctx context.Context, conv int64, a 
 			}
 			if cid.Valid {
 				var active bool
-				if err := tx.QueryRow(`SELECT active FROM finding_cases WHERE id=$1 FOR SHARE`, cid.Int64).Scan(&active); err != nil {
+				if err := tx.QueryRow(`SELECT active FROM finding_cases WHERE id=?1`, cid.Int64).Scan(&active); err != nil {
 					return err
 				}
 				if !active {
@@ -130,14 +130,14 @@ func (s *Server) saveFindingReviewConclusion(ctx context.Context, conv int64, a 
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE finding_case_review_runs SET conclusion=$2 WHERE conversation_id=$1`, conv, string(raw))
+		_, err = tx.Exec(`UPDATE finding_case_review_runs SET conclusion=?2 WHERE conversation_id=?1`, conv, string(raw))
 		return err
 	})
 }
 
 func (s *Server) validateFindingReviewCompletion(conv int64) error {
 	var raw json.RawMessage
-	if err := s.m.pg.QueryRow(`SELECT conclusion FROM finding_case_review_runs WHERE conversation_id=$1`, conv).Scan(&raw); err != nil {
+	if err := s.m.pg.QueryRow(`SELECT CAST(conclusion AS BLOB) AS conclusion FROM finding_case_review_runs WHERE conversation_id=?1`, conv).Scan(&raw); err != nil {
 		return err
 	}
 	var a findingReviewConclusion
@@ -234,7 +234,7 @@ func (s *Server) historicalFindingReviewSelection(ctx context.Context) ([]int64,
 		return nil, nil
 	}
 	var raw json.RawMessage
-	err := s.m.pg.QueryRow(`SELECT finding_ids FROM finding_case_review_runs WHERE conversation_id=$1`, conv).Scan(&raw)
+	err := s.m.pg.QueryRow(`SELECT CAST(finding_ids AS BLOB) AS finding_ids FROM finding_case_review_runs WHERE conversation_id=?1`, conv).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -22,7 +22,7 @@ func preserveEgressProbeSetting(t *testing.T, m *Manager) {
 			if err := m.pg.SetSetting(settingEgressProbeURL, old); err != nil {
 				t.Error(err)
 			}
-		} else if _, err := m.pg.Exec("DELETE FROM settings WHERE key=$1", settingEgressProbeURL); err != nil {
+		} else if _, err := m.pg.Exec("DELETE FROM settings WHERE key=?1", settingEgressProbeURL); err != nil {
 			t.Error(err)
 		}
 	})
@@ -31,7 +31,7 @@ func preserveEgressProbeSetting(t *testing.T, m *Manager) {
 func TestEgressProbeSettingsPersistence(t *testing.T) {
 	m := proxyTestManager(t)
 	preserveEgressProbeSetting(t, m)
-	if _, err := m.pg.Exec("DELETE FROM settings WHERE key=$1", settingEgressProbeURL); err != nil {
+	if _, err := m.pg.Exec("DELETE FROM settings WHERE key=?1", settingEgressProbeURL); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
