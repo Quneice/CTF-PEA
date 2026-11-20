@@ -209,6 +209,23 @@ func (h *updateHub) subscribe() (<-chan updateProgress, func()) {
 // 的情况很常见（服务器在内网、或代理只配在浏览器上），那时点更新必然失败，
 // 不如在检查这一步就如实报错。
 func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
+	// 桌面版:自更新已禁用,不再回源 GitHub 检查(避免覆盖二开版本)。
+	out := map[string]any{
+		"current":     BuildVersion,
+		"mode":        "desktop",
+		"os":          runtime.GOOS,
+		"arch":        runtime.GOARCH,
+		"has_backup":  selfupdate.HasBackup(),
+		"repo":        selfupdate.Repo,
+		"boot_notice": "自更新已在桌面版禁用",
+		"rolled_back": false,
+		"error":       "自更新已在桌面版禁用",
+		"desktop":     true,
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) updateCheckUpstream(w http.ResponseWriter, r *http.Request) {
 	current := BuildVersion
 	mode := "binary"
 	if selfupdate.InDocker() {
@@ -274,6 +291,12 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 // 立刻返回 202，实际工作在后台 goroutine 上跑：整包下载可能要几分钟，
 // 挂在请求上会被反代超时掐断。进度走 /api/update/stream。
 func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
+	// 桌面版:自更新禁用(在线更新会覆盖二开版本;桌面版经安装包升级)。
+	writeErr(w, http.StatusForbidden, "自更新已在桌面版禁用")
+	return
+}
+
+func (s *Server) updateApplyUpstream(w http.ResponseWriter, r *http.Request) {
 	current := BuildVersion
 
 	// 走缓存：确保装上的就是用户在界面上看到并确认的那个版本。
@@ -325,6 +348,12 @@ func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
 
 // updateRollback 主动退回上一版本（换装前备份的 artex.old）。
 func (s *Server) updateRollback(w http.ResponseWriter, r *http.Request) {
+	// 桌面版:无自更新即无回滚对象。
+	writeErr(w, http.StatusForbidden, "自更新已在桌面版禁用")
+	return
+}
+
+func (s *Server) updateRollbackUpstream(w http.ResponseWriter, r *http.Request) {
 	if _, running := updHub.snapshot(); running {
 		writeErr(w, 409, "更新正在进行中，无法回滚")
 		return
