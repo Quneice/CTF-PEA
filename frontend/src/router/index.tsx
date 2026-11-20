@@ -3,7 +3,9 @@ import AppLayout from '@/layouts/AppLayout';
 import ChatPage from '@/pages/ChatPage';
 import DashboardPage from '@/pages/DashboardPage';
 import LoginPage from '@/pages/LoginPage';
+import TaskDetailPage from '@/pages/TaskDetailPage';
 import SetupPage from '@/pages/SetupPage';
+import TasksPage from '@/pages/TasksPage';
 import { useAuthStore } from '@/stores/useAuthStore';
 
 /**
@@ -49,6 +51,8 @@ export default function AppRoutes() {
       <Route element={<AppLayout />}>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/chat" element={<ChatPage />} />
+        <Route path="/tasks" element={<TasksPage />} />
+        <Route path="/tasks/:id" element={<TaskDetailPage />} />
         {/* Phase 2 起挂上游其余页面路径 */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

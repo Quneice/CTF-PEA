@@ -22,6 +22,13 @@ body {
   scrollbar-color: rgb(148 163 184 / 0.4) transparent;
 }
 
+/* 表单输入统一基类 */
+@layer components {
+  .input {
+    @apply w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800;
+  }
+}
+
 /* Markdown 输出样式(自 CTF-NET-Pentest 移植,轻量覆盖常见块级/行内元素) */
 .markdown-body h1 { font-size: 1.4em; font-weight: 700; margin: 0.5em 0; }
 .markdown-body h2 { font-size: 1.2em; font-weight: 600; margin: 0.5em 0; }
