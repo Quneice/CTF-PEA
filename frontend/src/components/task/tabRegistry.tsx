@@ -1,6 +1,4 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
-import { Construction } from 'lucide-react';
-import EmptyState from '@/components/common/EmptyState';
 
 /**
  * 任务详情 tab 注册表 —— 全计划唯一的 tab 接线点。
@@ -13,9 +11,9 @@ import EmptyState from '@/components/common/EmptyState';
  * findings(Phase 1 迁移)、broadcast / retests / report(Task 4)/
  * intelligence(Task 9 参数化 IntelligencePanel)/ files(Task 9 文件树/预览/打包下载)/
  * assets(Task 10 类型分览/DSL 搜索/scope 批量导入)/ coverage(Task 11 G6 覆盖图/折叠分区/拓扑映射)/
- * intercept(Task 12 任务域 ApprovalRecords:待审批/历史/详情/执行回放)。
- * 其余 1 个注册为占位(EmptyState),后续任务把对应注册行替换为
- * `lazy(() => import('./XxxTab'))` 即可,外壳与测试不动。
+ * intercept(Task 12 任务域 ApprovalRecords:待审批/历史/详情/执行回放)、
+ * traffic(Task 15 全局流量列表 TrafficHistory,taskId 传入即任务域)。
+ * 至此 13 个 tab 全部落地(占位机制移除);后续新增 tab 直接注册 `lazy(() => import('./XxxTab'))`。
  * 复测 tab 与全局 findings 页共用 components/finding/RetestPanel(单漏洞面板)。
  *
  * 外壳约定:`?tab=<key>` 双向同步;未知 key 回退 sessions。
@@ -34,20 +32,6 @@ export interface TaskTabEntry {
   component: TaskTabComponent;
 }
 
-/** 占位 tab:懒挂一个 EmptyState,后续任务整行替换。 */
-function placeholderTab(label: string): TaskTabComponent {
-  return lazy(async () => {
-    const Placeholder = (_props: TaskTabProps) => (
-      <EmptyState
-        icon={Construction}
-        title={`${label}视图将在后续任务接入`}
-        hint="该视图已列入 Phase 2 计划,注册表已就位。"
-      />
-    );
-    return { default: Placeholder };
-  });
-}
-
 export const TASK_TABS: TaskTabEntry[] = [
   { key: 'sessions', label: '会话', component: lazy(() => import('./sessions/SessionsTab')) },
   { key: 'overview', label: '总览', component: lazy(() => import('./overview/OverviewTab')) },
@@ -56,7 +40,7 @@ export const TASK_TABS: TaskTabEntry[] = [
   { key: 'findings', label: '发现', component: lazy(() => import('./FindingsTab')) },
   { key: 'intelligence', label: '任务情报', component: lazy(() => import('./IntelligenceTab')) },
   { key: 'retests', label: '复测', component: lazy(() => import('./RetestsTab')) },
-  { key: 'traffic', label: '流量', component: placeholderTab('流量') },
+  { key: 'traffic', label: '流量', component: lazy(() => import('../traffic/TrafficHistory')) },
   { key: 'files', label: '文件', component: lazy(() => import('./FilesTab')) },
   { key: 'assets', label: '测试资产', component: lazy(() => import('./AssetsTab')) },
   { key: 'coverage', label: '资产覆盖图', component: lazy(() => import('./coverage/CoverageTab')) },

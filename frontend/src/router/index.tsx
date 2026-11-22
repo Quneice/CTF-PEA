@@ -23,8 +23,6 @@ function placeholder(label: string) {
 }
 
 const AssetsPage = placeholder('资产');
-const TrafficPage = placeholder('流量');
-const RepeaterPage = placeholder('重放器');
 const CommandsPage = placeholder('命令');
 const LlmRecordsPage = placeholder('LLM 记录');
 const SchedulesPage = placeholder('计划任务');
@@ -41,6 +39,8 @@ const InterceptAssetsPage = placeholder('拦截资产');
 const LogsPage = placeholder('日志');
 
 // ---- Phase 2 已落地页面 ----
+const TrafficPage = lazy(() => import('@/pages/TrafficPage'));
+const RepeaterPage = lazy(() => import('@/pages/RepeaterPage'));
 const InterceptApprovalsPage = lazy(() => import('@/pages/InterceptApprovalsPage'));
 const FindingDetailPage = lazy(() => import('@/pages/FindingDetailPage'));
 const FindingCasePage = lazy(() => import('@/pages/FindingCasePage'));
