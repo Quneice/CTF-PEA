@@ -23,8 +23,6 @@ function placeholder(label: string) {
 }
 
 const McpPage = placeholder('MCP');
-const SkillsPage = placeholder('技能');
-const ToolsPage = placeholder('工具');
 const NotifyPage = placeholder('通知');
 const InterceptPage = placeholder('拦截审批');
 const InterceptAssetsPage = placeholder('拦截资产');
@@ -44,6 +42,8 @@ const SyncPage = lazy(() => import('@/pages/SyncPage'));
 const WorkspacePage = lazy(() => import('@/pages/WorkspacePage'));
 const AgentsPage = lazy(() => import('@/pages/AgentsPage'));
 const AgentDetailPage = lazy(() => import('@/pages/AgentDetailPage'));
+const SkillsPage = lazy(() => import('@/pages/SkillsPage'));
+const ToolsPage = lazy(() => import('@/pages/ToolsPage'));
 
 /**
  * 路由树(Phase 2 全量):
