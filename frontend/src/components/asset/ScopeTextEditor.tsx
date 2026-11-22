@@ -76,6 +76,13 @@ export default function ScopeTextEditor({ value, onSave, saveLabel = '批量导�
     setResult(null);
     try {
       setResult(await onSave(rules));
+    } catch (e) {
+      // onSave 实现方意外抛错(违反逐行失败契约)也转为失败行回报,避免 unhandled rejection
+      const firstLine = draft.trim().split(/\r?\n/)[0] ?? '';
+      setResult({
+        added: 0,
+        failed: [{ line: 1, value: firstLine, reason: e instanceof Error ? e.message : '保存失败' }],
+      });
     } finally {
       setSaving(false);
     }

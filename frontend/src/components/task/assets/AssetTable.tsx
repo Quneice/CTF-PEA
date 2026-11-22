@@ -84,9 +84,9 @@ function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
   if (clean.length === 0) return <span className="text-xs text-slate-400 dark:text-slate-500">—</span>;
   return (
     <div className="flex flex-wrap gap-1">
-      {clean.map((item) => (
+      {clean.map((item, index) => (
         <span
-          key={item}
+          key={`${item}-${index}`}
           className={`rounded border border-slate-200 px-1.5 py-0.5 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300 ${mono ? 'font-mono' : ''}`}
         >
           {item}

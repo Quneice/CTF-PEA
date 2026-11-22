@@ -19,8 +19,10 @@ import { useToastStore } from '@/stores/useToastStore';
 // - 左类型页签(六类,带计数)/ 右表格;切换类型会清空搜索(各类型 DSL 字段不同)
 // - DSL 搜索固定在本任务内(server /assets?task_id&dsl&type;type 不是 DSL 字段)
 // - 解绑带确认(DELETE /tasks/{id}/assets/{assetId},server 已核实存在该路由);
-//   上游的 scope 批量走原子端点,桌面 server 无逐行回报的批量端点 →
-//   ScopeTextEditor + 逐条 POST 逐行回报(台账 Ruling-1:组件为本任务产出,T17 复用)
+//   scope 批量导入:server 的 {scope:[…]} 整批一次是全或无的原子事务,拿不到逐行成败 →
+//   ScopeTextEditor + 逐条 {scope:[单条]}(每条原子,400 带「第 1 条范围无效」行号原因),
+//   与上游 registerTaskAssetScopes 落库语义一致(域名/IP upsert 全局资产并挂任务)
+//   (台账 Ruling-1:组件为本任务产出,T17 复用)
 // - 来源标签:asset.taskSource(锚点/Agent/人工…)+ 意图锚点资产清单(intent-assets)
 
 /** scope 批量导入抽屉:ScopeTextEditor + store 逐条 POST。 */

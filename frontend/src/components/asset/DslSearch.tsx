@@ -23,12 +23,12 @@ const DSL_FIELDS: Array<{ name: string; desc: string; ops?: string }> = [
   { name: 'app_name', desc: '应用名' },
   { name: 'bundle_id', desc: '应用包名' },
   { name: 'category', desc: '应用分类' },
-  { name: 'method', desc: '接口请求方法', ops: '仅 == / !=' },
+  { name: 'method', desc: '接口请求方法' },
   { name: 'record_type', desc: 'DNS 记录类型' },
-  { name: 'technology', desc: '技术栈(别名 tech,数组)', ops: '仅 = / !=' },
-  { name: 'port', desc: '端口(数值)', ops: '= == != > <' },
-  { name: 'status_code', desc: 'HTTP 状态码(数值,别名 status)', ops: '= == != > <' },
-  { name: 'id', desc: '资产 ID(数值)', ops: '= == != > <' },
+  { name: 'technology', desc: '技术栈(别名 technologies / tech,数组)', ops: '= == !=' },
+  { name: 'port', desc: '端口(数值)', ops: '= == != > >= < <=' },
+  { name: 'status_code', desc: 'HTTP 状态码(数值,别名 status)', ops: '= == != > >= < <=' },
+  { name: 'id', desc: '资产 ID(数值)', ops: '= == != > >= < <=' },
 ];
 
 interface DslSearchProps {
@@ -107,7 +107,7 @@ export default function DslSearch({ value, onChange, onRun, placeholder }: DslSe
             <code className="font-mono text-emerald-700 dark:text-emerald-400">field=value</code> 模糊匹配 ·{' '}
             <code className="font-mono text-emerald-700 dark:text-emerald-400">field==value</code> 精确匹配 ·{' '}
             <code className="font-mono text-emerald-700 dark:text-emerald-400">field!=value</code> 排除 · 数值字段支持{' '}
-            <code className="font-mono text-emerald-700 dark:text-emerald-400">&gt; &lt;</code>(如 port&gt;8080);
+            <code className="font-mono text-emerald-700 dark:text-emerald-400">&gt; &gt;= &lt; &lt;=</code>(如 port&gt;8080);
             <code className="font-mono text-emerald-700 dark:text-emerald-400">AND / OR</code> 组合(AND 优先),括号分组;
             裸词为全文模糊。资产类型由上方页签控制,不是 DSL 字段。
           </p>

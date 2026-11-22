@@ -10,13 +10,14 @@
 //   (server normalizeTaskAssetSource 强制 summary 非空,source 固定 manual)→ {requested,attached,existing}
 // - 解绑:DELETE /api/tasks/{id}/assets/{assetID} → {detached};未关联 → 404
 // - 意图锚点资产:GET /api/tasks/{id}/intent-assets → {assets: IntentAsset[]}
-// - scope:POST /api/tasks/{id}/scope 单条 body {kind, value, reason?}。server AddAgentScope 认
-//   company|root_domain|subdomain|ip|cidr|icp|keyword(不认 domain)→ lib/companyScope 的 domain
-//   归类映射为 root_domain;server 无逐行回报的批量端点,批量导入 = 逐条 POST + 逐行失败回报
-//   (POST /tasks/{id}/assets 的 {scope:[…]} 是全或无一的原子批量,拿不到逐行成败,故不采用)
+// - scope 批量导入:POST /api/tasks/{id}/assets body {scope:[{kind,value}]}(RegisterTaskAssetScopes:
+//   域名/IP 会 upsert 全局资产并挂到任务,icp/keyword 落 task_scope)。整批一次调用是全或无的
+//   原子事务(任一行非法整批失败,拿不到逐行成败)→ 故逐条调用 {scope:[单条]}:单条原子、
+//   400 带「第 1 条范围无效」行号原因,逐行成败与资产落库两全;ParseScopeInput 认
+//   domain|ip|cidr|icp|keyword,与 lib/companyScope 的归类值域一致,kind 原样透传无需映射
 import { create } from "zustand";
 import { api, ApiError } from "../lib/api";
-import { parseScopeText, type ScopeRule } from "../lib/companyScope";
+import type { ScopeRule } from "../lib/companyScope";
 import type { Asset, AssetCounts, AssetKind } from "../lib/types";
 
 /** 资产类型页签(顺序与上游一致:根域名 / IP / 子域名 / 应用 / 服务 / 接口)。 */
@@ -173,14 +174,6 @@ function mapIntentAsset(raw: RawIntentAsset): IntentAssetRef {
   };
 }
 
-/**
- * server task_scope 认 company|root_domain|subdomain|ip|cidr|icp|keyword,不认 domain;
- * 文本行没有「子域」粒度,域名(含 URL)统一落 root_domain(server 会取根域)。
- */
-export function taskScopeKind(rule: ScopeRule): string {
-  return rule.kind === "domain" ? "root_domain" : rule.kind;
-}
-
 const PAGE_SIZE = 50;
 
 interface TaskAssetsState {
@@ -275,9 +268,9 @@ export const useTaskAssetsStore = create<TaskAssetsState>()((set, get) => {
       );
       if (request !== listRequest) return;
       const totalNum = Number(r.total ?? 0);
-      // 删除/缩小结果后页码越界 → 回到最后一个有效页再取一次(最多递归一次)
+      // 删除/缩小结果后页码越界(含结果清空:total=0 → 第 1 页)→ 回夹后重取一次(最多递归一次)
       const maxPage = Math.max(1, Math.ceil(totalNum / pageSize));
-      if (allowClamp && totalNum > 0 && page > maxPage) {
+      if (allowClamp && page > maxPage) {
         set({ page: maxPage });
         await loadList(false);
         return;
@@ -441,12 +434,13 @@ export const useTaskAssetsStore = create<TaskAssetsState>()((set, get) => {
       set({ importing: true, importResult: null });
       const failed: ScopeLineFailure[] = [];
       let added = 0;
-      // server 无逐行回报的批量端点:逐条 POST,单条失败不中断,继续导完再汇总
+      // 整批一次调用是全或无的原子事务(拿不到逐行成败)→ 逐条 {scope:[单条]},
+      // 单条失败不中断,继续导完再汇总;每条成功都会 upsert 资产并挂任务
       for (const [index, rule] of rules.entries()) {
         try {
-          await api(`/api/tasks/${encodeURIComponent(taskId)}/scope`, {
+          await api(`/api/tasks/${encodeURIComponent(taskId)}/assets`, {
             method: "POST",
-            body: JSON.stringify({ kind: taskScopeKind(rule), value: rule.value }),
+            body: JSON.stringify({ scope: [{ kind: rule.kind, value: rule.value }] }),
           });
           added++;
         } catch (e) {
@@ -455,7 +449,8 @@ export const useTaskAssetsStore = create<TaskAssetsState>()((set, get) => {
       }
       const result: ScopeImportResult = { added, failed };
       set({ importing: false, importResult: result });
-      await loadCounts().catch(() => undefined);
+      // 导入会 upsert 全局资产并挂到任务:列表与计数都重拉,否则用户看不到导入效果
+      await Promise.all([loadList(), loadCounts().catch(() => undefined)]);
       return result;
     },
 
@@ -504,6 +499,3 @@ export const useTaskAssetsStore = create<TaskAssetsState>()((set, get) => {
       }),
   };
 });
-
-/** scope 文本解析(供编辑框/抽屉与 T17 资产库共用同一归类行为)。 */
-export { parseScopeText };

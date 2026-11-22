@@ -14,9 +14,9 @@ import { ASSET_KINDS, useTaskAssetsStore } from "../useTaskAssetsStore";
 // - DELETE /api/tasks/{id}/assets/{assetID}              → {detached};未关联 → 404
 // - GET /api/tasks/{id}/intent-assets                    → {assets: [{intent_id,asset_id,type,label,source,
 //   source_summary,source_node_id?,source_task_id,inherited}]}
-// - POST /api/tasks/{id}/scope                           → 单条 body {kind, value, reason?};
-//   server AddAgentScope 认 company|root_domain|subdomain|ip|cidr|icp|keyword(不认 domain,
-//   lib/companyScope 的 domain 归类必须映射为 root_domain);无批量端点,批量=逐条 POST+逐行失败回报
+// - POST /api/tasks/{id}/assets                          → 绑定 body {asset_ids, source_summary};
+//   scope 导入 body {scope:[{kind,value}]}(RegisterTaskAssetScopes:域名/IP upsert 全局资产
+//   并挂任务;整批一次是全或无的原子事务,故逐条 {scope:[单条]} 换取逐行成败)
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
@@ -218,8 +218,10 @@ describe("useTaskAssetsStore(任务 assets tab)", () => {
     mockTaskScope();
     await useTaskAssetsStore.getState().open("7");
     fetchMock.mockClear();
-    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(200, listBody([]))));
+    // 返回非零 total(60 条):第 2 页仍是有效页,不会触发回夹
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(200, { count: 1, total: 60, assets: [rawAsset()] })));
     await useTaskAssetsStore.getState().setPage(2);
+    expect(useTaskAssetsStore.getState().page).toBe(2);
     expect(calls()[0]).toBe(`${BASE}/api/assets?task_id=7&type=root_domain&limit=50&offset=50`);
 
     await useTaskAssetsStore.getState().setPageSize(25);
@@ -227,6 +229,23 @@ describe("useTaskAssetsStore(任务 assets tab)", () => {
     expect(s.page).toBe(1);
     expect(s.pageSize).toBe(25);
     expect(calls()[1]).toBe(`${BASE}/api/assets?task_id=7&type=root_domain&limit=25&offset=0`);
+  });
+
+  it("loadList:结果清空(total=0)时页码越界也回夹第 1 页并重拉", async () => {
+    mockTaskScope();
+    await useTaskAssetsStore.getState().open("7");
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(200, { count: 0, total: 0, assets: [] })));
+    useTaskAssetsStore.setState({ page: 3 });
+    await useTaskAssetsStore.getState().refresh();
+    const s = useTaskAssetsStore.getState();
+    expect(s.page).toBe(1);
+    expect(s.total).toBe(0);
+    // refresh 三路并行,列表两次请求:第一次越界 offset=100 → 回夹后 offset=0
+    const listCalls = calls().filter((u) => u.startsWith(`${BASE}/api/assets?task_id=7`));
+    expect(listCalls).toHaveLength(2);
+    expect(listCalls[0]).toBe(`${BASE}/api/assets?task_id=7&type=root_domain&limit=50&offset=100`);
+    expect(listCalls[1]).toBe(`${BASE}/api/assets?task_id=7&type=root_domain&limit=50&offset=0`);
   });
 
   it("attachAssets:POST /tasks/7/assets body {asset_ids, source_summary} → 成功后重拉列表与计数", async () => {
@@ -291,17 +310,20 @@ describe("useTaskAssetsStore(任务 assets tab)", () => {
     expect(useTaskAssetsStore.getState().detachError).toContain("asset is not associated");
   });
 
-  it("importScopeRules:逐条 POST /tasks/7/scope,domain 归类映射为 root_domain,失败行逐行回报", async () => {
+  it("importScopeRules:逐条 POST /tasks/7/assets {scope:[单条]},kind 原样透传,失败行逐行回报后重拉列表+计数", async () => {
     mockTaskScope();
     await useTaskAssetsStore.getState().open("7");
     fetchMock.mockClear();
     const seen: Array<Record<string, unknown>> = [];
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === `${BASE}/api/tasks/7/scope` && init?.method === "POST") {
+      if (url === `${BASE}/api/tasks/7/assets` && init?.method === "POST") {
         seen.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-        if (seen.length === 2) return Promise.resolve(jsonResponse(400, { error: "无效根域: ???" }));
-        return Promise.resolve(jsonResponse(200, { id: seen.length, kind: seen[seen.length - 1].kind }));
+        if (seen.length === 2) return Promise.resolve(jsonResponse(400, { error: '第 1 条范围无效: "???" 不是有效的 domain 范围' }));
+        return Promise.resolve(jsonResponse(200, { requested: 1, assets_linked: 1, assets_existing: 0, scopes_added: 1, scopes_existing: 0 }));
+      }
+      if (url.startsWith(`${BASE}/api/assets?`) || url.startsWith(`${BASE}/api/assets/counts?`)) {
+        return Promise.resolve(jsonResponse(200, listBody([])));
       }
       return Promise.reject(new TypeError("unexpected " + url));
     });
@@ -312,17 +334,20 @@ describe("useTaskAssetsStore(任务 assets tab)", () => {
       { kind: "cidr", value: "10.0.0.0/8" },
     ];
     const result = await useTaskAssetsStore.getState().importScopeRules(rules);
+    // 逐条调用,单条 scope 数组;domain|ip|cidr 原样透传(ParseScopeInput 同值域,无需映射)
     expect(seen).toEqual([
-      { kind: "root_domain", value: "example.com" },
-      { kind: "root_domain", value: "???" },
-      { kind: "ip", value: "203.0.113.10" },
-      { kind: "cidr", value: "10.0.0.0/8" },
+      { scope: [{ kind: "domain", value: "example.com" }] },
+      { scope: [{ kind: "domain", value: "???" }] },
+      { scope: [{ kind: "ip", value: "203.0.113.10" }] },
+      { scope: [{ kind: "cidr", value: "10.0.0.0/8" }] },
     ]);
     expect(result.added).toBe(3);
-    expect(result.failed).toEqual([{ line: 2, value: "???", reason: "无效根域: ???" }]);
+    expect(result.failed).toEqual([{ line: 2, value: "???", reason: '第 1 条范围无效: "???" 不是有效的 domain 范围' }]);
     expect(useTaskAssetsStore.getState().importing).toBe(false);
-    // 导入后重拉计数(范围规则影响覆盖分母)
-    expect(calls().filter((u) => u.startsWith(`${BASE}/api/assets/counts?`)).length).toBe(1);
+    // 导入落库 = upsert 资产并挂任务:列表与计数都重拉,否则用户看不到导入效果
+    expect(calls().some((u) => u.startsWith(`${BASE}/api/assets?task_id=7&type=root_domain&`))).toBe(true);
+    expect(calls().some((u) => u.startsWith(`${BASE}/api/assets/counts?task_id=7`))).toBe(true);
+    expect(useTaskAssetsStore.getState().importResult?.added).toBe(3);
   });
 
   it("searchCandidates:全局资产搜索(无 task_id),供绑定抽屉选择", async () => {
