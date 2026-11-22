@@ -130,6 +130,8 @@ interface FindingCaseState {
   load: (id: string, contextTask?: string) => Promise<void>;
   /** 移出成员:DELETE 后刷新 case+members(version 已推进) */
   removeMember: (id: string, fid: string, opts?: { reason?: string; contextTask?: string }) => Promise<boolean>;
+  /** 批量移出:逐个 DELETE,全部成功后统一刷新一次(上游模式,避免 N×2 请求闪烁);任一失败即停 */
+  removeMembers: (id: string, fids: string[], opts?: { reason?: string; contextTask?: string }) => Promise<boolean>;
   /** 重生成:review 端点带 case_id,reporter 重跑归并整理 */
   regenerate: (id: string, contextTask?: string) => Promise<boolean>;
   reset: () => void;
@@ -210,22 +212,28 @@ export const useFindingCaseStore = create<FindingCaseState>()((set, get) => {
     },
 
     removeMember: async (id, fid, opts) => {
-      if (!id || !fid) return false;
+      return get().removeMembers(id, fid ? [fid] : [], opts);
+    },
+
+    removeMembers: async (id, fids, opts) => {
+      if (!id || fids.length === 0) return false;
       set({ removing: true, removeError: null });
       const q = opts?.contextTask ? `?context_task=${encodeURIComponent(opts.contextTask)}` : "";
-      try {
-        await api<{ ok: boolean }>(
-          `/api/exploration/finding-cases/${encodeURIComponent(id)}/members/${encodeURIComponent(fid)}${q}`,
-          { method: "DELETE", body: JSON.stringify({ reason: opts?.reason?.trim() || DEFAULT_REMOVE_REASON }) },
-        );
-        set({ removing: false });
-        // 移出推进 case version:case 头与成员列表都要刷新
-        await Promise.all([loadDetail(id, opts?.contextTask), loadMembers(id, opts?.contextTask)]);
-        return true;
-      } catch (e) {
-        set({ removing: false, removeError: message(e, "移出失败") });
-        return false;
+      for (const fid of fids) {
+        try {
+          await api<{ ok: boolean }>(
+            `/api/exploration/finding-cases/${encodeURIComponent(id)}/members/${encodeURIComponent(fid)}${q}`,
+            { method: "DELETE", body: JSON.stringify({ reason: opts?.reason?.trim() || DEFAULT_REMOVE_REASON }) },
+          );
+        } catch (e) {
+          set({ removing: false, removeError: message(e, "移出失败") });
+          return false;
+        }
       }
+      set({ removing: false });
+      // 移出推进 case version:全部删完后统一刷新一次 case 头与成员列表
+      await Promise.all([loadDetail(id, opts?.contextTask), loadMembers(id, opts?.contextTask)]);
+      return true;
     },
 
     regenerate: async (id, contextTask) => {

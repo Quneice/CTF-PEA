@@ -78,7 +78,7 @@ export default function FindingCasePage() {
   const removing = useFindingCaseStore((s) => s.removing);
   const regenerating = useFindingCaseStore((s) => s.regenerating);
   const load = useFindingCaseStore((s) => s.load);
-  const removeMember = useFindingCaseStore((s) => s.removeMember);
+  const removeMembers = useFindingCaseStore((s) => s.removeMembers);
   const regenerate = useFindingCaseStore((s) => s.regenerate);
 
   const [tab, setTab] = useState('report');
@@ -86,8 +86,14 @@ export default function FindingCasePage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   useEffect(() => {
-    if (id) void load(id, contextTask || undefined);
-    return () => useFindingCaseStore.getState().reset();
+    if (!id) return;
+    void load(id, contextTask || undefined);
+    // 上游 case 页每 5s 重拉(报告异步整理/成员变化及时可见),卸载清理
+    const timer = window.setInterval(() => void load(id, contextTask || undefined), 5000);
+    return () => {
+      window.clearInterval(timer);
+      useFindingCaseStore.getState().reset();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, contextTask, load]);
 
@@ -137,14 +143,13 @@ export default function FindingCasePage() {
 
   const detachSelected = async () => {
     setConfirmOpen(false);
-    let failed = 0;
-    for (const fid of selected) {
-      const ok = await removeMember(id, fid, { reason: '人工撤销归并', contextTask: contextTask || undefined });
-      if (!ok) failed += 1;
-    }
+    const ok = await removeMembers(id, [...selected], {
+      reason: '人工撤销归并',
+      contextTask: contextTask || undefined,
+    });
     setSelected(new Set());
-    if (failed === 0) push('已移出所选成员', 'success');
-    else push(`${failed} 个成员移出失败,请刷新后重试`, 'error');
+    if (ok) push('已移出所选成员', 'success');
+    else push(useFindingCaseStore.getState().removeError ?? '移出失败,请刷新后重试', 'error');
   };
 
   const onRegenerate = async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowUpRight, Bot, Copy, FileText, Loader2, ShieldAlert } from 'lucide-react';
 import Drawer from '@/components/common/Drawer';
@@ -114,7 +114,7 @@ function LineageNodeDrawer({ node, onClose }: { node: ExploreNode | null; onClos
 }
 
 /** 攻击链路图:任务初始节点 → 本漏洞节点的子图(Task 7 画布 + lineage 数据源)。 */
-function FindingLineageView({ findingId }: { findingId: string }) {
+export function FindingLineageView({ findingId }: { findingId: string }) {
   const [data, setData] = useState<ExplorationGraphData | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<ExploreNode | null>(null);
@@ -137,20 +137,26 @@ function FindingLineageView({ findingId }: { findingId: string }) {
     };
   }, [findingId]);
 
-  const empty = loaded && (!data || data.nodes.length === 0);
+  // 加载中不挂载画布(React Flow 较重;无链路的漏洞全程不挂载)
+  if (!loaded) {
+    return (
+      <p className="flex items-center justify-center gap-2 py-16 text-sm text-slate-400 dark:text-slate-500">
+        <Loader2 className="h-4 w-4 animate-spin" /> 加载攻击链路…
+      </p>
+    );
+  }
+  if (!data || data.nodes.length === 0) {
+    return <EmptyState title="暂无攻击链路" hint="该漏洞没有可回溯的探索节点(未关联执行记录)" />;
+  }
   return (
     <>
-      {empty ? (
-        <EmptyState title="暂无攻击链路" hint="该漏洞没有可回溯的探索节点(未关联执行记录)" />
-      ) : (
-        <ExplorationGraph
-          nodes={data?.nodes ?? []}
-          edges={data?.edges ?? []}
-          onNodeSelect={setSelected}
-          height="68vh"
-          emptyHint={loaded ? '暂无攻击链路' : '加载中…'}
-        />
-      )}
+      <ExplorationGraph
+        nodes={data.nodes}
+        edges={data.edges}
+        onNodeSelect={setSelected}
+        height="68vh"
+        emptyHint="暂无攻击链路"
+      />
       <LineageNodeDrawer node={selected} onClose={() => setSelected(null)} />
     </>
   );
@@ -173,11 +179,17 @@ export default function FindingDetailPage() {
   const generateReport = useFindingDetailStore((s) => s.generateReport);
 
   const [chatOpen, setChatOpen] = useState(false);
+  const [reportChatOpen, setReportChatOpen] = useState(false);
+  // 生成报告后的延迟 reload 句柄:切漏洞/卸载时取消,避免陈旧 load 覆盖新页
+  const reloadTimer = useRef(0);
   const reload = () => void load(id, contextTask || undefined);
 
   useEffect(() => {
     if (id) reload();
-    return () => useFindingDetailStore.getState().reset();
+    return () => {
+      window.clearTimeout(reloadTimer.current);
+      useFindingDetailStore.getState().reset();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, contextTask, load]);
 
@@ -205,7 +217,8 @@ export default function FindingDetailPage() {
     if (convId) {
       push('已排队生成报告,完成后自动刷新', 'success');
       // reporter 异步落库:2s 后重拉一次(上游同语义;按钮保持可用以应对延迟)
-      window.setTimeout(reload, 2000);
+      window.clearTimeout(reloadTimer.current);
+      reloadTimer.current = window.setTimeout(reload, 2000);
     } else {
       push(useFindingDetailStore.getState().generateError ?? '生成报告失败', 'error');
     }
@@ -295,6 +308,17 @@ export default function FindingDetailPage() {
               <Bot className="h-3.5 w-3.5" />
               AI 对话
             </button>
+            {/* 报告对话:reporter 会话(initialConversationId = report_conversation_id,上游同入口) */}
+            {!finding.inherited && (
+              <button
+                type="button"
+                onClick={() => setReportChatOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                报告对话
+              </button>
+            )}
             {!finding.inherited && (
               <button
                 type="button"
@@ -471,6 +495,16 @@ export default function FindingDetailPage() {
         findingTitle={title}
         open={chatOpen}
         onOpenChange={setChatOpen}
+      />
+      <FindingAutoChat
+        findingId={findingId}
+        findingTitle={title}
+        agentKey="reporter"
+        agentLabel="报告 Agent"
+        promptPlaceholder="让报告 Agent 补充或修订报告…"
+        initialConversationId={finding.reportConversationId}
+        open={reportChatOpen}
+        onOpenChange={setReportChatOpen}
       />
     </div>
   );

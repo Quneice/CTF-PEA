@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, ChevronDown, ChevronUp, History, Loader2, Plus, Send, Square, Trash2 } from 'lucide-react';
-import { api } from '../../lib/api';
+import { ApiError, api } from '../../lib/api';
 import { renderMarkdown } from '../../lib/markdown';
 import { mergeActivities, mapActivity } from '../../lib/activityMerge';
 import type { Activity } from '../../lib/types';
@@ -140,7 +140,7 @@ export default function FindingAutoChat({
         body: JSON.stringify({ agent_key: agentKey, title: conversationTitle(findingId, safeTitle) }),
       });
       try {
-        window.localStorage.setItem(storageKey, String(created.id));
+        globalThis.localStorage?.setItem(storageKey, String(created.id));
       } catch {
         /* 无持久化环境忽略 */
       }
@@ -161,7 +161,7 @@ export default function FindingAutoChat({
     }
     let storedId = 0;
     try {
-      storedId = agentKey === 'auto' ? Number(window.localStorage.getItem(storageKey)) : 0;
+      storedId = agentKey === 'auto' ? Number(globalThis.localStorage?.getItem(storageKey)) : 0;
     } catch {
       storedId = 0;
     }
@@ -219,10 +219,10 @@ export default function FindingAutoChat({
         if (page.running) timer = window.setTimeout(poll, POLL_MS);
       } catch (e) {
         if (!live) return;
-        if (e instanceof Error && e.message.includes('404')) {
-          // 会话已被删除:清缓存回到新建
+        // 会话已被删除(状态码在 ApiError.status;message 是服务端文本)→ 清缓存回到新建
+        if (e instanceof ApiError && e.status === 404) {
           try {
-            window.localStorage.removeItem(storageKey);
+            globalThis.localStorage?.removeItem(storageKey);
           } catch {
             /* 忽略 */
           }
@@ -273,7 +273,7 @@ export default function FindingAutoChat({
     setRunning(false);
     setConversation(item);
     try {
-      window.localStorage.setItem(storageKey, String(item.id));
+      globalThis.localStorage?.setItem(storageKey, String(item.id));
     } catch {
       /* 忽略 */
     }
@@ -285,7 +285,7 @@ export default function FindingAutoChat({
     try {
       await api(`/api/conversations/${conversation.id}`, { method: 'DELETE' });
       try {
-        window.localStorage.removeItem(storageKey);
+        globalThis.localStorage?.removeItem(storageKey);
       } catch {
         /* 忽略 */
       }

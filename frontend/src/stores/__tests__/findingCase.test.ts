@@ -1,4 +1,5 @@
-// Task 14:漏洞归并 case 页 store 契约测试。
+// @vitest-environment jsdom
+// Task 14:漏洞归并 case 页 store/组件契约测试。
 // server 契约已 grep 核实(server/server.go 939-944 路由、server/finding_cases.go):
 // - GET    /api/exploration/finding-cases/{id}[?context_task=] → {case: FindingCase, events: FindingCaseEvent[]}
 //   (FindingCase 含 report/severity_reason/version/report_version/active/count/critical/high/medium/low)
@@ -6,9 +7,14 @@
 // - DELETE /api/exploration/finding-cases/{id}/members/{fid} body {reason}(缺省"人工移出归并组") → {ok:true}
 // - POST   /api/exploration/finding-case-review[?context_task=] body {case_id} → 202 {runs:[{conversation_id,task_id}]}
 //   (server 无 /regenerate 路由;上游 regenerateFindingCase 即该端点带 case_id,Ruling-3 按实际注册对接)
+// 组件契约(5s 轮询沿上游间隔,卸载清理)在本文件一并覆盖。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { setApiBase, setApiToken } from "../../lib/api";
 import { useFindingCaseStore } from "../useFindingCaseStore";
+import FindingCasePage from "../../pages/FindingCasePage";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -254,5 +260,100 @@ describe("reset", () => {
     expect(s.members).toEqual([]);
     expect(s.loaded).toBe(false);
     expect(s.caseId).toBeNull();
+  });
+});
+
+describe("removeMembers 批量移出", () => {
+  it("逐个 DELETE 后统一刷新一次(避免 N×2 请求闪烁);任一失败即停", async () => {
+    mockCaseServer();
+    await useFindingCaseStore.getState().load("11");
+    fetchMock.mockClear();
+    const order: string[] = [];
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "DELETE") {
+        order.push(`D${url.slice(-1)}`);
+        return Promise.resolve(jsonResponse(200, { ok: true }));
+      }
+      if (url.includes("/members")) {
+        order.push("M");
+        return Promise.resolve(jsonResponse(200, { items: [], total: 0, page: 1, page_size: 100 }));
+      }
+      order.push("C");
+      return Promise.resolve(jsonResponse(200, { case: caseDto({ count: 0, high: 0 }), events: [] }));
+    });
+    const ok = await useFindingCaseStore.getState().removeMembers("11", ["4", "5"], { reason: "人工撤销归并" });
+    expect(ok).toBe(true);
+    expect(order).toEqual(["D4", "D5", "C", "M"]);
+    const s = useFindingCaseStore.getState();
+    expect(s.removing).toBe(false);
+    expect(s.removeError).toBeNull();
+    expect(s.members).toEqual([]);
+  });
+
+  it("批量中途中断:返回 false 且不触发刷新", async () => {
+    mockCaseServer();
+    await useFindingCaseStore.getState().load("11");
+    fetchMock.mockClear();
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "DELETE" && url.endsWith("/members/5")) {
+        return Promise.resolve(jsonResponse(409, { error: "归并组已更新,请刷新后重试", code: "http_409" }));
+      }
+      if (method === "DELETE") return Promise.resolve(jsonResponse(200, { ok: true }));
+      if (url.includes("/members")) return Promise.resolve(jsonResponse(200, { items: [], total: 0, page: 1, page_size: 100 }));
+      return Promise.resolve(jsonResponse(200, { case: caseDto(), events: [] }));
+    });
+    const ok = await useFindingCaseStore.getState().removeMembers("11", ["4", "5"]);
+    expect(ok).toBe(false);
+    expect(useFindingCaseStore.getState().removeError).toBe("归并组已更新,请刷新后重试");
+    // 失败后无刷新请求
+    const refreshed = fetchMock.mock.calls.filter((c) => (String(c[0]).includes("/members") && (c[1]?.method ?? "GET") === "GET"));
+    expect(refreshed).toHaveLength(0);
+  });
+});
+
+describe("FindingCasePage 轮询", () => {
+  it("case 详情每 5s 重拉(上游同间隔),卸载后停止", async () => {
+    vi.useFakeTimers();
+    try {
+      let caseGets = 0;
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/api/exploration/finding-cases/11") && method === "GET") {
+          caseGets += 1;
+          return Promise.resolve(jsonResponse(200, { case: caseDto(), events: [] }));
+        }
+        if (url.includes("/api/exploration/finding-cases/11/members")) {
+          return Promise.resolve(jsonResponse(200, { items: [memberDto("3")], total: 1, page: 1, page_size: 100 }));
+        }
+        return Promise.reject(new TypeError("unexpected " + url));
+      });
+      const { unmount } = render(
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/findings/case?id=11"] },
+          createElement(
+            Routes,
+            null,
+            createElement(Route, { path: "/findings/case", element: createElement(FindingCasePage) }),
+          ),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(caseGets).toBe(1);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(caseGets).toBe(2);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(caseGets).toBe(3);
+      unmount();
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(caseGets).toBe(3); // 卸载后不再轮询
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
