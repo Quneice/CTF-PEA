@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTasksStore } from "../useTasksStore";
 
-// Task 3:批量控制(/tasks/control/batch;停止走单任务 cancel)+ 服务端分页参数。
-// server 契约参照 server/task_control.go:controlTasksBatch 只收 {task_ids, action:"pause"|"resume"}。
+// Task 3:批量控制(/tasks/control/batch,仅 pause|resume——server 无任务级 cancel/stop 端点)+ 服务端分页参数。
+// server 契约参照 server/task_control.go:301 与 server/server.go:1378,均只收 {task_ids, action:"pause"|"resume"}。
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -89,25 +89,21 @@ describe("useTasksStore.batchControl", () => {
     expect(r).toEqual({ ok: 1, failed: 1 });
   });
 
-  it("batchControl(ids, 'stop') → 后端批量只支持 pause|resume,逐个 POST /api/tasks/{id}/control {action:'cancel'}", async () => {
-    const cancelled: string[] = [];
+  it("'stop' 不是合法 action(类型收窄为 pause|resume)→ 即便绕过类型 server 也 400 → error 且 {ok:0, failed:n}", async () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      const m = url.match(/\/api\/tasks\/(\w+)\/control$/);
-      if (m) {
+      if (url.includes("/api/tasks/control/batch")) {
         expect(init?.method).toBe("POST");
-        expect(JSON.parse(String(init?.body))).toEqual({ action: "cancel" });
-        cancelled.push(m[1]);
-        return Promise.resolve(jsonResponse(200, { id: m[1], status: "failed" }));
-      }
-      if (url.split("?")[0].endsWith("/api/tasks")) {
-        return Promise.resolve(jsonResponse(200, { tasks: [], active: "" }));
+        // server/task_control.go:301:非 pause|resume 一律 400
+        expect(JSON.parse(String(init?.body))).toEqual({ task_ids: ["1", "2"], action: "stop" });
+        return Promise.resolve(jsonResponse(400, { error: "action must be pause|resume", code: "bad_request" }));
       }
       return Promise.reject(new TypeError("unexpected " + url));
     });
+    // @ts-expect-error 'stop' 已从 BatchControlAction 收窄移除,运行时兜底走 400 错误分支
     const r = await useTasksStore.getState().batchControl(["1", "2"], "stop");
-    expect(cancelled.sort()).toEqual(["1", "2"]);
-    expect(r).toEqual({ ok: 2, failed: 0 });
+    expect(r).toEqual({ ok: 0, failed: 2 });
+    expect(useTasksStore.getState().error).toBe("action must be pause|resume");
   });
 
   it("网络失败 → error 且返回 {ok:0, failed:ids.length}", async () => {

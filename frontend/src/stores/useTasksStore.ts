@@ -116,7 +116,7 @@ export interface BatchControlResult {
   failed: number;
 }
 
-export type BatchControlAction = "pause" | "resume" | "stop";
+export type BatchControlAction = "pause" | "resume";
 
 /** 归档列表默认页大小(上游 TaskArchivesPanel 同款 20)。 */
 export const ARCHIVE_PAGE_SIZE = 20;
@@ -151,7 +151,7 @@ interface TasksState {
   batchBusy: boolean;
   load: () => Promise<void>;
   createTask: (input: CreateTaskInput) => Promise<boolean>;
-  control: (id: string, action: "pause" | "resume" | "cancel") => Promise<boolean>;
+  control: (id: string, action: "pause" | "resume") => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
   setStatusFilter: (f: StatusFilter) => void;
   setPage: (page: number) => Promise<void>;
@@ -515,21 +515,7 @@ export const useTasksStore = create<TasksState>()((set, get) => ({
     if (ids.length === 0) return { ok: 0, failed: 0 };
     set({ error: null, batchBusy: true });
     try {
-      if (action === "stop") {
-        // 后端批量控制只支持 pause|resume(server/task_control.go);停止按上游语义逐个 cancel
-        let ok = 0;
-        let failed = 0;
-        for (const id of ids) {
-          try {
-            await api(`/api/tasks/${id}/control`, { method: "POST", body: JSON.stringify({ action: "cancel" }) });
-            ok++;
-          } catch {
-            failed++;
-          }
-        }
-        await get().load();
-        return { ok, failed };
-      }
+      // server 只支持 pause|resume(task_control.go:301 无任务级 cancel/stop 端点)
       const r = await api<{ items: BatchControlItem[] }>("/api/tasks/control/batch", {
         method: "POST",
         body: JSON.stringify({ task_ids: ids, action }),

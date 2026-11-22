@@ -157,12 +157,13 @@ describe("useTasksStore.moveTaskToCategory", () => {
   });
 
   it("失败 → error 且返回 false", async () => {
+    // server 上限 db.MaxTaskCategoryBatchSize=100(db/task_categories.go:17)
     fetchMock.mockImplementation(() =>
-      Promise.resolve(jsonResponse(400, { error: "task_ids 数量必须为 1-50", code: "bad_request" })),
+      Promise.resolve(jsonResponse(400, { error: "task_ids 数量必须为 1-100", code: "bad_request" })),
     );
     const ok = await useTasksStore.getState().moveTaskToCategory("t1", 3);
     expect(ok).toBe(false);
-    expect(useTasksStore.getState().error).toBeTruthy();
+    expect(useTasksStore.getState().error).toBe("task_ids 数量必须为 1-100");
   });
 });
 

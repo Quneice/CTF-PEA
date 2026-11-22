@@ -33,10 +33,9 @@ import { useToastStore } from '@/stores/useToastStore';
 /** 轮询间隔:沿用上游 POLL_MS(up:tasks/page.tsx 同款 10s)。 */
 const POLL_MS = 10_000;
 
-/** 上游语义:暂停=created/queued/running;恢复=paused;停止=非终态;归档=终态且未排队。 */
+/** 上游语义:暂停=created/queued/running;恢复=paused;归档=终态且未排队(server 无任务级停止端点)。 */
 const PAUSABLE_STATUSES = new Set(['created', 'queued', 'running']);
 const RESUMABLE_STATUSES = new Set(['paused']);
-const STOPPABLE_STATUSES = new Set(['created', 'queued', 'running', 'paused']);
 const ARCHIVABLE_STATUSES = new Set(['paused', 'done', 'failed', 'timeout']);
 
 // 任务列表:分类横向板(拖拽归组)+ 批量控制 + 归档抽屉 + 模板创建 + 服务端分页参数。
@@ -114,7 +113,6 @@ export default function TasksPage() {
   );
   const pausableIds = useMemo(() => pick((t) => PAUSABLE_STATUSES.has(t.status)), [pick]);
   const resumableIds = useMemo(() => pick((t) => RESUMABLE_STATUSES.has(t.status)), [pick]);
-  const stoppableIds = useMemo(() => pick((t) => STOPPABLE_STATUSES.has(t.status)), [pick]);
   const archivableIds = useMemo(() => pick((t) => ARCHIVABLE_STATUSES.has(t.status)), [pick]);
 
   const toggleSelect = (id: string) =>
@@ -133,13 +131,13 @@ export default function TasksPage() {
       return next;
     });
 
-  const runBatchControl = async (ids: string[], action: 'pause' | 'resume' | 'stop') => {
+  const runBatchControl = async (ids: string[], action: 'pause' | 'resume') => {
     if (ids.length === 0) return;
     if (ids.length > 100) {
       push('一次最多批量操作 100 个任务', 'error');
       return;
     }
-    const label = action === 'pause' ? '暂停' : action === 'resume' ? '启动' : '停止';
+    const label = action === 'pause' ? '暂停' : '启动';
     const r = await batchControl(ids, action);
     if (r.ok > 0) push(`${label}成功 ${r.ok} 项`, 'success');
     if (r.failed > 0) push(`${label}失败 ${r.failed} 项`, 'error');
@@ -176,6 +174,8 @@ export default function TasksPage() {
     if (current && (current.categoryId ?? null) === categoryId) return;
     void moveTaskToCategory(taskId, categoryId);
   };
+  // Esc/传感器中断时清掉活动任务,防 DragOverlay 残留
+  const onDragCancel = () => setActiveTask(null);
 
   const filters: { key: StatusFilter; label: string }[] = [
     { key: 'all', label: '全部' },
@@ -237,7 +237,6 @@ export default function TasksPage() {
         count={selectedTasks.length}
         pausableIds={pausableIds}
         resumableIds={resumableIds}
-        stoppableIds={stoppableIds}
         archivableIds={archivableIds}
         busy={batchBusy}
         onControl={(ids, action) => void runBatchControl(ids, action)}
@@ -247,7 +246,7 @@ export default function TasksPage() {
 
       {error && <p className="text-sm text-red-500">{error}</p>}
 
-      <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd}>
+      <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
         <CategoryBoard
           categories={categories}
           tasks={visibleTasks}

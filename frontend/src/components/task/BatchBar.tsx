@@ -1,13 +1,12 @@
-import { Archive, Pause, Play, Square, X } from 'lucide-react';
+import { Archive, Pause, Play, X } from 'lucide-react';
 import type { BatchControlAction } from '@/stores/useTasksStore';
 
 interface BatchBarProps {
   /** 当前选中总数 */
   count: number;
-  /** 各动作可作用的任务 id(上游语义:暂停=created/queued/running,启动=paused,归档=终态且未排队) */
+  /** 各动作可作用的任务 id(上游语义:暂停=created/queued/running,启动=paused,归档=终态且未排队;server 无任务级停止端点,故无停止) */
   pausableIds: string[];
   resumableIds: string[];
-  stoppableIds: string[];
   archivableIds: string[];
   busy: boolean;
   onControl: (ids: string[], action: BatchControlAction) => void;
@@ -41,12 +40,11 @@ function ActionButton({
   );
 }
 
-/** 批量多选操作条:选中任务的动作集(启动/暂停/停止/归档),对照上游工具条的选中分支。 */
+/** 批量多选操作条:选中任务的动作集(启动/暂停/归档),对照上游工具条的选中分支。 */
 export default function BatchBar({
   count,
   pausableIds,
   resumableIds,
-  stoppableIds,
   archivableIds,
   busy,
   onControl,
@@ -82,15 +80,6 @@ export default function BatchBar({
           icon={Pause}
           busy={busy}
           onClick={() => onControl(pausableIds, 'pause')}
-        />
-      )}
-      {stoppableIds.length > 0 && (
-        <ActionButton
-          label="停止"
-          count={stoppableIds.length}
-          icon={Square}
-          busy={busy}
-          onClick={() => onControl(stoppableIds, 'stop')}
         />
       )}
       {archivableIds.length > 0 && (
