@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 
 /**
  * 轻量 Markdown 渲染（无第三方依赖），安全子集 + 语料实测形态：
  * 标题（≤3 空格缩进、`#标题` 无空格、`一、` 中文编号、尾部闭合 ##）/
- * 围栏·缩进代码块 / 行内代码·加粗·斜体 / 链接 / 图片 / <br> /
- * 有序·无序列表（支持嵌套与多行条目）/ 引用（多行）/ 表格 / 分隔线 / 段落。
+ * 围栏·缩进代码块 / 行内代码·加粗·斜体·删除线 / 链接·自动链接·裸链接 / 图片 / <br> /
+ * 有序·无序列表（支持嵌套与多行条目）+ GFM 任务列表 / 引用（多行）/
+ * 表格（GFM:含无前置竖线写法与冒号对齐）/ 分隔线 / 段落。
  * 全部通过 React 节点输出，天然防 XSS。
  * 图片支持可选 imgSrcResolver：本地相对引用异步解析为 data URL（漏洞浏览器用）。
  */
@@ -49,9 +50,27 @@ function MarkdownImg({ src, alt, resolve }: { src: string; alt?: string; resolve
   return <img className="md-img" src={resolved ?? src} alt={alt ?? ''} loading="lazy" />;
 }
 
+/** 裸链接尾部的中英文标点不算 URL 的一部分(句号收尾等)。 */
+const BARE_URL_TRAIL_RE = /[.,;:!?。，、；…]+$/;
+
+/** 裸链接本体只取 ASCII 段:中文等非 ASCII 字符终止 URL(常见于「https://x。详见」)。 */
+function asciiPrefix(token: string): string {
+  for (let i = 0; i < token.length; i++) {
+    if (token.charCodeAt(i) > 0x7e) return token.slice(0, i);
+  }
+  return token;
+}
+
+function trimBareUrlTail(token: string): string {
+  let url = asciiPrefix(token);
+  while (BARE_URL_TRAIL_RE.test(url)) url = url.slice(0, -1);
+  return url;
+}
+
 function inline(text: string, resolve?: ImgSrcResolver): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|<br\s*\/?>|!?\[[^\]]+\]\([^)]+\))/gi;
+  // Phase 2 GFM 扩展:~~删除线~~、<https?://…> 自动链接、裸链接(放最后,优先级最低)
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|<br\s*\/?>|<https?:\/\/[^ >]+>|!?\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>")\]]+)/gi;
   let last = 0;
   let m: RegExpExecArray | null;
   let key = 0;
@@ -65,8 +84,28 @@ function inline(text: string, resolve?: ImgSrcResolver): ReactNode[] {
       nodes.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
     } else if (token.startsWith('*')) {
       nodes.push(<em key={key++}>{token.slice(1, -1)}</em>);
+    } else if (token.startsWith('~~')) {
+      nodes.push(<del key={key++}>{token.slice(2, -2)}</del>);
     } else if (/^<br/i.test(token)) {
       nodes.push(<br key={key++} />);
+    } else if (/^<https?:/i.test(token)) {
+      // GFM 自动链接:<https://…> → 链接文本即 URL
+      const href = unescapeHtml(token.slice(1, -1));
+      nodes.push(
+        <a key={key++} href={href} target="_blank" rel="noreferrer">
+          {href}
+        </a>,
+      );
+    } else if (/^https?:\/\//i.test(token)) {
+      // 裸链接:URL 本体只取 ASCII 段,尾部标点留在正文
+      const href = trimBareUrlTail(token);
+      nodes.push(
+        <a key={key++} href={href} target="_blank" rel="noreferrer">
+          {href}
+        </a>,
+      );
+      last = m.index + href.length;
+      continue;
     } else {
       const lm = /!?\[([^\]]*)\]\(([^)]+)\)/.exec(token)!;
       const isImg = token.startsWith('!');
@@ -106,7 +145,24 @@ const HR_RE = /^(\s*[-*_]\s*){3,}$/;
 const QUOTE_RE = /^>\s?(.*)$/;
 const LIST_RE = /^([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
 const CN_HEADING_RE = /^([一二三四五六七八九十]+)、[ \t]*(\S.*)$/;
-const TABLE_SEP_RE = /^\s*\|?[\s:|-]*-{2,}[\s:|-]*\|[\s:|-]*$/;
+// 任务列表条目:GFM `- [ ]` / `- [x]`(x 大小写均可)
+const TASK_ITEM_RE = /^\[([ xX])\][ \t]+/;
+
+/** 表格分隔行:每个单元格都是 `:?-+:?`(GFM 对齐标记),至少一格含 `-`。 */
+function isTableSeparator(text: string): boolean {
+  const cells = splitCells(text);
+  return cells.length > 0 && cells.some((c) => c.includes('-')) && cells.every((c) => /^:?-+:?$/.test(c));
+}
+
+/** 分隔行单元格 → 对齐方式;无冒号为 null(不写样式)。 */
+function cellAlign(cell: string): 'left' | 'center' | 'right' | null {
+  const left = cell.startsWith(':');
+  const right = cell.endsWith(':');
+  if (left && right) return 'center';
+  if (left) return 'left';
+  if (right) return 'right';
+  return null;
+}
 
 /** 该行是否是块级起点（决定段落是否中断）。 */
 function isBlockStart(text: string): boolean {
@@ -266,9 +322,13 @@ function parseBlocks(
           return ' '.repeat(Math.max(0, g.indent - contentIndent)) + g.text;
         });
         const inner = parseBlocks(rebased, 0, 0, resolve);
+        // GFM 任务列表:`[ ]`/`[x]` 前缀 → 复选框(禁用,仅展示状态)
+        const task = TASK_ITEM_RE.exec(content);
+        const taskText = task ? content.slice(task[0].length) : content;
         items.push(
           <li key={k()}>
-            {inline(content, resolve)}
+            {task && <input type="checkbox" disabled checked={task[1] !== ' '} readOnly />}
+            {inline(taskText, resolve)}
             {inner.nodes.length > 0 && <>{inner.nodes}</>}
           </li>,
         );
@@ -278,44 +338,46 @@ function parseBlocks(
       continue;
     }
 
-    // 表格（表头 + 分隔行 + 表体）
-    if (m.text.startsWith('|') && i + 1 < lines.length) {
-      const sep = measure(lines[i + 1]);
-      if (TABLE_SEP_RE.test(sep.text)) {
-        const rows: string[][] = [splitCells(m.text)];
-        let j = i + 2; // 从分隔行之后开始收集表体
-        while (j < lines.length) {
-          const r = measure(lines[j]);
-          if (r.blank || !r.text.startsWith('|')) break;
-          rows.push(splitCells(r.text));
-          j++;
-        }
-        if (rows.length >= 2) {
-          const [head, ...body] = rows;
-          nodes.push(
-            <table key={k()}>
-              <thead>
-                <tr>
-                  {head.map((c, ci) => (
-                    <th key={ci}>{inline(c, resolve)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {body.map((row, ri) => (
-                  <tr key={ri}>
-                    {row.map((c, ci) => (
-                      <td key={ci}>{inline(c, resolve)}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>,
-          );
-          i = j;
-          continue;
-        }
+    // 表格（GFM:表头行含 `|` + 分隔行,支持无前置竖线写法 `a | b`;冒号标对齐）
+    if (m.text.includes('|') && i + 1 < lines.length && isTableSeparator(measure(lines[i + 1]).text)) {
+      const aligns = splitCells(measure(lines[i + 1]).text).map(cellAlign);
+      const rows: string[][] = [splitCells(m.text)];
+      let j = i + 2; // 从分隔行之后开始收集表体
+      while (j < lines.length) {
+        const r = measure(lines[j]);
+        if (r.blank || !r.text.includes('|')) break;
+        rows.push(splitCells(r.text));
+        j++;
       }
+      const [head, ...body] = rows;
+      const alignStyle = (ci: number): CSSProperties | undefined =>
+        aligns[ci] ? { textAlign: aligns[ci] } : undefined;
+      nodes.push(
+        <table key={k()}>
+          <thead>
+            <tr>
+              {head.map((c, ci) => (
+                <th key={ci} style={alignStyle(ci)}>
+                  {inline(c, resolve)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {body.map((row, ri) => (
+              <tr key={ri}>
+                {row.map((c, ci) => (
+                  <td key={ci} style={alignStyle(ci)}>
+                    {inline(c, resolve)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>,
+      );
+      i = j;
+      continue;
     }
 
     // 原始 HTML 图片行（漏洞文档常见 <img src=...>，去掉标签后为空则按图渲染）
@@ -368,6 +430,8 @@ function parseBlocks(
       const p = measure(lines[i]);
       if (p.blank || p.indent < baseIndent || isBlockStart(p.text)) break;
       if (p.indent >= baseIndent + 4) break; // 缩进代码另起块
+      // 段内出现「含 | 的行 + 下一行是分隔行」→ 表格接管(GFM 表格打断段落)
+      if (p.text.includes('|') && i + 1 < lines.length && isTableSeparator(measure(lines[i + 1]).text)) break;
       para.push(p.text);
       i++;
     }
