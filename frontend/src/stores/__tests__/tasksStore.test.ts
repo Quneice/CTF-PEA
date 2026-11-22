@@ -67,7 +67,8 @@ describe("useTasksStore.createTask", () => {
     let created = false;
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === "http://127.0.0.1:18787/api/tasks" || url.endsWith("/api/tasks")) {
+      // Task 3 起列表 GET 携带分页参数(?page=&limit=),按路径匹配
+      if (url.split("?")[0] === "http://127.0.0.1:18787/api/tasks" || url.split("?")[0].endsWith("/api/tasks")) {
         if (!created) return Promise.resolve(jsonResponse(200, { tasks: [], active: "" }));
         return Promise.resolve(jsonResponse(200, { tasks: [task("9", "created")], active: "" }));
       }
