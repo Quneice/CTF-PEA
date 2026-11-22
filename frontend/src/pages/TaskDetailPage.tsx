@@ -1,22 +1,37 @@
-import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Bot, Bug, ListTree, Pause, Play, Target } from 'lucide-react';
-import SeverityBadge from '@/components/finding/SeverityBadge';
+import { Suspense, useEffect } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Bot, Pause, Play } from 'lucide-react';
 import StatusBadge from '@/components/common/StatusBadge';
-import { useTaskDetailStore, type TaskFinding } from '@/stores/useTaskDetailStore';
+import Tabs from '@/components/common/Tabs';
+import { TASK_TABS, resolveTaskTab } from '@/components/task/tabRegistry';
+import { useTaskDetailStore } from '@/stores/useTaskDetailStore';
 
-type Tab = 'overview' | 'sessions' | 'findings';
+// 任务详情外壳(Phase 2 Task4 重构):头部摘要 + 13 tab 条 + 懒挂载的 tab 面板。
+// tab 顺序与 ?tab= 同步约定对齐上游(up:detail/page.tsx);面板内容全部由
+// components/task/tabRegistry.tsx 注册(全计划唯一的 tab 接线点)。
+// 头部控制按钮 = server 路由 ∩ 上游调用 的交集:仅 pause|resume
+// (server 无任务级停止端点,台账 Ruling-6;归档/LLM 链入口归后续任务)。
 
-// 任务详情:三 tab(概览/会话分段/发现)。
+const TERMINAL_STATUSES = new Set(['done', 'failed', 'timeout']);
+
 export default function TaskDetailPage() {
   const { id = '' } = useParams();
-  const { overview, sessions, currentSession, findings, loading, error, open, control } = useTaskDetailStore();
-  const [tab, setTab] = useState<Tab>('overview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { overview, loading, error, open, control } = useTaskDetailStore();
+
+  const tab = resolveTaskTab(searchParams.get('tab'));
+  const activeEntry = TASK_TABS.find((t) => t.key === tab) ?? TASK_TABS[0];
 
   useEffect(() => {
     if (id) void open(id);
     return () => useTaskDetailStore.getState().close();
-  }, [id]);
+  }, [id, open]);
+
+  const setTab = (key: string) => {
+    const params = new URLSearchParams(searchParams);
+    params.set('tab', key);
+    setSearchParams(params, { replace: true });
+  };
 
   if (loading && !overview) {
     return <div className="flex h-full items-center justify-center text-sm text-slate-500">加载中…</div>;
@@ -33,23 +48,28 @@ export default function TaskDetailPage() {
   }
   if (!overview) return null;
 
-  const tabs: { key: Tab; label: string; count?: number }[] = [
-    { key: 'overview', label: '概览' },
-    { key: 'sessions', label: '会话分段', count: sessions.length },
-    { key: 'findings', label: '发现', count: findings.length },
-  ];
+  const terminal = TERMINAL_STATUSES.has(overview.status);
 
   return (
     <div className="flex h-full flex-col">
-      {/* 头部:名称/状态/控制 */}
+      {/* 头部:返回/名称/状态/控制(对照上游 detail/page.tsx 头部摘要行) */}
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-6 py-3 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex min-w-0 items-center gap-3">
-          <Link to="/tasks" className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
+          <Link
+            to="/tasks"
+            aria-label="返回任务列表"
+            className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="truncate text-base font-semibold">{overview.name}</h1>
+              <h1 className="truncate text-base font-semibold" title={overview.name}>
+                {overview.name}
+              </h1>
+              <code className="hidden rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-500 sm:inline dark:bg-slate-800 dark:text-slate-400">
+                {overview.id}
+              </code>
               <StatusBadge status={overview.status} />
             </div>
             <p className="truncate text-xs text-slate-500 dark:text-slate-400">
@@ -65,16 +85,8 @@ export default function TaskDetailPage() {
             <Bot className="h-4 w-4" />
             对话
           </Link>
-          {overview.status === 'running' ? (
-            <button
-              type="button"
-              onClick={() => void control('pause')}
-              className="flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-sm text-white hover:bg-amber-500"
-            >
-              <Pause className="h-4 w-4" />
-              暂停
-            </button>
-          ) : overview.status === 'paused' ? (
+          {/* 控制:server POST /api/tasks/{id}/control 仅 pause|resume;终态无动作 */}
+          {!terminal && (overview.status === 'paused' ? (
             <button
               type="button"
               onClick={() => void control('resume')}
@@ -83,155 +95,30 @@ export default function TaskDetailPage() {
               <Play className="h-4 w-4" />
               恢复
             </button>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              onClick={() => void control('pause')}
+              className="flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-sm text-white hover:bg-amber-500"
+            >
+              <Pause className="h-4 w-4" />
+              暂停
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* tab 条 */}
-      <div className="flex shrink-0 gap-1 border-b border-slate-200 bg-white px-6 dark:border-slate-800 dark:bg-slate-900">
-        {tabs.map(({ key, label, count }) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key)}
-            className={`-mb-px border-b-2 px-3 py-2 text-sm ${
-              tab === key
-                ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400'
-                : 'border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            {label}
-            {count != null && <span className="ml-1 text-xs opacity-60">{count}</span>}
-          </button>
-        ))}
+      {/* tab 条(13 tab,顺序=注册表) */}
+      <div className="shrink-0 border-b border-slate-200 bg-white px-6 pt-1 dark:border-slate-800 dark:bg-slate-900">
+        <Tabs tabs={TASK_TABS.map(({ key, label }) => ({ key, label }))} active={tab} onChange={setTab} />
       </div>
 
+      {/* 激活面板(lazy 注册,统一 taskId 入参) */}
       <div className="min-h-0 flex-1 overflow-auto p-6">
-        {tab === 'overview' && <OverviewTab />}
-        {tab === 'sessions' && <SessionsTab />}
-        {tab === 'findings' && <FindingsTab findings={findings} currentSession={currentSession} />}
+        <Suspense fallback={<div className="py-16 text-center text-sm text-slate-500">加载中…</div>}>
+          <activeEntry.component taskId={id} />
+        </Suspense>
       </div>
     </div>
-  );
-}
-
-function OverviewTab() {
-  const overview = useTaskDetailStore((s) => s.overview);
-  if (!overview) return null;
-  const f = overview.findings;
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-        <Card icon={Target} label="目标达成" value={`${overview.goalsMet}/${overview.goalsTotal}`} />
-        <Card icon={Bug} label="漏洞总数" value={overview.findingsTotal} />
-        <Card icon={ListTree} label="运行中 Worker" value={overview.inFlight} />
-        <Card
-          icon={ListTree}
-          label="Token 用量"
-          value={`${overview.tokens.input + overview.tokens.output}`}
-        />
-      </div>
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-        <SeverityCard label="严重" n={f.critical} cls="text-red-500" />
-        <SeverityCard label="高危" n={f.high} cls="text-orange-500" />
-        <SeverityCard label="中危" n={f.medium} cls="text-amber-500" />
-        <SeverityCard label="低危" n={f.low} cls="text-sky-500" />
-      </div>
-      <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 text-sm dark:border-slate-800 dark:bg-slate-900">
-        <div>
-          <span className="text-slate-500 dark:text-slate-400">任务目标:</span>
-          {overview.goal || '—'}
-        </div>
-        <div>
-          <span className="text-slate-500 dark:text-slate-400">描述:</span>
-          <span className="whitespace-pre-wrap">{overview.description || '—'}</span>
-        </div>
-        {overview.remark && (
-          <div>
-            <span className="text-slate-500 dark:text-slate-400">备注:</span>
-            <span className="whitespace-pre-wrap">{overview.remark}</span>
-          </div>
-        )}
-        <div>
-          <span className="text-slate-500 dark:text-slate-400">创建时间:</span>
-          {overview.createdAt ? overview.createdAt.replace('T', ' ').slice(0, 19) : '—'}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Card({ icon: Icon, label, value }: { icon: typeof Target; label: string; value: number | string }) {
-  return (
-    <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-      <div className="rounded-lg bg-emerald-500/10 p-2 text-emerald-600 dark:text-emerald-400">
-        <Icon className="h-5 w-5" />
-      </div>
-      <div className="min-w-0">
-        <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-        <p className="truncate text-xl font-semibold">{value}</p>
-      </div>
-    </div>
-  );
-}
-
-function SeverityCard({ label, n, cls }: { label: string; n: number; cls: string }) {
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-      <p className="text-xs text-slate-500 dark:text-slate-400">
-        {label}漏洞
-      </p>
-      <p className={`text-xl font-semibold ${n > 0 ? cls : 'text-slate-400'}`}>{n}</p>
-    </div>
-  );
-}
-
-function SessionsTab() {
-  const { sessions, currentSession } = useTaskDetailStore();
-  if (sessions.length === 0) {
-    return <div className="py-16 text-center text-sm text-slate-500">还没有会话分段,发起对话后自动创建。</div>;
-  }
-  return (
-    <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-      {sessions.map((s) => (
-        <li key={s.seq} className="flex items-center justify-between px-4 py-3 text-sm">
-          <span className="flex items-center gap-2">
-            <ListTree className="h-4 w-4 text-slate-400" />
-            分段 #{s.seq}
-            {s.seq === currentSession && (
-              <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-600 dark:text-emerald-400">
-                当前
-              </span>
-            )}
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            {s.createdAt ? s.createdAt.replace('T', ' ').slice(0, 19) : '—'}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function FindingsTab({ findings, currentSession }: { findings: TaskFinding[]; currentSession: number }) {
-  if (findings.length === 0) {
-    return <div className="py-16 text-center text-sm text-slate-500">还没有漏洞发现。任务推进后,Worker 确认的漏洞会出现在这里。</div>;
-  }
-  return (
-    <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-      {findings.map((f) => (
-        <li key={f.id} className="px-4 py-3">
-          <div className="flex items-center justify-between gap-3">
-            <span className="truncate text-sm font-medium">{f.name}</span>
-            <SeverityBadge severity={f.severity} />
-          </div>
-          <p className="mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{f.summary}</p>
-          <p className="mt-1 text-xs text-slate-400">
-            {f.vulnclass} · {f.status}
-            {currentSession > 0 && ` · 分段 #${currentSession}`}
-          </p>
-        </li>
-      ))}
-    </ul>
   );
 }
