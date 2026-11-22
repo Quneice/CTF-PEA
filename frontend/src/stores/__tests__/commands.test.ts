@@ -116,6 +116,24 @@ describe("useCommandsStore.load", () => {
     expect(useCommandsStore.getState().error).toBe("boom");
     expect(useCommandsStore.getState().loading).toBe(false);
   });
+
+  it("慢的旧响应被丢弃(过期响应守卫:先翻页再回旧包)", async () => {
+    let resolveSlow!: (v: Response) => void;
+    const slow = new Promise<Response>((resolve) => (resolveSlow = resolve));
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("page=0")) return slow; // 旧页响应挂起
+      return jsonResponse(200, { commands: [commandPayload({ id: 99 })], total: 1 });
+    });
+    const first = useCommandsStore.getState().load(); // page=0 慢
+    await useCommandsStore.getState().setPage(2); // page=1 快,先落地
+    resolveSlow(jsonResponse(200, { commands: [commandPayload({ id: 1 })], total: 88 }));
+    await first;
+    const s = useCommandsStore.getState();
+    expect(s.items.map((c) => c.id)).toEqual([99]); // 旧包(page=0)被丢弃,未覆盖新页
+    expect(s.total).toBe(1);
+    expect(s.loading).toBe(false);
+  });
 });
 
 describe("useCommandsStore.loadStats", () => {

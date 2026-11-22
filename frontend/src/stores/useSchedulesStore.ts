@@ -233,229 +233,262 @@ interface SchedulesState {
   toggleSelect: (id: number, on: boolean) => void;
   toggleSelectAllVisible: (on: boolean) => void;
   clearSelection: () => void;
-  bulkRun: () => Promise<void>;
+  bulkRun: () => Promise<number>;
   bulkRemove: () => Promise<boolean>;
+  /** 清空本地状态并作废在途响应(过期响应守卫) */
+  reset: () => void;
 }
 
-export const useSchedulesStore = create<SchedulesState>()((set, get) => ({
-  items: [],
-  tasks: [],
-  loading: false,
-  error: null,
-  query: "",
-  page: 1,
-  pageSize: 10,
-  visibleItems: [],
-  filteredTotal: 0,
-  editing: null,
-  editingId: null,
-  saving: false,
-  selectedIds: [],
-  expandedId: null,
-  timelineById: {},
-  timelineLoadingId: null,
+export const useSchedulesStore = create<SchedulesState>()((set, get) => {
+  // 过期响应守卫:行内操作连续触发 load 时,慢的旧响应直接丢弃(先例 useFindingDetailStore)
+  let seq = 0;
 
-  load: async () => {
-    set({ loading: true, error: null });
-    try {
-      const [schedRes, taskRes] = await Promise.all([
-        api<{ schedules: RawSchedule[] }>("/api/schedules"),
-        api<{ tasks: { id?: string; name?: string; description?: string; status?: string }[] }>("/api/tasks"),
-      ]);
-      const items = (schedRes.schedules ?? []).map(mapSchedule);
-      const tasks: TaskPick[] = (taskRes.tasks ?? []).map((t) => ({
-        id: Number(t.id ?? 0),
-        name: t.name || t.description || "未命名任务",
-        description: t.description ?? "",
-        status: t.status ?? "",
-      }));
-      set({ items, tasks, loading: false, ...derive(items, get().query, get().page, get().pageSize) });
-    } catch (e) {
-      set({ loading: false, error: errorMessage(e, "加载失败") });
-    }
-  },
+  return {
+    items: [],
+    tasks: [],
+    loading: false,
+    error: null,
+    query: "",
+    page: 1,
+    pageSize: 10,
+    visibleItems: [],
+    filteredTotal: 0,
+    editing: null,
+    editingId: null,
+    saving: false,
+    selectedIds: [],
+    expandedId: null,
+    timelineById: {},
+    timelineLoadingId: null,
 
-  setQuery: (q) => {
-    set({ query: q, page: 1, ...derive(get().items, q, 1, get().pageSize) });
-  },
-
-  setPage: (page) => {
-    const p = Math.max(1, page);
-    set({ page: p, ...derive(get().items, get().query, p, get().pageSize) });
-  },
-
-  setPageSize: (size) => {
-    set({ pageSize: Math.max(1, size), page: 1, ...derive(get().items, get().query, 1, Math.max(1, size)) });
-  },
-
-  startCreate: () => set({ editing: emptyDraft(), editingId: null }),
-
-  startEdit: (s) => set({ editing: draftFromSchedule(s), editingId: s.id }),
-
-  cancelEdit: () => set({ editing: null, editingId: null }),
-
-  save: async (draft) => {
-    if (!draft.name.trim() || !draft.startTime || (draft.scheduleType === "once" ? !draft.runDate : draft.weekdays.length === 0)) {
-      set({ error: "请补全计划名称、日期/星期和开始时间" });
-      return false;
-    }
-    set({ saving: true, error: null });
-    try {
-      const body = JSON.stringify(scheduleBody(draft));
-      const id = get().editingId;
-      if (id != null) {
-        await api(`/api/schedules/${id}`, { method: "PATCH", body });
-      } else {
-        await api("/api/schedules", { method: "POST", body });
+    load: async () => {
+      const request = ++seq;
+      set({ loading: true, error: null });
+      try {
+        const [schedRes, taskRes] = await Promise.all([
+          api<{ schedules: RawSchedule[] }>("/api/schedules"),
+          api<{ tasks: { id?: string; name?: string; description?: string; status?: string }[] }>("/api/tasks"),
+        ]);
+        if (request !== seq) return; // 期间已有更新一轮加载,旧响应作废
+        const items = (schedRes.schedules ?? []).map(mapSchedule);
+        const tasks: TaskPick[] = (taskRes.tasks ?? []).map((t) => ({
+          id: Number(t.id ?? 0),
+          name: t.name || t.description || "未命名任务",
+          description: t.description ?? "",
+          status: t.status ?? "",
+        }));
+        set({ items, tasks, loading: false, ...derive(items, get().query, get().page, get().pageSize) });
+      } catch (e) {
+        if (request !== seq) return;
+        set({ loading: false, error: errorMessage(e, "加载失败") });
       }
-      set({ editing: null, editingId: null, saving: false });
-      await get().load();
-      return true;
-    } catch (e) {
-      set({ saving: false, error: errorMessage(e, "保存失败") });
-      return false;
-    }
-  },
+    },
 
-  remove: async (id) => {
-    set({ error: null });
-    try {
-      await api(`/api/schedules/${id}`, { method: "DELETE" });
+    setQuery: (q) => {
+      set({ query: q, page: 1, ...derive(get().items, q, 1, get().pageSize) });
+    },
+
+    setPage: (page) => {
+      const p = Math.max(1, page);
+      set({ page: p, ...derive(get().items, get().query, p, get().pageSize) });
+    },
+
+    setPageSize: (size) => {
+      set({ pageSize: Math.max(1, size), page: 1, ...derive(get().items, get().query, 1, Math.max(1, size)) });
+    },
+
+    startCreate: () => set({ editing: emptyDraft(), editingId: null }),
+
+    startEdit: (s) => set({ editing: draftFromSchedule(s), editingId: s.id }),
+
+    cancelEdit: () => set({ editing: null, editingId: null }),
+
+    save: async (draft) => {
+      if (!draft.name.trim() || !draft.startTime || (draft.scheduleType === "once" ? !draft.runDate : draft.weekdays.length === 0)) {
+        set({ error: "请补全计划名称、日期/星期和开始时间" });
+        return false;
+      }
+      set({ saving: true, error: null });
+      try {
+        const body = JSON.stringify(scheduleBody(draft));
+        const id = get().editingId;
+        if (id != null) {
+          await api(`/api/schedules/${id}`, { method: "PATCH", body });
+        } else {
+          await api("/api/schedules", { method: "POST", body });
+        }
+        set({ editing: null, editingId: null, saving: false });
+        await get().load();
+        return true;
+      } catch (e) {
+        set({ saving: false, error: errorMessage(e, "保存失败") });
+        return false;
+      }
+    },
+
+    remove: async (id) => {
+      set({ error: null });
+      try {
+        await api(`/api/schedules/${id}`, { method: "DELETE" });
+        const timelineById = { ...get().timelineById };
+        delete timelineById[id];
+        set({
+          expandedId: get().expandedId === id ? null : get().expandedId,
+          timelineById,
+          selectedIds: get().selectedIds.filter((x) => x !== id),
+        });
+        await get().load();
+        return true;
+      } catch (e) {
+        set({ error: errorMessage(e, "删除失败") });
+        return false;
+      }
+    },
+
+    runNow: async (id) => {
+      set({ error: null });
+      try {
+        const r = await api<{ ok: boolean; started: number; errors?: string[] }>(`/api/schedules/${id}/run-now`, {
+          method: "POST",
+        });
+        const errors = r.errors ?? [];
+        await get().invalidateTimeline(id);
+        await get().load();
+        // 错误提示在 load 之后落盘(load 会清 error,避免提示被刷新吞掉)
+        set({ error: errors.length > 0 ? errors.join("; ") : null });
+        return true;
+      } catch (e) {
+        set({ error: errorMessage(e, "立即运行失败") });
+        return false;
+      }
+    },
+
+    pause: async (id) => {
+      set({ error: null });
+      try {
+        await api(`/api/schedules/${id}/pause`, { method: "POST" });
+        await get().invalidateTimeline(id);
+        await get().load();
+        return true;
+      } catch (e) {
+        set({ error: errorMessage(e, "暂停失败") });
+        return false;
+      }
+    },
+
+    resume: async (id) => {
+      set({ error: null });
+      try {
+        await api(`/api/schedules/${id}/resume`, { method: "POST" });
+        await get().invalidateTimeline(id);
+        await get().load();
+        return true;
+      } catch (e) {
+        set({ error: errorMessage(e, "启用失败") });
+        return false;
+      }
+    },
+
+    toggleTimeline: async (id) => {
+      if (get().expandedId === id) {
+        set({ expandedId: null });
+        return;
+      }
+      set({ expandedId: id });
+      if (get().timelineById[id]) return;
+      set({ timelineLoadingId: id });
+      try {
+        const d = await api<RawSchedule>(`/api/schedules/${id}`);
+        set({ timelineById: { ...get().timelineById, [id]: mapSchedule(d) }, timelineLoadingId: null });
+      } catch (e) {
+        set({ timelineLoadingId: null, error: errorMessage(e, "时间线加载失败") });
+      }
+    },
+
+    /** 行内变更后作废时间线缓存;展开中则重拉。 */
+    invalidateTimeline: async (id) => {
+      const current = { ...get().timelineById };
+      if (!current[id]) return;
+      delete current[id];
+      set({ timelineById: current });
+      if (get().expandedId === id) await get().toggleTimeline(id);
+    },
+
+    toggleSelect: (id, on) => {
+      const current = get().selectedIds;
+      set({ selectedIds: on ? (current.includes(id) ? current : [...current, id]) : current.filter((x) => x !== id) });
+    },
+
+    toggleSelectAllVisible: (on) => {
+      const visible = get().visibleItems.map((s) => s.id);
+      if (!on) {
+        set({ selectedIds: get().selectedIds.filter((id) => !visible.includes(id)) });
+        return;
+      }
+      set({ selectedIds: [...new Set([...get().selectedIds, ...visible])] });
+    },
+
+    clearSelection: () => set({ selectedIds: [] }),
+
+      bulkRun: async () => {
+        const ids = [...get().selectedIds];
+        if (ids.length === 0) return 0;
+        set({ error: null });
+        let started = 0;
+        const errors: string[] = [];
+        const results = await Promise.allSettled(ids.map((id) => api<{ started: number; errors?: string[] }>(`/api/schedules/${id}/run-now`, { method: "POST" })));
+        results.forEach((r, i) => {
+          if (r.status === "fulfilled") {
+            started += r.value.started;
+            if (r.value.errors?.length) errors.push(...r.value.errors);
+          } else {
+            errors.push(`计划 #${ids[i]} 运行失败`);
+          }
+        });
+        set({ selectedIds: [] });
+        await get().load();
+        set({ error: errors.length > 0 ? errors.join("; ") : null });
+        return started;
+      },
+
+    bulkRemove: async () => {
+      const ids = [...get().selectedIds];
+      if (ids.length === 0) return false;
+      set({ error: null });
+      const results = await Promise.allSettled(ids.map((id) => api(`/api/schedules/${id}`, { method: "DELETE" })));
+      const failed = results.filter((r) => r.status === "rejected").length;
+      if (failed > 0) set({ error: `已删除 ${ids.length - failed} 个计划,${failed} 个删除失败` });
       const timelineById = { ...get().timelineById };
-      delete timelineById[id];
+      for (const id of ids) delete timelineById[id];
       set({
-        expandedId: get().expandedId === id ? null : get().expandedId,
+        selectedIds: [],
         timelineById,
-        selectedIds: get().selectedIds.filter((x) => x !== id),
+        expandedId: get().expandedId != null && ids.includes(get().expandedId!) ? null : get().expandedId,
       });
       await get().load();
-      return true;
-    } catch (e) {
-      set({ error: errorMessage(e, "删除失败") });
-      return false;
-    }
-  },
+      return failed === 0;
+    },
 
-  runNow: async (id) => {
-    set({ error: null });
-    try {
-      const r = await api<{ ok: boolean; started: number; errors?: string[] }>(`/api/schedules/${id}/run-now`, {
-        method: "POST",
+    reset: () => {
+      seq++; // 作废在途响应
+      set({
+        items: [],
+        tasks: [],
+        loading: false,
+        error: null,
+        query: "",
+        page: 1,
+        pageSize: 10,
+        visibleItems: [],
+        filteredTotal: 0,
+        editing: null,
+        editingId: null,
+        saving: false,
+        selectedIds: [],
+        expandedId: null,
+        timelineById: {},
+        timelineLoadingId: null,
       });
-      const errors = r.errors ?? [];
-      await get().invalidateTimeline(id);
-      await get().load();
-      // 错误提示在 load 之后落盘(load 会清 error,避免提示被刷新吞掉)
-      set({ error: errors.length > 0 ? errors.join("; ") : null });
-      return true;
-    } catch (e) {
-      set({ error: errorMessage(e, "立即运行失败") });
-      return false;
-    }
-  },
-
-  pause: async (id) => {
-    set({ error: null });
-    try {
-      await api(`/api/schedules/${id}/pause`, { method: "POST" });
-      await get().invalidateTimeline(id);
-      await get().load();
-      return true;
-    } catch (e) {
-      set({ error: errorMessage(e, "暂停失败") });
-      return false;
-    }
-  },
-
-  resume: async (id) => {
-    set({ error: null });
-    try {
-      await api(`/api/schedules/${id}/resume`, { method: "POST" });
-      await get().invalidateTimeline(id);
-      await get().load();
-      return true;
-    } catch (e) {
-      set({ error: errorMessage(e, "启用失败") });
-      return false;
-    }
-  },
-
-  toggleTimeline: async (id) => {
-    if (get().expandedId === id) {
-      set({ expandedId: null });
-      return;
-    }
-    set({ expandedId: id });
-    if (get().timelineById[id]) return;
-    set({ timelineLoadingId: id });
-    try {
-      const d = await api<RawSchedule>(`/api/schedules/${id}`);
-      set({ timelineById: { ...get().timelineById, [id]: mapSchedule(d) }, timelineLoadingId: null });
-    } catch (e) {
-      set({ timelineLoadingId: null, error: errorMessage(e, "时间线加载失败") });
-    }
-  },
-
-  /** 行内变更后作废时间线缓存;展开中则重拉。 */
-  invalidateTimeline: async (id) => {
-    const current = { ...get().timelineById };
-    if (!current[id]) return;
-    delete current[id];
-    set({ timelineById: current });
-    if (get().expandedId === id) await get().toggleTimeline(id);
-  },
-
-  toggleSelect: (id, on) => {
-    const current = get().selectedIds;
-    set({ selectedIds: on ? (current.includes(id) ? current : [...current, id]) : current.filter((x) => x !== id) });
-  },
-
-  toggleSelectAllVisible: (on) => {
-    const visible = get().visibleItems.map((s) => s.id);
-    if (!on) {
-      set({ selectedIds: get().selectedIds.filter((id) => !visible.includes(id)) });
-      return;
-    }
-    set({ selectedIds: [...new Set([...get().selectedIds, ...visible])] });
-  },
-
-  clearSelection: () => set({ selectedIds: [] }),
-
-  bulkRun: async () => {
-    const ids = [...get().selectedIds];
-    if (ids.length === 0) return;
-    set({ error: null });
-    const started: number[] = [];
-    const errors: string[] = [];
-    const results = await Promise.allSettled(ids.map((id) => api<{ started: number; errors?: string[] }>(`/api/schedules/${id}/run-now`, { method: "POST" })));
-    results.forEach((r, i) => {
-      if (r.status === "fulfilled") {
-        started.push(r.value.started);
-        if (r.value.errors?.length) errors.push(...r.value.errors);
-      } else {
-        errors.push(`计划 #${ids[i]} 运行失败`);
-      }
-    });
-    set({ selectedIds: [] });
-    await get().load();
-    set({ error: errors.length > 0 ? errors.join("; ") : null });
-  },
-
-  bulkRemove: async () => {
-    const ids = [...get().selectedIds];
-    if (ids.length === 0) return false;
-    set({ error: null });
-    const results = await Promise.allSettled(ids.map((id) => api(`/api/schedules/${id}`, { method: "DELETE" })));
-    const failed = results.filter((r) => r.status === "rejected").length;
-    if (failed > 0) set({ error: `已删除 ${ids.length - failed} 个计划,${failed} 个删除失败` });
-    const timelineById = { ...get().timelineById };
-    for (const id of ids) delete timelineById[id];
-    set({
-      selectedIds: [],
-      timelineById,
-      expandedId: get().expandedId != null && ids.includes(get().expandedId!) ? null : get().expandedId,
-    });
-    await get().load();
-    return failed === 0;
-  },
-}));
+    },
+  };
+});

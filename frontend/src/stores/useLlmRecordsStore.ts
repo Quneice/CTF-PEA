@@ -153,170 +153,212 @@ interface LlmRecordsState {
   setPageSize: (size: number) => Promise<void>;
   /** 删除当前任务的全部录制并清筛选;未选任务返回 false */
   deletePickedTask: () => Promise<boolean>;
+  /** 清空本地状态并作废在途响应(过期响应守卫) */
+  reset: () => void;
 }
 
-export const useLlmRecordsStore = create<LlmRecordsState>()((set, get) => ({
-  items: [],
-  total: 0,
-  page: 1,
-  pageSize: 50,
-  session: "",
-  sessionQuery: "",
-  model: "",
-  pickedTask: "",
-  tasks: [],
-  loading: false,
-  error: null,
-  recordEnabled: false,
-  recordBusy: false,
-  selected: null,
-  detail: null,
-  detailLoading: false,
-  rawView: false,
-  models: [],
-  modelsTask: "",
-  modelsLoading: false,
+export const useLlmRecordsStore = create<LlmRecordsState>()((set, get) => {
+  // 过期响应守卫:列表筛选/翻页与详情快速度点行 A→B 时,慢的旧响应直接丢弃
+  // (先例 useFindingDetailStore:seq 闭包,落地前比对)
+  let listSeq = 0;
+  let detailSeq = 0;
 
-  load: async () => {
-    set({ loading: true, error: null });
-    try {
-      const qs = llmRecordsQuery({
-        page: get().page,
-        pageSize: get().pageSize,
-        session: get().sessionQuery,
-        model: get().model,
-        task: get().pickedTask,
-      });
-      const r = await api<{ records: RawRecord[]; total: number }>(`/api/llm/records?${qs}`);
-      set({ items: (r.records ?? []).map(mapRecord), total: r.total ?? 0, loading: false });
-    } catch (e) {
-      set({ loading: false, error: errorMessage(e, "加载失败") });
-    }
-  },
+  return {
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 50,
+    session: "",
+    sessionQuery: "",
+    model: "",
+    pickedTask: "",
+    tasks: [],
+    loading: false,
+    error: null,
+    recordEnabled: false,
+    recordBusy: false,
+    selected: null,
+    detail: null,
+    detailLoading: false,
+    rawView: false,
+    models: [],
+    modelsTask: "",
+    modelsLoading: false,
 
-  loadTasks: async () => {
-    try {
-      const r = await api<{ tasks: { task_id?: string; count?: number }[] }>("/api/llm/records/tasks");
+    load: async () => {
+      const request = ++listSeq;
+      set({ loading: true, error: null });
+      try {
+        const qs = llmRecordsQuery({
+          page: get().page,
+          pageSize: get().pageSize,
+          session: get().sessionQuery,
+          model: get().model,
+          task: get().pickedTask,
+        });
+        const r = await api<{ records: RawRecord[]; total: number }>(`/api/llm/records?${qs}`);
+        if (request !== listSeq) return; // 期间筛选/页码已再变,旧响应作废
+        set({ items: (r.records ?? []).map(mapRecord), total: r.total ?? 0, loading: false });
+      } catch (e) {
+        if (request !== listSeq) return;
+        set({ loading: false, error: errorMessage(e, "加载失败") });
+      }
+    },
+
+    loadTasks: async () => {
+      try {
+        const r = await api<{ tasks: { task_id?: string; count?: number }[] }>("/api/llm/records/tasks");
+        set({
+          tasks: (r.tasks ?? []).map((t) => ({ taskId: t.task_id ?? "", count: t.count ?? 0 })),
+        });
+      } catch (e) {
+        set({ error: errorMessage(e, "任务列表加载失败") });
+      }
+    },
+
+    loadRecordEnabled: async () => {
+      try {
+        const s = await api<{ llm_record?: boolean }>("/api/settings");
+        set({ recordEnabled: !!s.llm_record });
+      } catch {
+        // 开关读取失败保持默认关,不打断页面
+      }
+    },
+
+    setRecording: async (on) => {
+      set({ recordBusy: true, recordEnabled: on, error: null }); // 乐观更新
+      try {
+        const s = await api<{ llm_record?: boolean }>("/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ llm_record: on }),
+        });
+        set({ recordEnabled: !!s.llm_record, recordBusy: false });
+        return true;
+      } catch (e) {
+        set({ recordEnabled: !on, recordBusy: false, error: errorMessage(e, "录制开关设置失败") });
+        return false;
+      }
+    },
+
+    loadModels: async (task) => {
+      const target = (task ?? get().pickedTask).trim();
+      if (!target) {
+        set({ models: [], modelsTask: "" });
+        return;
+      }
+      set({ modelsLoading: true, error: null });
+      try {
+        const r = await api<{
+          models: { model?: string; calls?: number; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; cache_write_tokens?: number }[];
+        }>(`/api/llm/records/by-model?task=${encodeURIComponent(target)}`);
+        set({
+          models: (r.models ?? []).map((m) => ({
+            model: m.model ?? "",
+            calls: m.calls ?? 0,
+            inputTokens: m.input_tokens ?? 0,
+            outputTokens: m.output_tokens ?? 0,
+            cacheReadTokens: m.cache_read_tokens ?? 0,
+            cacheWriteTokens: m.cache_write_tokens ?? 0,
+          })),
+          modelsTask: target,
+          modelsLoading: false,
+        });
+      } catch (e) {
+        set({ modelsLoading: false, error: errorMessage(e, "模型用量加载失败") });
+      }
+    },
+
+    select: async (rec) => {
+      const request = ++detailSeq;
+      if (!rec) {
+        set({ selected: null, detail: null, detailLoading: false });
+        return;
+      }
+      set({ selected: rec, detail: null, detailLoading: true });
+      // 详情面板顺带按该记录所属任务刷新 token 台账(无任务则跟随当前筛选)
+      void get().loadModels(rec.taskId || get().pickedTask);
+      try {
+        const d = await api<RawRecordDetail>(`/api/llm/records/${rec.id}`);
+        if (request !== detailSeq) return; // 已切换选中行,慢的旧详情作废
+        set({ detail: mapDetail(d), detailLoading: false });
+      } catch (e) {
+        if (request !== detailSeq) return;
+        set({ detailLoading: false, error: errorMessage(e, "详情加载失败") });
+      }
+    },
+
+    setRawView: (v) => set({ rawView: v }),
+
+    setSession: (v) => set({ session: v }),
+
+    search: async (v) => {
+      set({ session: v, sessionQuery: v.trim(), page: 1 });
+      await get().load();
+    },
+
+    setModel: async (v) => {
+      set({ model: v.trim(), page: 1 });
+      await get().load();
+    },
+
+    setPickedTask: async (v) => {
+      set({ pickedTask: v, page: 1 });
+      await get().load();
+      await get().loadModels();
+    },
+
+    setPage: async (page) => {
+      set({ page: Math.max(1, page) });
+      await get().load();
+    },
+
+    setPageSize: async (size) => {
+      set({ pageSize: Math.max(1, size), page: 1 });
+      await get().load();
+    },
+
+    deletePickedTask: async () => {
+      const task = get().pickedTask;
+      if (!task) return false;
+      set({ error: null });
+      try {
+        await api<{ deleted: number }>(`/api/llm/records?task=${encodeURIComponent(task)}`, {
+          method: "DELETE",
+        });
+        set({ pickedTask: "", page: 1, selected: null, detail: null });
+        await Promise.all([get().load(), get().loadTasks()]);
+        return true;
+      } catch (e) {
+        set({ error: errorMessage(e, "删除失败") });
+        return false;
+      }
+    },
+
+    reset: () => {
+      listSeq++; // 作废在途列表响应
+      detailSeq++; // 作废在途详情响应
       set({
-        tasks: (r.tasks ?? []).map((t) => ({ taskId: t.task_id ?? "", count: t.count ?? 0 })),
-      });
-    } catch (e) {
-      set({ error: errorMessage(e, "任务列表加载失败") });
-    }
-  },
-
-  loadRecordEnabled: async () => {
-    try {
-      const s = await api<{ llm_record?: boolean }>("/api/settings");
-      set({ recordEnabled: !!s.llm_record });
-    } catch {
-      // 开关读取失败保持默认关,不打断页面
-    }
-  },
-
-  setRecording: async (on) => {
-    set({ recordBusy: true, recordEnabled: on, error: null }); // 乐观更新
-    try {
-      const s = await api<{ llm_record?: boolean }>("/api/settings", {
-        method: "PUT",
-        body: JSON.stringify({ llm_record: on }),
-      });
-      set({ recordEnabled: !!s.llm_record, recordBusy: false });
-      return true;
-    } catch (e) {
-      set({ recordEnabled: !on, recordBusy: false, error: errorMessage(e, "录制开关设置失败") });
-      return false;
-    }
-  },
-
-  loadModels: async (task) => {
-    const target = (task ?? get().pickedTask).trim();
-    if (!target) {
-      set({ models: [], modelsTask: "" });
-      return;
-    }
-    set({ modelsLoading: true, error: null });
-    try {
-      const r = await api<{
-        models: { model?: string; calls?: number; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; cache_write_tokens?: number }[];
-      }>(`/api/llm/records/by-model?task=${encodeURIComponent(target)}`);
-      set({
-        models: (r.models ?? []).map((m) => ({
-          model: m.model ?? "",
-          calls: m.calls ?? 0,
-          inputTokens: m.input_tokens ?? 0,
-          outputTokens: m.output_tokens ?? 0,
-          cacheReadTokens: m.cache_read_tokens ?? 0,
-          cacheWriteTokens: m.cache_write_tokens ?? 0,
-        })),
-        modelsTask: target,
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 50,
+        session: "",
+        sessionQuery: "",
+        model: "",
+        pickedTask: "",
+        tasks: [],
+        loading: false,
+        error: null,
+        recordEnabled: false,
+        recordBusy: false,
+        selected: null,
+        detail: null,
+        detailLoading: false,
+        rawView: false,
+        models: [],
+        modelsTask: "",
         modelsLoading: false,
       });
-    } catch (e) {
-      set({ modelsLoading: false, error: errorMessage(e, "模型用量加载失败") });
-    }
-  },
-
-  select: async (rec) => {
-    if (!rec) {
-      set({ selected: null, detail: null });
-      return;
-    }
-    set({ selected: rec, detail: null, detailLoading: true });
-    // 详情面板顺带按该记录所属任务刷新 token 台账(无任务则跟随当前筛选)
-    void get().loadModels(rec.taskId || get().pickedTask);
-    try {
-      const d = await api<RawRecordDetail>(`/api/llm/records/${rec.id}`);
-      set({ detail: mapDetail(d), detailLoading: false });
-    } catch (e) {
-      set({ detailLoading: false, error: errorMessage(e, "详情加载失败") });
-    }
-  },
-
-  setRawView: (v) => set({ rawView: v }),
-
-  setSession: (v) => set({ session: v }),
-
-  search: async (v) => {
-    set({ session: v, sessionQuery: v.trim(), page: 1 });
-    await get().load();
-  },
-
-  setModel: async (v) => {
-    set({ model: v.trim(), page: 1 });
-    await get().load();
-  },
-
-  setPickedTask: async (v) => {
-    set({ pickedTask: v, page: 1 });
-    await get().load();
-    await get().loadModels();
-  },
-
-  setPage: async (page) => {
-    set({ page: Math.max(1, page) });
-    await get().load();
-  },
-
-  setPageSize: async (size) => {
-    set({ pageSize: Math.max(1, size), page: 1 });
-    await get().load();
-  },
-
-  deletePickedTask: async () => {
-    const task = get().pickedTask;
-    if (!task) return false;
-    set({ error: null });
-    try {
-      await api<{ deleted: number }>(`/api/llm/records?task=${encodeURIComponent(task)}`, {
-        method: "DELETE",
-      });
-      set({ pickedTask: "", page: 1, selected: null, detail: null });
-      await Promise.all([get().load(), get().loadTasks()]);
-      return true;
-    } catch (e) {
-      set({ error: errorMessage(e, "删除失败") });
-      return false;
-    }
-  },
-}));
+    },
+  };
+});

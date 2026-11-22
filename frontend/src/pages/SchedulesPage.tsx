@@ -138,10 +138,10 @@ export default function SchedulesPage() {
   };
 
   const handleBulkRun = () => {
-    void bulkRun().then(() => {
+    void bulkRun().then((started) => {
       const err = useSchedulesStore.getState().error;
-      if (err) push(err, 'info');
-      else push('已批量立即运行', 'success');
+      if (err) push(`已启动 ${started} 个任务,但有未完成项:${err}`, 'info');
+      else push(`已立即运行 ${started} 个任务`, 'success');
     });
   };
 
@@ -373,7 +373,7 @@ function ScheduleRow({
         </td>
         <td className="px-4 py-2.5 text-xs">{describePeriod(item)}</td>
         <td className="hidden whitespace-nowrap px-4 py-2.5 text-xs lg:table-cell">{describeWindow(item)}</td>
-        <td className="whitespace-nowrap px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+        <td className="hidden whitespace-nowrap px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400 xl:table-cell">
           {item.enabled && item.status !== 'completed' ? (
             <>
               <div>开始:{nextWindowLabel(item.nextStart, item.timezone)}</div>

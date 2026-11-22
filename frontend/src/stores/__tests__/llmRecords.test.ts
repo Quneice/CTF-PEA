@@ -130,6 +130,25 @@ describe("useLlmRecordsStore.load", () => {
     await useLlmRecordsStore.getState().load();
     expect(useLlmRecordsStore.getState().error).toBe("boom");
   });
+
+  it("慢的旧列表响应被丢弃(过期响应守卫:先翻页再回旧包)", async () => {
+    let resolveSlow!: (v: Response) => void;
+    const slow = new Promise<Response>((resolve) => (resolveSlow = resolve));
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/llm/records/by-model")) return jsonResponse(200, { models: [] });
+      if (url.includes("page=0")) return slow; // 旧页响应挂起
+      return jsonResponse(200, { records: [recordPayload({ id: 99 })], total: 1 });
+    });
+    const first = useLlmRecordsStore.getState().load(); // page=0 慢
+    await useLlmRecordsStore.getState().setPage(2); // page=1 快,先落地
+    resolveSlow(jsonResponse(200, { records: [recordPayload({ id: 1 })], total: 88 }));
+    await first;
+    const s = useLlmRecordsStore.getState();
+    expect(s.items.map((r) => r.id)).toEqual([99]); // 旧包(page=0)被丢弃
+    expect(s.total).toBe(1);
+    expect(s.loading).toBe(false);
+  });
 });
 
 describe("select + 详情懒加载", () => {
@@ -172,6 +191,30 @@ describe("select + 详情懒加载", () => {
     expect(useLlmRecordsStore.getState().detail).toBeNull();
     useLlmRecordsStore.getState().setRawView(false);
     expect(useLlmRecordsStore.getState().rawView).toBe(false);
+  });
+
+  it("慢的旧详情响应被丢弃(快速度点行 A→B,慢的 A 详情不落地)", async () => {
+    let resolveSlow!: (v: Response) => void;
+    const slow = new Promise<Response>((resolve) => (resolveSlow = resolve));
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/llm/records/by-model")) return jsonResponse(200, { models: [] });
+      if (/\/api\/llm\/records\/5$/.test(url)) return slow; // A 详情慢
+      if (/\/api\/llm\/records\/6$/.test(url)) {
+        return jsonResponse(200, { ...recordPayload({ id: 6 }), request_body: '{"for":6}' });
+      }
+      return jsonResponse(200, { records: [recordPayload({ id: 5 }), recordPayload({ id: 6 })], total: 2 });
+    });
+    await useLlmRecordsStore.getState().load();
+    const items = useLlmRecordsStore.getState().items;
+    const first = useLlmRecordsStore.getState().select(items[0]); // A(id=5) 慢
+    await useLlmRecordsStore.getState().select(items[1]); // B(id=6) 快,先落地
+    resolveSlow(jsonResponse(200, { ...recordPayload({ id: 5 }), request_body: '{"for":5}' }));
+    await first;
+    const s = useLlmRecordsStore.getState();
+    expect(s.selected?.id).toBe(6);
+    expect(s.detail?.requestBody).toBe('{"for":6}'); // 不会出现 B 头部 + A 请求体的错配
+    expect(s.detailLoading).toBe(false);
   });
 });
 

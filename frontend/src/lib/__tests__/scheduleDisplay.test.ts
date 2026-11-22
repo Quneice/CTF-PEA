@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   WEEKDAY_LABELS,
-  describeCron,
   describePeriod,
   describeWindow,
   formatClock,
@@ -14,11 +13,9 @@ import {
 import type { Schedule } from "../types";
 
 // 语义移植上游 web/src/lib/schedule-display.ts(6997a46)+ schedule-messages 中文词表:
-// - describeCron:计划助手通用 cron 人话描述(上游无 cron,词表沿用 schedule-messages 的
-//   每天/每周/周X/HH:MM 约定)
-// - describePeriod/describeWindow/timezoneLabel/statusLabel/historyActionLabel:
-//   对照上游 periodLabel/windowLabel/timezoneLabel/statusText/historyActionText,
-//   i18n 中文串硬编码(桌面版无 en)
+// describePeriod/describeWindow/timezoneLabel/statusLabel/historyActionLabel 对照上游
+// periodLabel/windowLabel/timezoneLabel/statusText/historyActionText,i18n 中文串硬编码
+// (桌面版无 en)。规则域为 server 的 once/weekly 时间窗(全库无 cron)。
 
 function schedule(overrides: Partial<Schedule> = {}): Schedule {
   return {
@@ -38,55 +35,6 @@ function schedule(overrides: Partial<Schedule> = {}): Schedule {
     ...overrides,
   };
 }
-
-describe("describeCron(常见表达式 → 中文描述)", () => {
-  it("每分钟/每 N 分钟", () => {
-    expect(describeCron("* * * * *")).toBe("每分钟");
-    expect(describeCron("*/1 * * * *")).toBe("每分钟");
-    expect(describeCron("*/5 * * * *")).toBe("每 5 分钟");
-    expect(describeCron("*/15 * * * *")).toBe("每 15 分钟");
-  });
-
-  it("每小时/每 N 小时", () => {
-    expect(describeCron("0 * * * *")).toBe("每小时");
-    expect(describeCron("0 */2 * * *")).toBe("每 2 小时");
-    expect(describeCron("30 * * * *")).toBe("每小时第 30 分");
-  });
-
-  it("每天 HH:MM", () => {
-    expect(describeCron("0 9 * * *")).toBe("每天 09:00");
-    expect(describeCron("5 4 * * *")).toBe("每天 04:05");
-    expect(describeCron("0 0 * * *")).toBe("每天 00:00");
-    expect(describeCron("0 9,18 * * *")).toBe("每天 09:00、18:00");
-    expect(describeCron("30 8,9 * * *")).toBe("每天 08:30、09:30");
-  });
-
-  it("每周(单日/范围/列表,0 与 7 都是周日)", () => {
-    expect(describeCron("30 8 * * 1")).toBe("每周一 08:30");
-    expect(describeCron("0 9 * * 1-5")).toBe("周一至周五 09:00");
-    expect(describeCron("0 9 * * 1,3,5")).toBe("每周一、周三、周五 09:00");
-    expect(describeCron("0 9 * * 0")).toBe("每周日 09:00");
-    expect(describeCron("0 9 * * 7")).toBe("每周日 09:00");
-    expect(describeCron("0 9 * * 6-7")).toBe("周六至周日 09:00");
-  });
-
-  it("每月/每年", () => {
-    expect(describeCron("0 9 1 * *")).toBe("每月 1 日 09:00");
-    expect(describeCron("0 9 15 3 *")).toBe("每年 3 月 15 日 09:00");
-  });
-
-  it("分钟步进 + 限定小时区间", () => {
-    expect(describeCron("*/10 9 * * *")).toBe("每天 09:00 至 09:59 每 10 分钟");
-    expect(describeCron("* 9 * * *")).toBe("每天 09:00 至 09:59 每分钟");
-  });
-
-  it("无法识别的表达式原样返回,不抛异常", () => {
-    expect(describeCron("* * *")).toBe("* * *");
-    expect(describeCron("abc")).toBe("abc");
-    expect(describeCron("")).toBe("");
-    expect(describeCron("60 25 * * *")).toBe("60 25 * * *");
-  });
-});
 
 describe("WEEKDAY_LABELS(上游 schedule.weekday.1-7 词表)", () => {
   it("周一到周日", () => {

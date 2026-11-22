@@ -1,11 +1,9 @@
 // lib/scheduleDisplay.ts — 计划任务展示辅助(语义移植上游 web/src/lib/schedule-display.ts,
 // commit 6997a46;i18n 中文词表硬编码自 web/src/i18n/schedule-messages.ts,桌面版无 en)。
-// 两块职责:
-// - describeCron(expr):标准 5 段 cron 表达式 → 中文人话描述(每 N 分钟/每天 HH:MM 等)。
-//   上游无 cron 概念;词表沿用 schedule-messages 的 每天/每周/周X/HH:MM 约定。
-// - Schedule 描述族(describePeriod/describeWindow/…):对照上游 periodLabel/windowLabel/
-//   timezoneLabel/nextWindowLabel/statusText/historyActionText,适配桌面 Schedule 类型
-//   (lib/types.ts,snake_case → camelCase;规则域为 once(指定日期)/weekly(按周)时间窗)。
+// 语义来源:server 的计划规则域是 once(指定日期)/weekly(按周)时间窗
+// (server/schedules.go scheduleRequest / db/schedules.go TaskSchedule),全库无 cron;
+// 描述族围绕该时间窗模型:describePeriod(运行周期)/describeWindow(时间窗口)/
+// timezoneLabel/nextWindowLabel/statusLabel/historyActionText 等对照上游同名函数。
 
 import type { Schedule, ScheduleHistoryEntry } from "./types";
 
@@ -33,150 +31,6 @@ const HISTORY_ACTION_LABELS: Record<string, string> = {
   pause: "暂停任务",
   error: "执行错误",
 };
-
-// ---- cron 描述(describeCron) ----
-
-interface CronField {
-  /** all/set:具体取值集合(values);step:整域步进(星线斜杠 N 形态) */
-  kind: "set" | "step";
-  /** kind=set 时的取值(升序去重);step 为空 */
-  values: number[];
-  /** kind=step 时的步长;恒为 1 于 set */
-  step: number;
-}
-
-/** 解析单个 cron 域;「星线斜杠 N」整域步进记为 step,其余(列表/区间/区间步进)展开为取值集合。 */
-function parseCronField(raw: string, min: number, max: number): CronField | null {
-  const parts = raw.split(",");
-  if (parts.length === 1 && parts[0].startsWith("*/")) {
-    const step = Number(parts[0].slice(2));
-    if (!Number.isInteger(step) || step < 1) return null;
-    return { kind: "step", values: [], step };
-  }
-  const all = new Set<number>();
-  for (const part of parts) {
-    const slash = part.indexOf("/");
-    const step = slash >= 0 ? Number(part.slice(slash + 1)) : 1;
-    if (!Number.isInteger(step) || step < 1) return null;
-    const rangePart = slash >= 0 ? part.slice(0, slash) : part;
-    const bounds = rangePart === "*" ? [String(min), String(max)] : rangePart.split("-");
-    const lo = Number(bounds[0]);
-    const hi = Number(bounds[bounds.length - 1]);
-    if (!Number.isInteger(lo) || !Number.isInteger(hi)) return null;
-    if (lo < min || hi > max || lo > hi) return null;
-    if (slash >= 0) {
-      for (let v = lo; v <= hi; v += step) all.add(v);
-    } else {
-      for (let v = lo; v <= hi; v++) all.add(v);
-    }
-  }
-  const values = [...all].sort((a, b) => a - b);
-  return values.length > 0 ? { kind: "set", values, step: 1 } : null;
-}
-
-function two(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
-function isFullDomain(f: CronField, min: number, max: number): boolean {
-  return f.kind === "set" && f.values.length === max - min + 1;
-}
-
-/** 星期取值 → 词表描述:单日"每周一",连续区间"周一至周五",列表"每周一、周三"(0/7=周日)。 */
-function describeWeekdays(days: number[]): string {
-  const norm = [...new Set(days.map((d) => (d === 0 ? 7 : d)))].sort((a, b) => a - b);
-  if (norm.length === 1) return `每${WEEKDAY_LABELS[norm[0] - 1]}`;
-  let contiguous = true;
-  for (let i = 1; i < norm.length; i++) {
-    if (norm[i] !== norm[i - 1] + 1) {
-      contiguous = false;
-      break;
-    }
-  }
-  if (contiguous) return `${WEEKDAY_LABELS[norm[0] - 1]}至${WEEKDAY_LABELS[norm[norm.length - 1] - 1]}`;
-  return `每${norm.map((d) => WEEKDAY_LABELS[d - 1]).join("、")}`;
-}
-
-/** 限定小时内分钟步进/全通配 → "每天 09:00 至 09:59 每 N 分钟"。 */
-function describeHourSpan(hours: number[], step: number): string {
-  const lo = hours[0];
-  const hi = hours[hours.length - 1];
-  const rhythm = step === 1 ? "每分钟" : `每 ${step} 分钟`;
-  return `每天 ${two(lo)}:00 至 ${two(hi)}:59 ${rhythm}`;
-}
-
-/**
- * 标准 5 段 cron(分 时 日 月 周)→ 中文描述;无法识别时原样返回,永不抛异常。
- * 常见形态:"每 5 分钟"(分钟域步进)、"每天 09:00"、"周一至周五 09:00"、"每月 1 日 09:00"。
- */
-export function describeCron(expr: string): string {
-  const raw = expr.trim();
-  const fields = raw.split(/\s+/);
-  if (fields.length !== 5) return expr;
-  const minute = parseCronField(fields[0], 0, 59);
-  const hour = parseCronField(fields[1], 0, 23);
-  const dom = parseCronField(fields[2], 1, 31);
-  const month = parseCronField(fields[3], 1, 12);
-  const dow = parseCronField(fields[4], 0, 7);
-  if (!minute || !hour || !dom || !month || !dow) return expr;
-
-  const minuteAll = isFullDomain(minute, 0, 59);
-  const hourAll = isFullDomain(hour, 0, 23);
-  const domAll = isFullDomain(dom, 1, 31);
-  const monthAll = isFullDomain(month, 1, 12);
-  const dowAll = isFullDomain(dow, 0, 7);
-
-  // 全通配 → 每分钟
-  if (minuteAll && hourAll && domAll && monthAll && dowAll) return "每分钟";
-  // 每 N 分钟:分钟整域步进 + 其余全通配
-  if (minute.kind === "step" && hourAll && domAll && monthAll && dowAll) {
-    return minute.step === 1 ? "每分钟" : `每 ${minute.step} 分钟`;
-  }
-  // 每 N 小时:小时整域步进 + 分钟整点 + 其余全通配
-  if (
-    hour.kind === "step" &&
-    minute.kind === "set" &&
-    minute.values.length === 1 &&
-    minute.values[0] === 0 &&
-    domAll &&
-    monthAll &&
-    dowAll
-  ) {
-    return hour.step === 1 ? "每小时" : `每 ${hour.step} 小时`;
-  }
-  // 每小时(固定分):小时全通配 + 分钟取值集合
-  if (minute.kind === "set" && hourAll && domAll && monthAll && dowAll) {
-    return minute.values.length === 1 && minute.values[0] === 0
-      ? "每小时"
-      : `每小时第 ${minute.values.join("、")} 分`;
-  }
-  // 限定小时内的分钟步进/全通配 → "每天 09:00 至 09:59 每 N 分钟"
-  if (
-    (minute.kind === "step" || minuteAll) &&
-    hour.kind === "set" &&
-    domAll &&
-    monthAll &&
-    dowAll
-  ) {
-    return describeHourSpan(hour.values, minute.kind === "step" ? minute.step : 1);
-  }
-
-  // 具体时刻:分钟与小时均为取值集合 → 笛卡尔积 HH:MM 列表(超过 8 个不展开)
-  if (minute.kind !== "set" || hour.kind !== "set") return expr;
-  const times: string[] = [];
-  for (const h of hour.values) {
-    for (const m of minute.values) times.push(`${two(h)}:${two(m)}`);
-  }
-  times.sort();
-  if (times.length === 0 || times.length > 8) return expr;
-
-  let qualifier = "每天";
-  if (!monthAll && !domAll) qualifier = `每年 ${month.values.join("、")} 月 ${dom.values.join("、")} 日`;
-  else if (!domAll) qualifier = `每月 ${dom.values.join("、")} 日`;
-  else if (!monthAll) qualifier = `每年 ${month.values.join("、")} 月`;
-  else if (!dowAll) qualifier = describeWeekdays(dow.values);
-  return `${qualifier} ${times.join("、")}`;
-}
 
 // ---- Schedule 描述族(上游 schedule-display 移植) ----
 

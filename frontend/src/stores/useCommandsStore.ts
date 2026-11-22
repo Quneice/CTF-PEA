@@ -109,68 +109,97 @@ interface CommandsState {
   setPage: (page: number) => Promise<void>;
   setPageSize: (size: number) => Promise<void>;
   select: (c: CommandRecord | null) => void;
+  /** 清空本地状态并作废在途响应(过期响应守卫) */
+  reset: () => void;
 }
 
-export const useCommandsStore = create<CommandsState>()((set, get) => ({
-  items: [],
-  total: 0,
-  page: 1,
-  pageSize: 50,
-  query: "",
-  appliedQuery: "",
-  taskFilter: "",
-  loading: false,
-  error: null,
-  stats: [],
-  statsLoading: false,
-  statsOpen: false,
-  selected: null,
+export const useCommandsStore = create<CommandsState>()((set, get) => {
+  // 过期响应守卫:筛选逐键/翻页连续触发时,慢的旧响应直接丢弃(先例 useFindingDetailStore)
+  let seq = 0;
 
-  load: async () => {
-    set({ loading: true, error: null });
-    try {
-      const qs = commandQuery(get().page, get().pageSize, get().taskFilter, get().appliedQuery);
-      const r = await api<{ commands: RawCommand[]; total: number }>(`/api/commands?${qs}`);
-      set({ items: (r.commands ?? []).map(mapCommand), total: r.total ?? 0, loading: false });
-    } catch (e) {
-      set({ loading: false, error: errorMessage(e, "加载失败") });
-    }
-  },
+  return {
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 50,
+    query: "",
+    appliedQuery: "",
+    taskFilter: "",
+    loading: false,
+    error: null,
+    stats: [],
+    statsLoading: false,
+    statsOpen: false,
+    selected: null,
 
-  loadStats: async () => {
-    set({ statsLoading: true, error: null });
-    try {
-      const qs = statsQuery(get().taskFilter, get().appliedQuery);
-      const r = await api<{ stats: CommandStats[] }>(`/api/commands/stats?${qs}`);
-      set({ stats: r.stats ?? [], statsLoading: false });
-    } catch (e) {
-      set({ statsLoading: false, error: errorMessage(e, "统计加载失败") });
-    }
-  },
+    load: async () => {
+      const request = ++seq;
+      set({ loading: true, error: null });
+      try {
+        const qs = commandQuery(get().page, get().pageSize, get().taskFilter, get().appliedQuery);
+        const r = await api<{ commands: RawCommand[]; total: number }>(`/api/commands?${qs}`);
+        if (request !== seq) return; // 期间筛选/页码已再变,旧响应作废
+        set({ items: (r.commands ?? []).map(mapCommand), total: r.total ?? 0, loading: false });
+      } catch (e) {
+        if (request !== seq) return;
+        set({ loading: false, error: errorMessage(e, "加载失败") });
+      }
+    },
 
-  setStatsOpen: (open) => set({ statsOpen: open }),
+    loadStats: async () => {
+      set({ statsLoading: true, error: null });
+      try {
+        const qs = statsQuery(get().taskFilter, get().appliedQuery);
+        const r = await api<{ stats: CommandStats[] }>(`/api/commands/stats?${qs}`);
+        set({ stats: r.stats ?? [], statsLoading: false });
+      } catch (e) {
+        set({ statsLoading: false, error: errorMessage(e, "统计加载失败") });
+      }
+    },
 
-  setQuery: (q) => set({ query: q }),
+    setStatsOpen: (open) => set({ statsOpen: open }),
 
-  search: async (q) => {
-    set({ query: q, appliedQuery: q.trim(), page: 1 });
-    await get().load();
-  },
+    setQuery: (q) => set({ query: q }),
 
-  setTaskFilter: async (task) => {
-    set({ taskFilter: task.trim(), page: 1 });
-    await get().load();
-  },
+    search: async (q) => {
+      set({ query: q, appliedQuery: q.trim(), page: 1 });
+      await get().load();
+    },
 
-  setPage: async (page) => {
-    set({ page: Math.max(1, page) });
-    await get().load();
-  },
+    setTaskFilter: async (task) => {
+      set({ taskFilter: task.trim(), page: 1 });
+      await get().load();
+    },
 
-  setPageSize: async (size) => {
-    set({ pageSize: Math.max(1, size), page: 1 });
-    await get().load();
-  },
+    setPage: async (page) => {
+      set({ page: Math.max(1, page) });
+      await get().load();
+    },
 
-  select: (c) => set({ selected: c }),
-}));
+    setPageSize: async (size) => {
+      set({ pageSize: Math.max(1, size), page: 1 });
+      await get().load();
+    },
+
+    select: (c) => set({ selected: c }),
+
+    reset: () => {
+      seq++; // 作废在途响应
+      set({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 50,
+        query: "",
+        appliedQuery: "",
+        taskFilter: "",
+        loading: false,
+        error: null,
+        stats: [],
+        statsLoading: false,
+        statsOpen: false,
+        selected: null,
+      });
+    },
+  };
+});
