@@ -28,8 +28,6 @@ const RepeaterPage = placeholder('重放器');
 const CommandsPage = placeholder('命令');
 const LlmRecordsPage = placeholder('LLM 记录');
 const SchedulesPage = placeholder('计划任务');
-const FindingDetailPage = placeholder('漏洞详情');
-const FindingCasePage = placeholder('漏洞案例');
 const SyncPage = placeholder('同步');
 const WorkspacePage = placeholder('工作空间');
 const AgentsPage = placeholder('Agents');
@@ -44,6 +42,8 @@ const LogsPage = placeholder('日志');
 
 // ---- Phase 2 已落地页面 ----
 const InterceptApprovalsPage = lazy(() => import('@/pages/InterceptApprovalsPage'));
+const FindingDetailPage = lazy(() => import('@/pages/FindingDetailPage'));
+const FindingCasePage = lazy(() => import('@/pages/FindingCasePage'));
 
 /**
  * 路由树(Phase 2 全量):
