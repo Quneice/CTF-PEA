@@ -147,18 +147,17 @@ export default function LogsPage() {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
-        {hasMore && (
-          <div className="flex justify-center py-2">
-            <button
-              type="button"
-              className="rounded-md border border-slate-300 px-3 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              disabled={loadingHistory}
-              onClick={() => void loadHistory()}
-            >
-              {loadingHistory ? '加载中…' : '加载更早日志'}
-            </button>
-          </div>
-        )}
+        {/* 历史回溯入口常显(hasMore 初始 true);服务端回 has_more=false 后禁用 */}
+        <div className="flex justify-center py-2">
+          <button
+            type="button"
+            className="rounded-md border border-slate-300 px-3 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            disabled={loadingHistory || !hasMore}
+            onClick={() => void loadHistory()}
+          >
+            {loadingHistory ? '加载中…' : hasMore ? '加载更早日志' : '没有更早日志'}
+          </button>
+        </div>
         {filtered.length === 0 ? (
           <EmptyState
             icon={ScrollText}

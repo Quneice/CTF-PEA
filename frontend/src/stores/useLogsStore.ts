@@ -20,6 +20,14 @@ export const LOG_RING_MAX = 3000;
 export const SSE_RECONNECT_MS = 1000;
 /** 历史页大小(server 上限 500) */
 export const HISTORY_PAGE = 200;
+/**
+ * 续拉页大小:server getLogs 把 limit 钳到 ring cap(3000),而 recent() 超限保留的是
+ * 「最新」N 行 —— 页取满 3000 = 一次拿全 ring 里 seq>since 的所有行(缺口必在 ring 内),
+ * 后续轮次只是防御(server 端不可能还有更早数据)。
+ */
+export const RESUME_PAGE = 3000;
+/** 续拉轮次上限(防死循环;正常一轮即够,余量防御) */
+export const RESUME_MAX_ROUNDS = 3;
 
 export type LogLevel = "info" | "warn" | "error";
 export type LevelFilter = "all" | LogLevel;
@@ -70,6 +78,7 @@ interface LogsState {
   paused: boolean;
   live: boolean;
   loadingHistory: boolean;
+  /** 是否可能有更早的历史(DB 翻页);初始 true 让「加载更早」入口可达,首拉回 has_more=false 后熄灭 */
   hasMore: boolean;
   q: string;
   level: LevelFilter;
@@ -159,7 +168,7 @@ export const useLogsStore = create<LogsState>()((set, get) => {
     paused: false,
     live: false,
     loadingHistory: false,
-    hasMore: false,
+    hasMore: true,
     q: "",
     level: "all",
     error: null,
@@ -176,7 +185,7 @@ export const useLogsStore = create<LogsState>()((set, get) => {
       unsub = null;
       clearReconnect();
       lastSeq = 0;
-      set({ lines: [], visibleLines: [], paused: false, live: false, loadingHistory: false, hasMore: false, error: null });
+      set({ lines: [], visibleLines: [], paused: false, live: false, loadingHistory: false, hasMore: true, error: null });
     },
 
     pause: () => {
@@ -192,27 +201,49 @@ export const useLogsStore = create<LogsState>()((set, get) => {
       // 按暂停时最后可见 seq 续拉:直播帧一般已在缓冲(重叠帧去重为空操作);
       // SSE 停摆/丢帧时这里把缺段补齐
       if (frozenSeq > 0) {
-        try {
-          const r = await api<{ items?: unknown[]; cursor?: number }>(
-            `/api/logs?since=${frozenSeq}&limit=${Math.min(LOG_RING_MAX, 500)}`,
-          );
-          let lines = get().lines;
-          for (const raw of r.items ?? []) {
+        // 循环续拉:server recent() 超限保留「最新」一页 —— 单次小页会把缺口前段静默丢掉。
+        // 页大小取 ring cap(3000,server getLogs 把 limit 钳到 cap,一页即全量 ring),
+        // 再按 items 最小 seq 向前走;短页 = 已到最早,无前进 = 防死循环。
+        // 各轮先收齐再一次排序合并:多轮页是倒序窗口,边收边 append 会乱序。
+        let since = frozenSeq;
+        let prevMinSeq = Number.POSITIVE_INFINITY;
+        const pending: LogLine[] = [];
+        for (let round = 0; round < RESUME_MAX_ROUNDS; round++) {
+          let items: unknown[];
+          try {
+            const r = await api<{ items?: unknown[]; cursor?: number }>(`/api/logs?since=${since}&limit=${RESUME_PAGE}`);
+            items = r.items ?? [];
+          } catch (e) {
+            set({ error: e instanceof Error ? e.message : "续拉失败" });
+            break;
+          }
+          if (items.length === 0) break;
+          let minSeq = Number.POSITIVE_INFINITY;
+          for (const raw of items) {
             const line = parseFrame(raw);
             if (!line) continue;
+            if (line.seq < minSeq) minSeq = line.seq;
             if (line.seq > lastSeq) lastSeq = line.seq;
-            lines = appendLine(lines, line);
+            pending.push(line);
           }
+          if (items.length < RESUME_PAGE) break; // 短页:缺口已补齐到最早
+          if (!Number.isFinite(minSeq) || minSeq >= prevMinSeq) break; // 无更早页可拿:防死循环
+          prevMinSeq = minSeq;
+          since = minSeq - 1;
+        }
+        if (pending.length > 0) {
+          pending.sort((a, b) => a.seq - b.seq);
+          let lines = get().lines;
+          for (const line of pending) lines = appendLine(lines, line);
           // 续拉期间用户可能又点了暂停:缓冲照常落库,只有未暂停时才同步解冻快照
           if (get().paused) set({ lines });
           else set({ lines, visibleLines: lines });
-        } catch (e) {
-          set({ error: e instanceof Error ? e.message : "续拉失败" });
         }
       }
     },
 
-    clear: () => set({ lines: [], visibleLines: [], hasMore: false }),
+    // 清屏只清视图缓冲;DB 历史仍可回溯(hasMore 保持现状)
+    clear: () => set({ lines: [], visibleLines: [] }),
 
     loadHistory: async (before?: number, limit = HISTORY_PAGE) => {
       if (get().loadingHistory) return;

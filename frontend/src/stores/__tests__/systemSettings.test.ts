@@ -289,6 +289,34 @@ describe("useSystemSettingsStore — 大 settings JSON", () => {
     });
     expect(settingsBody({})).toEqual({});
   });
+
+  it("load 过期响应守卫:轮询 GET 在途时保存,旧快照落地不覆盖新值", async () => {
+    let resolveStaleGet: ((r: Response) => void) | null = null;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/settings") && method === "GET") {
+        return new Promise<Response>((resolve) => {
+          resolveStaleGet = resolve; // 横幅轮询的 GET,挂起不回
+        });
+      }
+      if (url.endsWith("/api/settings") && method === "PUT") {
+        // 保存:PUT 返回落库后的全量(global_proxy 已改)
+        return Promise.resolve(jsonResponse(200, { ...SETTINGS, global_proxy: "http://saved-after-save" }));
+      }
+      return Promise.reject(new Error(`未匹配的请求: ${method} ${url}`));
+    });
+
+    const polling = useSystemSettingsStore.getState().load(); // 轮询 GET 在途
+    await Promise.resolve();
+    await useSystemSettingsStore.getState().save({ globalProxy: "http://saved-after-save" }); // 保存落地
+    resolveStaleGet!(jsonResponse(200, SETTINGS)); // 旧快照(保存前的值)后才返回
+    await polling;
+
+    const s = useSystemSettingsStore.getState();
+    expect(s.settings?.globalProxy).toBe("http://saved-after-save"); // 未被旧 GET 回显覆盖
+    expect(s.loading).toBe(false); // 被作废后 loading 也不悬挂
+  });
 });
 
 describe("useSystemSettingsStore — 出口代理测试(egress-ip-banner 语义)", () => {

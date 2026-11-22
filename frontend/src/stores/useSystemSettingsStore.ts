@@ -110,20 +110,35 @@ function errMessage(e: unknown, fallback: string): string {
   return e instanceof ApiError ? e.message : e instanceof Error ? e.message : fallback;
 }
 
+// load 过期响应守卫(先例 stores/agents/agentsGuard.ts 的 epoch 模式):
+// 出口 IP 横幅 10s 轮询会反复调 load(),若某轮 GET 在途时用户保存(save 落库新值),
+// 旧 GET 的快照后到会把刚保存的值回显覆盖 —— 序号比对,慢的旧响应一律丢弃。
+let loadSeq = 0;
+let loadInFlight = 0;
+
 export const useSystemSettingsStore = create<SystemSettingsState>()((set, get) => ({
   ...initialState,
 
   load: async () => {
+    const seq = ++loadSeq;
+    loadInFlight++;
     set({ loading: true, error: null });
     try {
       const raw = await api<Record<string, unknown>>("/api/settings");
+      if (seq !== loadSeq) return; // 过期:已有更新的 load/save 接管状态
       set({ settings: mapSettings(raw), loading: false });
     } catch (e) {
+      if (seq !== loadSeq) return;
       set({ loading: false, error: errMessage(e, "设置加载失败") });
+    } finally {
+      loadInFlight--;
+      // 被作废且已无在途 load(如被 save 作废):不能把 loading 永久留在 true
+      if (seq !== loadSeq && loadInFlight === 0) set({ loading: false });
     }
   },
 
   save: async (patch) => {
+    loadSeq++; // 作废在途 GET:保存落地后,旧快照不得回显
     set({ saving: true, error: null });
     try {
       // PUT 返回更新后的全量 payload → 直接回填,避免再发一次 GET
@@ -379,5 +394,8 @@ export const useSystemSettingsStore = create<SystemSettingsState>()((set, get) =
   directExitIp: () => exitIpOf(get().egressReport, "direct"),
   globalExitIp: () => exitIpOf(get().egressReport, "global"),
 
-  reset: () => set({ ...initialState }),
+  reset: () => {
+    loadSeq++; // 作废在途响应
+    set({ ...initialState });
+  },
 }));
