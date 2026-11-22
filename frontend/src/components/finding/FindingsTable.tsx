@@ -1,5 +1,6 @@
 import { ChevronRight, FlaskConical, Search } from 'lucide-react';
 import SeverityBadge from '@/components/finding/SeverityBadge';
+import { FINDING_STATUSES } from '@/stores/findingDto';
 import type { FindingRow } from '@/stores/useFindingsStore';
 
 const SEVERITY_OPTIONS: { value: string; label: string }[] = [
@@ -9,17 +10,7 @@ const SEVERITY_OPTIONS: { value: string; label: string }[] = [
   { value: 'low', label: '低危' },
 ];
 
-const STATUS_OPTIONS: { value: string; label: string }[] = [
-  { value: 'pending', label: '待处理' },
-  { value: 'in_progress', label: '处理中' },
-  { value: 'confirmed', label: '已确认' },
-  { value: 'resolved', label: '已解决' },
-  { value: 'fixed', label: '已修复' },
-  { value: 'false_positive', label: '误报' },
-  { value: 'ignored', label: '已忽略' },
-  { value: 'duplicate', label: '重复' },
-  { value: 'risk_accepted', label: '风险接受' },
-];
+const STATUS_OPTIONS = FINDING_STATUSES;
 
 export interface FindingsTableActions {
   /** 行点击进详情(Task 14 路由;缺省行不可点) */

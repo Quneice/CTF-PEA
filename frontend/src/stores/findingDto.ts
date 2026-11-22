@@ -278,3 +278,16 @@ export function strId(v: unknown): string {
   if (typeof v === "number") return String(v);
   return typeof v === "string" ? v : "";
 }
+
+/** 漏洞处置状态全量字典(server db.ValidFindingStatus;筛选下拉/行内编辑/文案映射单一来源)。 */
+export const FINDING_STATUSES: { value: string; label: string }[] = [
+  { value: "pending", label: "待处理" },
+  { value: "in_progress", label: "处理中" },
+  { value: "confirmed", label: "已确认" },
+  { value: "resolved", label: "已解决" },
+  { value: "fixed", label: "已修复" },
+  { value: "false_positive", label: "误报" },
+  { value: "ignored", label: "已忽略" },
+  { value: "duplicate", label: "重复" },
+  { value: "risk_accepted", label: "风险接受" },
+];

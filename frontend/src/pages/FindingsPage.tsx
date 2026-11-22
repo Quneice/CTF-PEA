@@ -14,6 +14,7 @@ import AssetTreeView from '@/components/finding/AssetTreeView';
 import FindingCaseList from '@/components/finding/FindingCaseList';
 import RetestPanel from '@/components/finding/RetestPanel';
 import { useFindingsStore, type FindingRow } from '@/stores/useFindingsStore';
+import { FINDING_STATUSES } from '@/stores/findingDto';
 import { useRetestsStore } from '@/stores/useRetestsStore';
 import { useToastStore } from '@/stores/useToastStore';
 
@@ -33,17 +34,7 @@ const VIEW_TABS = [
   { key: 'assetTree', label: '资产树' },
 ];
 
-const STATUS_LABEL: Record<string, string> = {
-  pending: '待处理',
-  in_progress: '处理中',
-  confirmed: '已确认',
-  resolved: '已解决',
-  fixed: '已修复',
-  false_positive: '误报',
-  ignored: '已忽略',
-  duplicate: '重复',
-  risk_accepted: '风险接受',
-};
+const STATUS_LABEL: Record<string, string> = Object.fromEntries(FINDING_STATUSES.map((s) => [s.value, s.label]));
 
 function detailPath(f: FindingRow): string {
   const id = f.findingId || f.id;
@@ -121,12 +112,17 @@ export default function FindingsPage() {
   const [deepenFinding, setDeepenFinding] = useState<FindingRow | null>(null);
   const [deepenDescription, setDeepenDescription] = useState('');
 
-  // 当前视图数据刷新:列表/资产树右侧列表共用 load();case 视图 loadCases();
-  // 资产树本身只在进入视图/筛选变化/行内改动后重拉(与上游一致,不轮询)。
+  // 当前视图数据刷新(Enter 搜索/查询按钮):只刷当前视图,不连带别人
+  // (列表/资产树右侧列表 → load;case 视图 → cases + groups)。
   const refreshView = useCallback(() => {
-    void load();
-    if (view === 'cases') void loadCases();
-  }, [load, loadCases, view]);
+    const s = useFindingsStore.getState();
+    if (s.view === 'cases') {
+      if (!s.casesLoading) void s.loadCases();
+      if (!s.groupsLoading) void s.loadGroups();
+    } else if (!s.loading) {
+      void s.load();
+    }
+  }, []);
 
   // 行内改动(处置/深挖/复测完成)后的刷新:当前视图 + 统计 + 树(资产树视图)/复测角标。
   const refreshAfterMutation = useCallback(() => {
@@ -158,7 +154,10 @@ export default function FindingsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 轮询:当前视图 5s / 统计 5s / 进行中复测 3s(上一轮未完成则跳过,避免堆积;
+  // loadActive 的 in-flight 标记(上游为 setTimeout 自串行链,此处等价:上一轮未回不发起)
+  const retestInFlight = useRef(false);
+
+  // 轮询:当前视图 5s / 统计 5s / 进行中复测 3s(各自带 in-flight 守卫防堆积;
   // 资产树视图只刷右侧列表,左树不轮询)
   useEffect(() => {
     const viewTimer = setInterval(() => {
@@ -173,7 +172,13 @@ export default function FindingsPage() {
     const statsTimer = setInterval(() => {
       if (!useFindingsStore.getState().statsLoading) void loadStats();
     }, STATS_REFRESH_MS);
-    const retestTimer = setInterval(() => void loadActive(), ACTIVE_RETEST_REFRESH_MS);
+    const retestTimer = setInterval(() => {
+      if (retestInFlight.current) return;
+      retestInFlight.current = true;
+      void loadActive().finally(() => {
+        retestInFlight.current = false;
+      });
+    }, ACTIVE_RETEST_REFRESH_MS);
     return () => {
       clearInterval(viewTimer);
       clearInterval(statsTimer);

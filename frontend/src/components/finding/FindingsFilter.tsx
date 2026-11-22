@@ -1,5 +1,6 @@
 import { Search } from 'lucide-react';
 import FindingDateFilter from '@/components/finding/FindingDateFilter';
+import { FINDING_STATUSES } from '@/stores/findingDto';
 
 // 筛选条:严重度/状态下拉 + 日期范围(可选)+ 关键词检索。
 export default function FindingsFilter({
@@ -51,15 +52,11 @@ export default function FindingsFilter({
         className="input max-w-36"
       >
         <option value="">全部状态</option>
-        <option value="pending">待处理</option>
-        <option value="in_progress">处理中</option>
-        <option value="confirmed">已确认</option>
-        <option value="resolved">已解决</option>
-        <option value="fixed">已修复</option>
-        <option value="false_positive">误报</option>
-        <option value="ignored">已忽略</option>
-        <option value="duplicate">重复</option>
-        <option value="risk_accepted">风险接受</option>
+        {FINDING_STATUSES.map((s) => (
+          <option key={s.value} value={s.value}>
+            {s.label}
+          </option>
+        ))}
       </select>
       {onDateRange && (
         <FindingDateFilter

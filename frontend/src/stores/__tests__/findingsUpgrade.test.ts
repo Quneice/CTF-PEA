@@ -73,47 +73,58 @@ function lastUrl(): string {
 }
 
 describe("三视图切换各自 load", () => {
-  it("setView('cases') → GET /finding-cases?page=1&limit=20,行映射 case+finding+matchedIds", async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse(200, {
-        items: [
-          {
-            case: {
-              id: "11",
-              task_id: "1",
-              title: "注入案例组",
-              reason: "同一注入点",
-              severity: "high",
-              severity_reason: "",
-              version: 3,
-              report_version: 2,
-              active: true,
-              count: 2,
-              critical: 0,
-              high: 2,
-              medium: 0,
-              low: 0,
-              created_at: "2026-11-21T08:00:00Z",
-            },
-            matched_ids: [1, 2],
-            task_name: "任务A",
-            task_description: "目标A",
-            last_found_at: "2026-11-21T08:00:00Z",
-            asset_count: 3,
-            assets: [{ id: "7", type: "subdomain", label: "x.example.com" }],
-            finding: finding("1"),
-          },
-          { matched_ids: [9], finding: finding("9") },
-        ],
-        total: 2,
-        matching_reports: 1,
-        page: 1,
-        page_size: 20,
-        stats: { total: 2 },
-      }),
-    );
+  it("setView('cases') → GET /finding-cases?page=1&limit=20 + GET /groups,行映射 case+finding+matchedIds", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/exploration/finding-cases")) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            items: [
+              {
+                case: {
+                  id: "11",
+                  task_id: "1",
+                  title: "注入案例组",
+                  reason: "同一注入点",
+                  severity: "high",
+                  severity_reason: "",
+                  version: 3,
+                  report_version: 2,
+                  active: true,
+                  count: 2,
+                  critical: 0,
+                  high: 2,
+                  medium: 0,
+                  low: 0,
+                  created_at: "2026-11-21T08:00:00Z",
+                },
+                matched_ids: [1, 2],
+                task_name: "任务A",
+                task_description: "目标A",
+                last_found_at: "2026-11-21T08:00:00Z",
+                asset_count: 3,
+                assets: [{ id: "7", type: "subdomain", label: "x.example.com" }],
+                finding: finding("1"),
+              },
+              { matched_ids: [9], finding: finding("9") },
+            ],
+            total: 2,
+            matching_reports: 1,
+            page: 1,
+            page_size: 20,
+            stats: { total: 2 },
+          }),
+        );
+      }
+      if (url.includes("/api/exploration/findings/groups")) {
+        return Promise.resolve(jsonResponse(200, { items: [], total: 0, finding_total: 0, page: 1, page_size: 10 }));
+      }
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
     await useFindingsStore.getState().setView("cases");
-    expect(lastUrl()).toContain("/api/exploration/finding-cases?page=1&limit=20");
+    // Important-2:切进 case 视图立即拉任务分组(否则组导航空态最长 5s)
+    expect(urls().some((u) => u.includes("/api/exploration/finding-cases?page=1&limit=20"))).toBe(true);
+    expect(urls().some((u) => u.includes("/api/exploration/findings/groups?"))).toBe(true);
     const s = useFindingsStore.getState();
     expect(s.view).toBe("cases");
     expect(s.cases).toHaveLength(2);
@@ -190,9 +201,9 @@ describe("筛选参数", () => {
     expect(lastUrl()).toContain(`to=${encodeURIComponent(to)}`);
   });
 
-  it("setAssetScope → load 带 asset_scope;清空后不带", async () => {
+  it("资产树视图选中节点 → load 带 asset_scope;清空后不带", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { items: [], total: 0, page: 1, page_size: 20 }));
-    useFindingsStore.getState().setAssetScope("a:7");
+    useFindingsStore.setState({ view: "assetTree", assetScope: "a:7" });
     await useFindingsStore.getState().load();
     expect(lastUrl()).toContain("asset_scope=" + encodeURIComponent("a:7"));
     useFindingsStore.getState().setAssetScope("");
@@ -209,7 +220,40 @@ describe("筛选参数", () => {
     expect(lastUrl()).not.toContain("asset_scope");
   });
 
-  it("loadStats → GET /stats 带当前筛选,映射 distinct/vulnclasses/tasks", async () => {
+  it("asset_scope 不泄漏:资产树选中后切列表,列表/统计/导出均不带 asset_scope", async () => {
+    useFindingsStore.setState({ view: "assetTree", assetScope: "a:7" });
+    // 切回列表:setView('list') → load
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(jsonResponse(200, { items: [], total: 0, page: 1, page_size: 20 })),
+    );
+    await useFindingsStore.getState().setView("list");
+    expect(lastUrl()).toContain("/api/exploration/findings?");
+    expect(lastUrl()).not.toContain("asset_scope");
+    // 统计
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          total: 3,
+          pending: 1,
+          critical: 0,
+          high: 1,
+          medium: 1,
+          low: 0,
+          vulnclasses: [],
+          tasks: [],
+        }),
+      ),
+    );
+    await useFindingsStore.getState().loadStats();
+    expect(lastUrl()).toContain("/api/exploration/findings/stats?");
+    expect(lastUrl()).not.toContain("asset_scope");
+    // 导出(filtered)
+    fetchMock.mockResolvedValue(new Response("CSV", { status: 200 }));
+    await useFindingsStore.getState().exportCsv();
+    expect(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0])).not.toContain("asset_scope");
+  });
+
+  it("loadStats → GET /stats 带当前筛选,映射 distinct/vulnclasses/tasks(资产树视图含 asset_scope)", async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(200, {
         distinct: { total: 41 },
@@ -223,7 +267,7 @@ describe("筛选参数", () => {
         tasks: [{ id: 1, name: "任务A", description: "", count: 40 }],
       }),
     );
-    useFindingsStore.setState({ severityFilter: "high", assetScope: "a:7" });
+    useFindingsStore.setState({ severityFilter: "high", assetScope: "a:7", view: "assetTree" });
     await useFindingsStore.getState().loadStats();
     const url = lastUrl();
     expect(url).toContain("/api/exploration/findings/stats?");
@@ -302,6 +346,37 @@ describe("筛选参数", () => {
   });
 });
 
+describe("过期响应守卫", () => {
+  it("连改两次筛选,慢的第一个响应被丢弃,不覆盖新结果", async () => {
+    let resolveSlow: (r: Response) => void = () => {};
+    const slow = new Promise<Response>((resolve) => {
+      resolveSlow = resolve;
+    });
+    // 第一次 load(旧筛选)挂起;第二次 load(新筛选)立即返回
+    fetchMock.mockImplementationOnce(() => slow);
+    useFindingsStore.setState({ severityFilter: "high" });
+    const first = useFindingsStore.getState().load();
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(jsonResponse(200, { items: [finding("2", { severity: "low" })], total: 1, page: 1, page_size: 20 })),
+    );
+    useFindingsStore.setState({ severityFilter: "low" });
+    const second = useFindingsStore.getState().load();
+    expect(urls()[0]).toContain("severity=high");
+    expect(urls()[1]).toContain("severity=low");
+    await second;
+    let s = useFindingsStore.getState();
+    expect(s.items[0]?.findingId).toBe("2");
+    expect(s.loading).toBe(false);
+    // 旧响应迟到落地:必须被守卫丢弃
+    resolveSlow(jsonResponse(200, { items: [finding("1")], total: 1, page: 1, page_size: 20 }));
+    await first;
+    s = useFindingsStore.getState();
+    expect(s.items[0]?.findingId).toBe("2");
+    expect(s.loading).toBe(false);
+    expect(s.error).toBeNull();
+  });
+});
+
 describe("deepen(深挖)", () => {
   it("POST /findings/{id}/deepen body {description},成功后复位 deepening", async () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
@@ -376,7 +451,7 @@ describe("patchFinding(处置)", () => {
 });
 
 describe("exportCsv(导出)", () => {
-  it("默认 scope=filtered → GET /export?format=csv&scope=filtered&当前筛选,走 blob 下载", async () => {
+  it("默认 scope=filtered → GET /export?format=csv&scope=filtered&当前筛选,走 blob 下载;资产树视图下带 asset_scope", async () => {
     fetchMock.mockResolvedValue(
       new Response("id,name\n5,漏洞5", {
         status: 200,
@@ -393,12 +468,20 @@ describe("exportCsv(导出)", () => {
     expect(String(url)).toContain("severity=high");
     expect(String(url)).toContain("q=" + encodeURIComponent("注入"));
     expect(String(url)).not.toContain("page=");
+    expect(String(url)).not.toContain("asset_scope");
     expect(init?.method ?? "GET").toBe("GET");
     const anchor = clickSpy.mock.contexts[0] as unknown as HTMLAnchorElement;
     expect(anchor.download).toBe("findings-1.csv");
     expect(createObjectURL).toHaveBeenCalled();
     expect(useFindingsStore.getState().exporting).toBe(false);
     expect(useFindingsStore.getState().exportError).toBeNull();
+    // 资产树视图下导出「当前筛选」= 含子树范围(镜像上游 exportFindings 的 activeAssetScope)
+    fetchMock.mockResolvedValue(new Response("CSV", { status: 200 }));
+    useFindingsStore.setState({ view: "assetTree", assetScope: "a:7" });
+    await useFindingsStore.getState().exportCsv();
+    expect(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0])).toContain(
+      "asset_scope=" + encodeURIComponent("a:7"),
+    );
   });
 
   it("scope=selected → 只带 ids(逗号合并),不带筛选参数", async () => {

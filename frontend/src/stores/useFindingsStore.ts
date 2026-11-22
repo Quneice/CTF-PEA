@@ -147,10 +147,15 @@ const INITIAL_FILTERS = {
 };
 
 export const useFindingsStore = create<FindingsState>()((set, get) => {
+  // 过期响应守卫:每个 loader 的请求序号,响应落地前比对,旧参数的响应直接丢弃
+  // (镜像上游 page.tsx 的 request fingerprint;筛选连改/切视图/轮询并发时防旧覆新)。
+  const seq = { list: 0, groups: 0, tree: 0, cases: 0, stats: 0 };
+
   // filterParams:列表/分组/资产树/case/统计/导出共用的筛选串(severity/status/task_id/q/from/to)。
-  // asset_scope 只在显式传入时附加;资产树本身永不带(树不随选中节点塌缩,与上游一致)。
+  // asset_scope 仅在资产树视图生效(镜像上游 activeAssetScope = view === "asset" ? assetScope : null):
+  // 树本身永不带(不随选中节点塌缩);切回列表/统计/导出不静默缩小范围。
   function filterParams(extra?: { assetScope?: boolean }): URLSearchParams {
-    const { severityFilter, statusFilter, taskIdFilter, query, dateFrom, dateTo, assetScope } = get();
+    const { severityFilter, statusFilter, taskIdFilter, query, dateFrom, dateTo, assetScope, view } = get();
     const p = new URLSearchParams();
     if (severityFilter) p.set("severity", severityFilter);
     if (statusFilter) p.set("status", statusFilter);
@@ -158,7 +163,7 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
     if (query) p.set("q", query);
     if (dateFrom) p.set("from", dateFrom);
     if (dateTo) p.set("to", dateTo);
-    if (extra?.assetScope && assetScope) p.set("asset_scope", assetScope);
+    if (extra?.assetScope && view === "assetTree" && assetScope) p.set("asset_scope", assetScope);
     return p;
   }
 
@@ -201,6 +206,7 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
     ...INITIAL_MUTATION,
 
     load: async () => {
+      const request = ++seq.list;
       const { page, pageSize } = get();
       const params = filterParams({ assetScope: true });
       params.set("page", String(page));
@@ -208,6 +214,7 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
       set({ loading: true, error: null });
       try {
         const res = await api<unknown>(`/api/exploration/findings?${params.toString()}`);
+        if (request !== seq.list) return; // 过期响应:丢弃,不覆盖新结果
         // 兼容两种返回:{items,total,...} 分页包装 | 裸数组
         let items: FindingRow[] = [];
         let total = 0;
@@ -221,11 +228,13 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
         }
         set({ items, total, loading: false });
       } catch (e) {
+        if (request !== seq.list) return;
         set({ loading: false, error: message(e, "加载失败") });
       }
     },
 
     loadGroups: async () => {
+      const request = ++seq.groups;
       const params = filterParams();
       params.set("page", "1");
       params.set("limit", "10");
@@ -234,6 +243,7 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
         const r = await api<{ items?: RawGroup[]; total?: number; finding_total?: number }>(
           `/api/exploration/findings/groups?${params.toString()}`,
         );
+        if (request !== seq.groups) return;
         set({
           groups: (r.items ?? []).map(mapGroup),
           groupsTotal: num(r.total),
@@ -241,17 +251,20 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
           groupsLoading: false,
         });
       } catch (e) {
+        if (request !== seq.groups) return;
         set({ groupsLoading: false, groupsError: message(e, "分组加载失败") });
       }
     },
 
     loadAssetTree: async () => {
+      const request = ++seq.tree;
       const params = filterParams();
       set({ assetTreeLoading: true, assetTreeError: null });
       try {
         const r = await api<{ nodes?: RawAssetNode[]; finding_total?: number; truncated?: boolean; dropped_kinds?: string[] }>(
           `/api/exploration/findings/asset-tree?${params.toString()}`,
         );
+        if (request !== seq.tree) return;
         set({
           assetTree: (r.nodes ?? []).map(mapAssetNode),
           assetTreeTotal: num(r.finding_total),
@@ -261,11 +274,13 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
           assetTreeLoaded: true,
         });
       } catch (e) {
+        if (request !== seq.tree) return;
         set({ assetTreeLoading: false, assetTreeError: message(e, "资产树加载失败") });
       }
     },
 
     loadCases: async () => {
+      const request = ++seq.cases;
       const { casesPage } = get();
       const params = filterParams();
       params.set("page", String(Math.max(1, casesPage)));
@@ -275,23 +290,28 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
         const r = await api<{ items?: RawCaseRow[]; total?: number }>(
           `/api/exploration/finding-cases?${params.toString()}`,
         );
+        if (request !== seq.cases) return;
         set({
           cases: (r.items ?? []).map(mapCaseRow),
           casesTotal: num(r.total),
           casesLoading: false,
         });
       } catch (e) {
+        if (request !== seq.cases) return;
         set({ casesLoading: false, casesError: message(e, "case 分组加载失败") });
       }
     },
 
     loadStats: async () => {
+      const request = ++seq.stats;
       const params = filterParams({ assetScope: true });
       set({ statsLoading: true, statsError: null });
       try {
         const r = await api<RawStats>(`/api/exploration/findings/stats?${params.toString()}`);
+        if (request !== seq.stats) return;
         set({ stats: mapStats(r), statsLoading: false });
       } catch (e) {
+        if (request !== seq.stats) return;
         // 统计条是辅助信息:瞬时失败保留上一次快照(与上游一致)
         set({ statsLoading: false, statsError: message(e, "统计加载失败") });
       }
@@ -301,7 +321,10 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
       set({ view: v });
       if (v === "list") await get().load();
       else if (v === "assetTree") await get().loadAssetTree();
-      else await get().loadCases();
+      else {
+        // case 视图 = 任务分组导航 + case 列表,切进来两组数据都要(否则组导航空转 5s)
+        await Promise.all([get().loadCases(), get().loadGroups()]);
+      }
     },
 
     setPage: (p) => set({ page: Math.max(1, p) }),
@@ -375,7 +398,9 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
       }
     },
 
-    reset: () =>
+    reset: () => {
+      // 复位同时作废全部在途响应(序号推进,旧响应落地时必然过期)
+      for (const key of Object.keys(seq) as (keyof typeof seq)[]) seq[key] += 1;
       set({
         items: [],
         total: 0,
@@ -404,6 +429,7 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
         statsLoading: false,
         statsError: null,
         ...INITIAL_MUTATION,
-      }),
+      });
+    },
   };
 });
