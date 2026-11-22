@@ -8,7 +8,8 @@ import EmptyState from '@/components/common/EmptyState';
  * sessions, overview, graph, broadcast, findings, intelligence, retests,
  * traffic, files, assets, coverage, intercept, report
  *
- * 已实现:sessions / overview / findings(Phase 1 迁移)、broadcast / retests / report(Task 4)。
+ * 已实现:sessions(Task 5 会话树/SSE 活动流)/ overview / findings(Phase 1 迁移)、
+ * broadcast / retests / report(Task 4)。
  * 其余 7 个注册为占位(EmptyState),后续任务把对应注册行替换为
  * `lazy(() => import('./XxxTab'))` 即可,外壳与测试不动。
  * 复测 tab 与全局 findings 页共用 components/finding/RetestPanel(单漏洞面板)。
@@ -44,7 +45,7 @@ function placeholderTab(label: string): TaskTabComponent {
 }
 
 export const TASK_TABS: TaskTabEntry[] = [
-  { key: 'sessions', label: '会话', component: lazy(() => import('./SessionsTab')) },
+  { key: 'sessions', label: '会话', component: lazy(() => import('./sessions/SessionsTab')) },
   { key: 'overview', label: '总览', component: lazy(() => import('./OverviewTab')) },
   { key: 'graph', label: '探索链路', component: placeholderTab('探索链路') },
   { key: 'broadcast', label: '播报板', component: lazy(() => import('./BroadcastTab')) },

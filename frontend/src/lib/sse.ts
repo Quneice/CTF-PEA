@@ -13,6 +13,8 @@ export interface OpenSSEOptions {
   events?: string[];
   /** 连接建立(es.onopen)回调 */
   onOpen?: () => void;
+  /** 连接错误(es.onerror)回调;原生 EventSource 会自动重连,调用方可据此提示断开状态 */
+  onError?: (ev?: unknown) => void;
 }
 
 /** 订阅 SSE 流;返回关闭函数。data 为 JSON 解析结果(失败时透传原始字符串),event 为事件名。 */
@@ -27,6 +29,7 @@ export function openSSE(
 
   const es = new EventSource(url);
   if (opts?.onOpen) es.onopen = () => opts.onOpen!();
+  if (opts?.onError) es.onerror = (ev: Event) => opts.onError!(ev);
 
   const parse = (raw: string): unknown => {
     try {
