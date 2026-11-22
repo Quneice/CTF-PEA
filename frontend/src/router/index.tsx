@@ -22,8 +22,6 @@ function placeholder(label: string) {
   });
 }
 
-const InterceptPage = placeholder('拦截审批');
-const InterceptAssetsPage = placeholder('拦截资产');
 const LogsPage = placeholder('日志');
 
 // ---- Phase 2 已落地页面 ----
@@ -44,6 +42,8 @@ const SkillsPage = lazy(() => import('@/pages/SkillsPage'));
 const ToolsPage = lazy(() => import('@/pages/ToolsPage'));
 const McpPage = lazy(() => import('@/pages/McpPage'));
 const NotifyPage = lazy(() => import('@/pages/NotifyPage'));
+const InterceptPage = lazy(() => import('@/pages/InterceptPage'));
+const InterceptAssetsPage = lazy(() => import('@/pages/InterceptAssetsPage'));
 
 /**
  * 路由树(Phase 2 全量):
