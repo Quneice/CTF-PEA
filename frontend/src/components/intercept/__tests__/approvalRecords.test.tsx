@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ApprovalRecords from "../ApprovalRecords";
+import ApprovalDetail from "../ApprovalDetail";
 import InterceptTab from "@/components/task/InterceptTab";
 import { useApprovalsStore } from "@/stores/useApprovalsStore";
+import type { InterceptHistory } from "@/lib/types";
 
 // 组件冒烟:三视图接线 + decide 二次确认(敏感操作不经确认不发 POST)+ 详情/回放展开。
 
@@ -55,7 +57,26 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
+
+/** 组件测试用的 camelCase 行(pending 形)。 */
+function mappedRow(overrides: Partial<InterceptHistory> = {}): InterceptHistory {
+  return {
+    id: 5,
+    agentName: "mainagent",
+    toolName: "bash",
+    toolInput: { command: "id" },
+    status: "pending",
+    decisionSource: "",
+    reason: "需要人工确认",
+    createdAt: "2026-11-22T10:00:00+08:00",
+    convTitle: "目标会话",
+    convAgentKey: "mainagent",
+    ruleName: "",
+    ...overrides,
+  };
+}
 
 describe("ApprovalRecords(审批域组件)", () => {
   it("taskId 传入 → 默认任务域视图,三个 tab 齐全且列表走任务域端点", async () => {
@@ -188,5 +209,101 @@ describe("ApprovalRecords(审批域组件)", () => {
     expect(await screen.findByText("工具调用")).toBeTruthy();
     expect(fetchMock.mock.calls.some(([u]) => String(u) === "/api/intercept/history/5")).toBe(true);
     expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith("/api/intercept/history/5/execution"))).toBe(true);
+  });
+
+  it("5s 轮询(沿用上游间隔):pending+列表静默重拉,卸载后停止", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/intercept/pending") return Promise.resolve(jsonResponse(200, { pending: [pendingRow()] }));
+        if (url.startsWith("/api/intercept/history")) {
+          return Promise.resolve(jsonResponse(200, { items: [approvalBody()], total: 1, page: 1, page_size: 20 }));
+        }
+        return Promise.reject(new TypeError("unexpected " + url));
+      });
+      const { unmount } = renderNode(<ApprovalRecords />);
+      const pendingCalls = () => fetchMock.mock.calls.filter(([u]) => String(u) === "/api/intercept/pending").length;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingCalls()).toBe(1); // 挂载初始加载
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(pendingCalls()).toBe(2); // 一轮轮询(pending + 列表各一次)
+      expect(fetchMock.mock.calls.filter(([u]) => String(u).startsWith("/api/intercept/history")).length).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(pendingCalls()).toBe(4); // 再两轮
+      unmount();
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(pendingCalls()).toBe(4); // 卸载清理后不再拉
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ApprovalDetail 条件轮询:pending 5s 自续,终态(allowed+succeeded)停止", async () => {
+    vi.useFakeTimers();
+    try {
+      let detailCalls = 0;
+      fetchMock.mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/intercept/history/5") {
+          detailCalls++;
+          if (detailCalls === 1) {
+            return Promise.resolve(
+              jsonResponse(200, {
+                ...approvalBody(),
+                status: "pending",
+                audit: { correlation: "exact", input_digest: "abc", initial_action: "ask", initial_reason: "x", execution_status: "not_started" },
+              }),
+            );
+          }
+          return Promise.resolve(
+            jsonResponse(200, {
+              ...approvalBody(),
+              audit: { correlation: "exact", input_digest: "abc", initial_action: "ask", initial_reason: "x", execution_status: "succeeded" },
+            }),
+          );
+        }
+        return Promise.reject(new TypeError("unexpected " + url));
+      });
+      renderNode(<ApprovalDetail row={mappedRow()} />);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detailCalls).toBe(1); // 挂载拉详情
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(detailCalls).toBe(2); // pending → 5s 自续
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(detailCalls).toBe(2); // 已到终态 → 不再续
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ApprovalDetail 放行后 awaiting_result 继续轮询到执行结果回", async () => {
+    vi.useFakeTimers();
+    try {
+      let detailCalls = 0;
+      fetchMock.mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/intercept/history/6") {
+          detailCalls++;
+          return Promise.resolve(
+            jsonResponse(200, {
+              ...approvalBody({ id: 6 }),
+              status: "allowed",
+              audit: { correlation: "exact", input_digest: "abc", initial_action: "ask", initial_reason: "x", execution_status: "awaiting_result" },
+            }),
+          );
+        }
+        return Promise.reject(new TypeError("unexpected " + url));
+      });
+      renderNode(<ApprovalDetail row={mappedRow({ id: 6, status: "allowed" })} />);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detailCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(detailCalls).toBe(2); // awaiting_result → 续拉
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(detailCalls).toBe(3); // 仍 awaiting_result → 再续
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

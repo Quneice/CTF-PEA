@@ -200,7 +200,7 @@ describe("useApprovalsStore(审批域)", () => {
     expect(row?.decisionSource).toBe("manual");
   });
 
-  it("setScope 切任务域:走 /api/intercept/task/{id} 且回第 1 页;切回全局走 /history", async () => {
+  it("setScope 切任务域:走 /api/intercept/task/{id} 且回第 1 页;切回全局走 /history;同域短路不重拉", async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(200, { items: [pendingRow()], total: 1, page: 1, page_size: 20 }),
     );
@@ -213,6 +213,13 @@ describe("useApprovalsStore(审批域)", () => {
     await st.setScope(null);
     expect(String(fetchMock.mock.calls[2][0])).toBe("/api/intercept/history?page=1&size=20");
     expect(useApprovalsStore.getState().scopeTaskId).toBeNull();
+    // 同域重复 setScope(重挂载/严格模式)短路,不发请求
+    const callsBefore = fetchMock.mock.calls.length;
+    await st.setScope(null);
+    expect(fetchMock.mock.calls.length).toBe(callsBefore);
+    await st.setScope("7");
+    expect(fetchMock.mock.calls.length).toBe(callsBefore + 1);
+    expect(String(fetchMock.mock.calls[callsBefore][0])).toBe("/api/intercept/task/7?page=1&size=20");
   });
 
   it("loadList 失败 → error;清空筛选后走无参数分支", async () => {

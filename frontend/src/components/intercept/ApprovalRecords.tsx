@@ -18,7 +18,7 @@ import { approvalStatus, decisionSource, originLabel } from './labels';
 // 语义对照上游 web/src/components/approval-records.tsx(6997a46):
 // - 上游 useSyncExternalStore 媒体查询列数适配,桌面版简化为固定列 + CSS 断点隐藏(hidden lg:table-cell)
 // - 待审批队列独立于历史筛选(老请求始终可决策);决策乐观更新 + 静默重拉对齐
-// - 桌面版不做 5s 轮询,改为手动刷新(store 单详情槽位 → 行展开为手风琴)
+// - 5s 双轮询沿用上游间隔(pending + 当前列表,静默刷;store 单详情槽位 → 行展开为手风琴)
 // 任务详情 intercept tab = <InterceptTab> 薄封装(传 taskId,默认任务域视图);
 // 全局页 = pages/InterceptApprovalsPage(无 taskId,默认待审批视图,含筛选)。
 
@@ -83,11 +83,29 @@ export default function ApprovalRecords({ taskId }: ApprovalRecordsProps) {
     void loadPending();
   }, [loadPending]);
 
-  // 视图 ↔ 列表作用域:任务域视图走 /intercept/task/{id},其余走全局 /intercept/history
+  // 5s 轮询(沿用上游 approval-records.tsx 的无条件双轮询间隔):待审批 + 当前列表
+  // 一起静默刷;桌面端没有角标/SSE 补偿通道,拦截期间任务停等时操作者靠它看到新审批。
+  // 静默刷保旧数据不闪空;store requestSeq 保证慢响应不覆盖新状态;卸载清理。
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void loadPending();
+      void loadList({ silent: true });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [loadPending, loadList]);
+
+  // 视图 ↔ 列表作用域:任务域视图走 /intercept/task/{id},其余走全局 /intercept/history。
+  // 进入非待审批视图必然拉一次:setScope 在域未变时短路(防重挂载冗余),此时只刷列表
+  // (待审批 → 审批历史的切换就落在这一支)。
   useEffect(() => {
     if (view === 'pending') return;
-    void setScope(view === 'task' && taskId ? taskId : null);
-  }, [setScope, view, taskId]);
+    const target = view === 'task' && taskId ? taskId : null;
+    if (useApprovalsStore.getState().scopeTaskId === target) {
+      void loadList();
+    } else {
+      void setScope(target);
+    }
+  }, [setScope, loadList, view, taskId]);
 
   // 任务切换/视图切换 → 收起已展开行,搜索词跟随筛选
   useEffect(() => {

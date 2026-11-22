@@ -344,6 +344,7 @@ export const useApprovalsStore = create<ApprovalsState>()((set, get) => {
     },
 
     setScope: async (taskId) => {
+      if (get().scopeTaskId === taskId) return; // 同域重复设置(重挂载/严格模式)不重拉
       set({ scopeTaskId: taskId, page: 1, items: [], total: 0 });
       await fetchList(taskId, 1, get().filter, false);
     },

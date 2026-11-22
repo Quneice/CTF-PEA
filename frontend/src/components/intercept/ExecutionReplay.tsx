@@ -66,7 +66,11 @@ export default function ExecutionReplay({ approvalId, conversationId }: Executio
     void loadExecution(approvalId, conversationId ?? null);
   }, [loadExecution, approvalId, conversationId]);
 
+  // 全局单槽状态按 id 收窄(与 ApprovalDetail 的 detailId 同模式):展开行/轮询
+  // 切换目标时,别的审批的 loading/错误不落到本面板。
   const mine = executionId === approvalId ? execution : null;
+  const loading = executionLoading && executionId === approvalId;
+  const error = executionId === approvalId ? executionError : null;
 
   return (
     <section
@@ -82,7 +86,7 @@ export default function ExecutionReplay({ approvalId, conversationId }: Executio
             {mine.seq ? ` · 调用序号 #${mine.seq}` : ''}
           </span>
         )}
-        {executionError && (
+        {error && (
           <button
             type="button"
             onClick={() => void loadExecution(approvalId, conversationId ?? null)}
@@ -94,22 +98,22 @@ export default function ExecutionReplay({ approvalId, conversationId }: Executio
         )}
       </div>
       <div className="p-3">
-        {executionLoading && (
+        {loading && (
           <div className="flex items-center gap-2 py-3 text-xs text-slate-400 dark:text-slate-500">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             加载执行回放…
           </div>
         )}
-        {!executionLoading && executionError && (
+        {!loading && error && (
           <div className="flex items-center gap-2 py-1 text-xs text-red-500">
             <CircleX className="h-3.5 w-3.5 shrink-0" />
-            {executionError}
+            {error}
           </div>
         )}
-        {!executionLoading && !executionError && mine && mine.items.length === 0 && (
+        {!loading && !error && mine && mine.items.length === 0 && (
           <p className="py-2 text-sm text-slate-500 dark:text-slate-400">没有可回放的执行记录。</p>
         )}
-        {!executionLoading && !executionError && mine && mine.items.length > 0 && (
+        {!loading && !error && mine && mine.items.length > 0 && (
           <div className="flex flex-col gap-2">
             {mine.items.map((a) => (
               <ReplayItem key={`${a.seq}-${a.kind}`} a={a} />

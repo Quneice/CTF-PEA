@@ -45,6 +45,16 @@ export default function ApprovalDetail({ row, onDecide, deciding }: ApprovalDeta
     void openDetail(row.id);
   }, [openDetail, row.id, row.status]);
 
+  // 条件轮询(上游同语义):仅 pending 或已放行但执行结果未回(awaiting_result)时
+  // 5s 自续拉详情;终态(已拒绝/超时/执行完成)不再续。
+  useEffect(() => {
+    const status = detail?.status ?? row.status;
+    const awaiting = detail?.audit?.executionStatus === 'awaiting_result';
+    if (status !== 'pending' && !awaiting) return;
+    const timer = setTimeout(() => void openDetail(row.id), 5000);
+    return () => clearTimeout(timer);
+  }, [openDetail, row.id, detail, row.status]);
+
   // 行数据权威,详情懒加载追上后再展示快照字段
   const audit = detail?.audit ?? null;
   const executed = row.status !== 'pending';
