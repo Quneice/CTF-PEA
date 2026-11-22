@@ -1,10 +1,34 @@
+import { useEffect } from 'react';
 import { Bug, ListTree, Target } from 'lucide-react';
+import type { TaskTabProps } from '@/components/task/tabRegistry';
 import { useTaskDetailStore } from '@/stores/useTaskDetailStore';
+import { useTaskOverviewStore } from '@/stores/useTaskOverviewStore';
+import ConstraintsCard from './ConstraintsCard';
+import GoalsCard from './GoalsCard';
+import IntentTable from './IntentTable';
+import ScopeCard from './ScopeCard';
+import TokenByModelTable from './TokenByModelTable';
 
-// 总览 tab:自 Phase 1 TaskDetailPage 内联组件原样迁入(2026-11 Phase2 Task4 挂到 tabRegistry)。
-// 行为不变:同一 store 字段、同一卡片布局与文案。
-export default function OverviewTab() {
+// 总览 tab(Phase 2 Task 6 增强):保留 Phase 1 指标卡/严重度分级/任务信息卡(外壳测试锚定),
+// 其下挂五张管理卡(语义对照 up:web/src/app/(main)/function/tasks/detail/_tabs/overview-tab.tsx):
+// 目标管理 / 操作约束 / 测试范围 / Token 按模型(+LLM 解析)/ 意图表(重跑)。
+// 数据面在 useTaskOverviewStore;详情摘要(名称/状态/指标)沿用 useTaskDetailStore(外壳已 open)。
+
+const POLL_MS = 5000;
+
+export default function OverviewTab({ taskId }: TaskTabProps) {
   const overview = useTaskDetailStore((s) => s.overview);
+  const open = useTaskOverviewStore((s) => s.open);
+
+  useEffect(() => {
+    void open(taskId);
+    const timer = setInterval(() => void useTaskOverviewStore.getState().refresh(), POLL_MS);
+    return () => {
+      clearInterval(timer);
+      useTaskOverviewStore.getState().close();
+    };
+  }, [taskId, open]);
+
   if (!overview) return null;
   const f = overview.findings;
   return (
@@ -41,6 +65,11 @@ export default function OverviewTab() {
           {overview.createdAt ? overview.createdAt.replace('T', ' ').slice(0, 19) : '—'}
         </div>
       </div>
+      <GoalsCard taskId={taskId} />
+      <ConstraintsCard taskId={taskId} />
+      <ScopeCard taskId={taskId} />
+      <TokenByModelTable />
+      <IntentTable taskId={taskId} />
     </div>
   );
 }
