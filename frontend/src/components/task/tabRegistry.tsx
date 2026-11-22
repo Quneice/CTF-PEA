@@ -12,8 +12,9 @@ import EmptyState from '@/components/common/EmptyState';
  * graph(Task 7 探索链路图 React Flow)/
  * findings(Phase 1 迁移)、broadcast / retests / report(Task 4)/
  * intelligence(Task 9 参数化 IntelligencePanel)/ files(Task 9 文件树/预览/打包下载)/
- * assets(Task 10 类型分览/DSL 搜索/scope 批量导入)/ coverage(Task 11 G6 覆盖图/折叠分区/拓扑映射)。
- * 其余 2 个注册为占位(EmptyState),后续任务把对应注册行替换为
+ * assets(Task 10 类型分览/DSL 搜索/scope 批量导入)/ coverage(Task 11 G6 覆盖图/折叠分区/拓扑映射)/
+ * intercept(Task 12 任务域 ApprovalRecords:待审批/历史/详情/执行回放)。
+ * 其余 1 个注册为占位(EmptyState),后续任务把对应注册行替换为
  * `lazy(() => import('./XxxTab'))` 即可,外壳与测试不动。
  * 复测 tab 与全局 findings 页共用 components/finding/RetestPanel(单漏洞面板)。
  *
@@ -59,7 +60,7 @@ export const TASK_TABS: TaskTabEntry[] = [
   { key: 'files', label: '文件', component: lazy(() => import('./FilesTab')) },
   { key: 'assets', label: '测试资产', component: lazy(() => import('./AssetsTab')) },
   { key: 'coverage', label: '资产覆盖图', component: lazy(() => import('./coverage/CoverageTab')) },
-  { key: 'intercept', label: '拦截审批', component: placeholderTab('拦截审批') },
+  { key: 'intercept', label: '拦截审批', component: lazy(() => import('./InterceptTab')) },
   { key: 'report', label: '报告', component: lazy(() => import('./ReportTab')) },
 ];
 

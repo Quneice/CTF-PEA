@@ -40,8 +40,10 @@ const ToolsPage = placeholder('工具');
 const NotifyPage = placeholder('通知');
 const InterceptPage = placeholder('拦截审批');
 const InterceptAssetsPage = placeholder('拦截资产');
-const InterceptApprovalsPage = placeholder('审批历史');
 const LogsPage = placeholder('日志');
+
+// ---- Phase 2 已落地页面 ----
+const InterceptApprovalsPage = lazy(() => import('@/pages/InterceptApprovalsPage'));
 
 /**
  * 路由树(Phase 2 全量):

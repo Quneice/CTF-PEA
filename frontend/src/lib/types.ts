@@ -589,6 +589,51 @@ export interface InterceptExecution {
   items: Activity[];
 }
 
+/** 审批时留存的会话背景条目(server InterceptContextEntry,Task 12 补录)。 */
+export interface InterceptContextEntry {
+  kind: string;
+  tool?: string;
+  toolUseId?: string;
+  text: string;
+  isError?: boolean;
+  truncated?: boolean;
+}
+
+/**
+ * 审批审查快照(server InterceptAudit,Task 12 补录)。
+ * modelInput(模型兜底审查的完整输入)形状随版本演进,详情面板按原始 JSON 展示,不展开结构。
+ */
+export interface InterceptAudit {
+  runId?: string;
+  toolUseId?: string;
+  correlation: "exact" | "ambiguous" | "unavailable";
+  inputDigest: string;
+  userMessage: string;
+  userTruncated?: boolean;
+  context: InterceptContextEntry[] | null;
+  contextTruncated?: boolean;
+  capturedAt: string;
+  modelFallback?: boolean;
+  modelInput?: Record<string, unknown>;
+  modelInputDigest?: string;
+  initialAction: "allow" | "ask" | "deny";
+  initialReason: string;
+  effectiveAction?: "allow" | "deny";
+  decisionReason?: string;
+  ruleName?: string;
+  configDigest?: string;
+  profileId?: number;
+  executionStatus: "not_started" | "not_executed" | "awaiting_result" | "succeeded" | "failed" | "unknown";
+  output?: string;
+  outputTruncated?: boolean;
+  executionEndedAt?: string;
+}
+
+/** 审批详情:历史行 + 审查快照(GET /intercept/history/{id},Task 12 补录)。 */
+export interface InterceptDetail extends InterceptHistory {
+  audit: InterceptAudit | null;
+}
+
 // ---- 任务级拦截/允许规则(任务模板引用) ----
 
 export type AssetInterceptKind =
