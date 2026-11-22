@@ -23,9 +23,6 @@ function placeholder(label: string) {
 }
 
 const AssetsPage = placeholder('资产');
-const CommandsPage = placeholder('命令');
-const LlmRecordsPage = placeholder('LLM 记录');
-const SchedulesPage = placeholder('计划任务');
 const SyncPage = placeholder('同步');
 const WorkspacePage = placeholder('工作空间');
 const AgentsPage = placeholder('Agents');
@@ -44,6 +41,9 @@ const RepeaterPage = lazy(() => import('@/pages/RepeaterPage'));
 const InterceptApprovalsPage = lazy(() => import('@/pages/InterceptApprovalsPage'));
 const FindingDetailPage = lazy(() => import('@/pages/FindingDetailPage'));
 const FindingCasePage = lazy(() => import('@/pages/FindingCasePage'));
+const CommandsPage = lazy(() => import('@/pages/CommandsPage'));
+const LlmRecordsPage = lazy(() => import('@/pages/LlmRecordsPage'));
+const SchedulesPage = lazy(() => import('@/pages/SchedulesPage'));
 
 /**
  * 路由树(Phase 2 全量):
