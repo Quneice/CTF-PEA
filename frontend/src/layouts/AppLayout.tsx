@@ -1,23 +1,89 @@
-import { useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { NavLink, Navigate, Outlet } from 'react-router-dom';
-import { Bug, LayoutDashboard, ListChecks, MessageSquare, Moon, PanelLeftClose, PanelLeftOpen, Settings, ShieldAlert, Sun } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Ban,
+  Bell,
+  Bot,
+  Bug,
+  CalendarClock,
+  FolderOpen,
+  Globe,
+  History,
+  LayoutDashboard,
+  ListChecks,
+  MessageSquare,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
+  RefreshCw,
+  Repeat,
+  ScrollText,
+  Settings,
+  ShieldAlert,
+  Sparkles,
+  Sun,
+  Terminal,
+  Wrench,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import ToastHost from '@/components/common/ToastHost';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useUiStore } from '@/stores/useUiStore';
 
-// Phase 1 骨架:顶栏 + 左侧边栏 + Outlet。
-// 导航项按上游 webui 页面路径布点,Phase 2 逐页挂接。
-const NAV_ITEMS = [
-  { to: '/', label: '仪表盘', icon: LayoutDashboard, end: true },
-  { to: '/chat', label: '对话', icon: MessageSquare, end: false },
-  { to: '/tasks', label: '任务', icon: ListChecks, end: false },
-  { to: '/findings', label: '漏洞发现', icon: Bug, end: false },
-  { to: '/settings', label: '设置', icon: Settings, end: false },
-] as const;
+interface NavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  /** true=仅路径完全一致时激活(叶子页);详情/子路径页挂 false 保持父级高亮 */
+  end: boolean;
+}
+
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+// 导航按功能/系统两组布点(路径对齐上游 webui);详情页(/tasks/:id 等)不进导航,路由单独承载。
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: '功能',
+    items: [
+      { to: '/', label: '仪表盘', icon: LayoutDashboard, end: true },
+      { to: '/chat', label: '对话', icon: MessageSquare, end: false },
+      { to: '/tasks', label: '任务', icon: ListChecks, end: false },
+      { to: '/assets', label: '资产', icon: Globe, end: true },
+      { to: '/traffic', label: '流量', icon: ArrowLeftRight, end: true },
+      { to: '/repeater', label: '重放器', icon: Repeat, end: true },
+      { to: '/commands', label: '命令', icon: Terminal, end: true },
+      { to: '/llm-records', label: 'LLM 记录', icon: History, end: true },
+      { to: '/schedules', label: '计划任务', icon: CalendarClock, end: true },
+      { to: '/findings', label: '漏洞发现', icon: Bug, end: false },
+      { to: '/sync', label: '同步', icon: RefreshCw, end: true },
+      { to: '/workspace', label: '工作空间', icon: FolderOpen, end: true },
+    ],
+  },
+  {
+    label: '系统',
+    items: [
+      { to: '/agents', label: 'Agents', icon: Bot, end: false },
+      { to: '/mcp', label: 'MCP', icon: Plug, end: true },
+      { to: '/skills', label: '技能', icon: Sparkles, end: true },
+      { to: '/tools', label: '工具', icon: Wrench, end: true },
+      { to: '/notify', label: '通知', icon: Bell, end: true },
+      { to: '/intercept', label: '拦截审批', icon: Ban, end: false },
+      { to: '/logs', label: '日志', icon: ScrollText, end: true },
+      { to: '/settings', label: '设置', icon: Settings, end: false },
+    ],
+  },
+];
 
 /**
  * 应用整体布局:顶栏 + 左侧边栏 + 主区域。
  * >=1024px 侧边栏常驻可折叠(64/16);以下收起为抽屉。
  * 认证守卫:非 ready 一律重定向(setup/login 由路由单独承载)。
+ * ToastHost 全局挂载;Outlet 包 Suspense 承载路由 lazy 分包。
  */
 export default function AppLayout() {
   const { theme, sidebarCollapsed, mobileSidebarOpen, toggleTheme, toggleSidebar, setMobileSidebarOpen } =
@@ -36,25 +102,22 @@ export default function AppLayout() {
     return <Navigate to={status === 'setup' ? '/setup' : '/login'} replace />;
   }
 
-  return (
-    <div className="flex h-screen w-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* 桌面端侧边栏 */}
-      <aside
-        className={`hidden shrink-0 flex-col border-r border-slate-200 bg-white transition-all duration-200 dark:border-slate-800 dark:bg-slate-900 lg:flex ${
-          sidebarCollapsed ? 'w-16' : 'w-60'
-        }`}
-      >
-        <div className="flex h-12 items-center gap-2 border-b border-slate-200 px-3 dark:border-slate-800">
-          <ShieldAlert className="h-5 w-5 shrink-0 text-emerald-500" />
-          {!sidebarCollapsed && <span className="truncate font-semibold">ARTEX Desktop</span>}
-        </div>
-        <nav className="flex-1 space-y-1 p-2">
-          {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
+  const navGroups = (onNavigate?: () => void) =>
+    NAV_GROUPS.map((group) => (
+      <div key={group.label}>
+        {!sidebarCollapsed && (
+          <p className="px-3 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            {group.label}
+          </p>
+        )}
+        <div className="space-y-1">
+          {group.items.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
               end={end}
               title={label}
+              onClick={onNavigate}
               className={({ isActive }) =>
                 `flex items-center gap-3 rounded-md px-3 py-2 text-sm ${
                   isActive
@@ -67,7 +130,23 @@ export default function AppLayout() {
               {!sidebarCollapsed && <span className="truncate">{label}</span>}
             </NavLink>
           ))}
-        </nav>
+        </div>
+      </div>
+    ));
+
+  return (
+    <div className="flex h-screen w-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* 桌面端侧边栏 */}
+      <aside
+        className={`hidden shrink-0 flex-col border-r border-slate-200 bg-white transition-all duration-200 dark:border-slate-800 dark:bg-slate-900 lg:flex ${
+          sidebarCollapsed ? 'w-16' : 'w-60'
+        }`}
+      >
+        <div className="flex h-12 items-center gap-2 border-b border-slate-200 px-3 dark:border-slate-800">
+          <ShieldAlert className="h-5 w-5 shrink-0 text-emerald-500" />
+          {!sidebarCollapsed && <span className="truncate font-semibold">ARTEX Desktop</span>}
+        </div>
+        <nav className="flex-1 space-y-1 overflow-y-auto p-2">{navGroups()}</nav>
         <button
           type="button"
           onClick={toggleSidebar}
@@ -83,20 +162,7 @@ export default function AppLayout() {
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-black/50" onClick={() => setMobileSidebarOpen(false)} />
           <div className="absolute left-0 top-0 h-full w-72 bg-white shadow-xl dark:bg-slate-900">
-            <nav className="space-y-1 p-2">
-              {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
-                <NavLink
-                  key={to}
-                  to={to}
-                  end={end}
-                  onClick={() => setMobileSidebarOpen(false)}
-                  className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-600 dark:text-slate-300"
-                >
-                  <Icon className="h-4 w-4" />
-                  {label}
-                </NavLink>
-              ))}
-            </nav>
+            <nav className="space-y-1 overflow-y-auto p-2">{navGroups(() => setMobileSidebarOpen(false))}</nav>
           </div>
         </div>
       )}
@@ -132,9 +198,17 @@ export default function AppLayout() {
           </div>
         </header>
         <main className="flex-1 overflow-auto">
-          <Outlet />
+          <Suspense fallback={<PageFallback />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
+
+      <ToastHost />
     </div>
   );
+}
+
+function PageFallback() {
+  return <div className="flex h-full items-center justify-center text-sm text-slate-500 dark:text-slate-400">加载中…</div>;
 }

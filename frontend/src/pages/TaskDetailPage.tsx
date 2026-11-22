@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Bot, Bug, ListTree, Pause, Play, Target } from 'lucide-react';
 import SeverityBadge from '@/components/finding/SeverityBadge';
-import { StatusBadge } from '@/pages/DashboardPage';
+import StatusBadge from '@/components/common/StatusBadge';
 import { useTaskDetailStore, type TaskFinding } from '@/stores/useTaskDetailStore';
 
 type Tab = 'overview' | 'sessions' | 'findings';

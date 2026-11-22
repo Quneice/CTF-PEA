@@ -1,20 +1,53 @@
+import { lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import AppLayout from '@/layouts/AppLayout';
-import ChatPage from '@/pages/ChatPage';
-import DashboardPage from '@/pages/DashboardPage';
-import FindingsPage from '@/pages/FindingsPage';
 import LoginPage from '@/pages/LoginPage';
-import LlmSettingsPage from '@/pages/LlmSettingsPage';
-import SettingsPage from '@/pages/SettingsPage';
-import TaskDetailPage from '@/pages/TaskDetailPage';
 import SetupPage from '@/pages/SetupPage';
-import TasksPage from '@/pages/TasksPage';
 import { useAuthStore } from '@/stores/useAuthStore';
 
+// ---- Phase 1 既有页面:组件不变,改 lazy 分包 ----
+const DashboardPage = lazy(() => import('@/pages/DashboardPage'));
+const ChatPage = lazy(() => import('@/pages/ChatPage'));
+const TasksPage = lazy(() => import('@/pages/TasksPage'));
+const TaskDetailPage = lazy(() => import('@/pages/TaskDetailPage'));
+const FindingsPage = lazy(() => import('@/pages/FindingsPage'));
+const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
+const LlmSettingsPage = lazy(() => import('@/pages/LlmSettingsPage'));
+
+// ---- Phase 2 占位页:共用一个 PlaceholderPage,后续任务逐个替换为真实页面 ----
+function placeholder(label: string) {
+  return lazy(async () => {
+    const m = await import('@/pages/PlaceholderPage');
+    return { default: () => <m.default label={label} /> };
+  });
+}
+
+const AssetsPage = placeholder('资产');
+const TrafficPage = placeholder('流量');
+const RepeaterPage = placeholder('重放器');
+const CommandsPage = placeholder('命令');
+const LlmRecordsPage = placeholder('LLM 记录');
+const SchedulesPage = placeholder('计划任务');
+const FindingDetailPage = placeholder('漏洞详情');
+const FindingCasePage = placeholder('漏洞案例');
+const SyncPage = placeholder('同步');
+const WorkspacePage = placeholder('工作空间');
+const AgentsPage = placeholder('Agents');
+const AgentDetailPage = placeholder('Agent 详情');
+const McpPage = placeholder('MCP');
+const SkillsPage = placeholder('技能');
+const ToolsPage = placeholder('工具');
+const NotifyPage = placeholder('通知');
+const InterceptPage = placeholder('拦截审批');
+const InterceptAssetsPage = placeholder('拦截资产');
+const InterceptApprovalsPage = placeholder('审批历史');
+const LogsPage = placeholder('日志');
+
 /**
- * 路由树(Phase 1):
+ * 路由树(Phase 2 全量):
  * - /setup、/login 独立承载(setup 仅未初始化可达,login 仅已初始化可达)
- * - 业务路由在 AppLayout 认证守卫内;Phase 2 按上游 webui 路径逐页挂接
+ * - AppLayout 内全部页面 lazy 分包(Suspense 在 AppLayout 的 main 内)
+ * - 页面路径对齐上游 webui;查询参数约定沿用上游(?id= ?key= ?task= ?tab=)
  */
 export default function AppRoutes() {
   const status = useAuthStore((s) => s.status);
@@ -53,13 +86,34 @@ export default function AppRoutes() {
       />
       <Route element={<AppLayout />}>
         <Route path="/" element={<DashboardPage />} />
-        <Route path="/chat" element={<ChatPage />} />
+        {/* 功能组 */}
         <Route path="/tasks" element={<TasksPage />} />
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
+        <Route path="/chat" element={<ChatPage />} />
+        <Route path="/assets" element={<AssetsPage />} />
+        <Route path="/traffic" element={<TrafficPage />} />
+        <Route path="/repeater" element={<RepeaterPage />} />
+        <Route path="/commands" element={<CommandsPage />} />
+        <Route path="/llm-records" element={<LlmRecordsPage />} />
+        <Route path="/schedules" element={<SchedulesPage />} />
         <Route path="/findings" element={<FindingsPage />} />
+        <Route path="/findings/detail" element={<FindingDetailPage />} />
+        <Route path="/findings/case" element={<FindingCasePage />} />
+        <Route path="/sync" element={<SyncPage />} />
+        <Route path="/workspace" element={<WorkspacePage />} />
+        {/* 系统组 */}
+        <Route path="/agents" element={<AgentsPage />} />
+        <Route path="/agents/detail" element={<AgentDetailPage />} />
+        <Route path="/mcp" element={<McpPage />} />
+        <Route path="/skills" element={<SkillsPage />} />
+        <Route path="/tools" element={<ToolsPage />} />
+        <Route path="/notify" element={<NotifyPage />} />
+        <Route path="/intercept" element={<InterceptPage />} />
+        <Route path="/intercept/assets" element={<InterceptAssetsPage />} />
+        <Route path="/intercept/approvals" element={<InterceptApprovalsPage />} />
+        <Route path="/logs" element={<LogsPage />} />
         <Route path="/settings/llm" element={<LlmSettingsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
-        {/* Phase 2 起挂上游其余页面路径 */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

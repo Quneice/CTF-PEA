@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ListChecks, MessageSquare, Pause, Play, Plus, Trash2 } from 'lucide-react';
-import { StatusBadge } from '@/pages/DashboardPage';
+import StatusBadge from '@/components/common/StatusBadge';
 import { useTasksStore, type StatusFilter } from '@/stores/useTasksStore';
 
 // 任务列表:状态筛选条 + 列表 + 建任务向导(Phase 1 最小集)。
