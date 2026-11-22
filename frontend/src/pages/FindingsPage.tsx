@@ -1,77 +1,569 @@
-import { useEffect } from 'react';
-import { Bug } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Bug, Download, FilterX } from 'lucide-react';
+import Tabs from '@/components/common/Tabs';
+import Pagination from '@/components/common/Pagination';
+import Modal from '@/components/common/Modal';
+import Drawer from '@/components/common/Drawer';
+import EmptyState from '@/components/common/EmptyState';
+import StatusBadge from '@/components/common/StatusBadge';
 import FindingsFilter from '@/components/finding/FindingsFilter';
 import FindingsTable from '@/components/finding/FindingsTable';
-import { useFindingsStore } from '@/stores/useFindingsStore';
+import FindingsStatsBar from '@/components/finding/FindingsStatsBar';
+import AssetTreeView from '@/components/finding/AssetTreeView';
+import FindingCaseList from '@/components/finding/FindingCaseList';
+import RetestPanel from '@/components/finding/RetestPanel';
+import { useFindingsStore, type FindingRow } from '@/stores/useFindingsStore';
+import { useRetestsStore } from '@/stores/useRetestsStore';
+import { useToastStore } from '@/stores/useToastStore';
 
-// 全局发现页:独立 findings 表(任务删除后依然保留),分页+筛选。
+// 全局发现页:三视图(列表/资产树/case 分组)+ 统计条 + 复测/深挖/处置/导出。
+// 轮询节奏对照上游 findings/page.tsx(6997a46):
+// - 当前视图数据 5s(资产树视图只刷右侧列表,左树不轮询)
+// - 统计条 5s;进行中复测 3s(复用 T4 useRetestsStore.loadActive)
+// 资产树刷新机制核实:上游 asset-tree 组件无 SSE 订阅,也不轮询 —— 进入视图/筛选变化/
+// 本页改动发现后重拉,本页如实照做。
+const VIEW_REFRESH_MS = 5000;
+const STATS_REFRESH_MS = 5000;
+const ACTIVE_RETEST_REFRESH_MS = 3000;
+
+const VIEW_TABS = [
+  { key: 'list', label: '列表' },
+  { key: 'cases', label: 'Case 分组' },
+  { key: 'assetTree', label: '资产树' },
+];
+
+const STATUS_LABEL: Record<string, string> = {
+  pending: '待处理',
+  in_progress: '处理中',
+  confirmed: '已确认',
+  resolved: '已解决',
+  fixed: '已修复',
+  false_positive: '误报',
+  ignored: '已忽略',
+  duplicate: '重复',
+  risk_accepted: '风险接受',
+};
+
+function detailPath(f: FindingRow): string {
+  const id = f.findingId || f.id;
+  return `/findings/detail?id=${encodeURIComponent(id)}${f.taskId ? `&context_task=${encodeURIComponent(f.taskId)}` : ''}`;
+}
+
 export default function FindingsPage() {
-  const { items, total, page, pageSize, severityFilter, statusFilter, query, loading, error, load } =
-    useFindingsStore();
-  const { setSeverityFilter, setStatusFilter, setQuery, setPage } = useFindingsStore();
+  const navigate = useNavigate();
+  const push = useToastStore((s) => s.push);
+  const {
+    items,
+    total,
+    page,
+    pageSize,
+    severityFilter,
+    statusFilter,
+    query,
+    dateFrom,
+    dateTo,
+    assetScope,
+    taskIdFilter,
+    view,
+    loading,
+    error,
+    groups,
+    groupsTotal,
+    groupsFindingTotal,
+    groupsLoading,
+    groupsError,
+    assetTree,
+    assetTreeTotal,
+    assetTreeTruncated,
+    assetTreeDroppedKinds,
+    assetTreeLoading,
+    assetTreeLoaded,
+    assetTreeError,
+    cases,
+    casesTotal,
+    casesPage,
+    casesLoading,
+    casesError,
+    stats,
+    deepening,
+    deepenError,
+    patchError,
+    exporting,
+    exportError,
+  } = useFindingsStore();
+  const {
+    load,
+    loadGroups,
+    loadAssetTree,
+    loadCases,
+    loadStats,
+    setView,
+    setPage,
+    setCasesPage,
+    setSeverityFilter,
+    setStatusFilter,
+    setQuery,
+    setDateRange,
+    setAssetScope,
+    setTaskIdFilter,
+    deepen,
+    patchFinding,
+    exportCsv,
+  } = useFindingsStore();
+
+  // 进行中复测列表:复用 T4 的 useRetestsStore(勿重建)
+  const activeRetests = useRetestsStore((s) => s.active);
+  const loadActive = useRetestsStore((s) => s.loadActive);
+  const activeRetestIds = useMemo(() => new Set(activeRetests.map((r) => r.findingId)), [activeRetests]);
+
+  const [retestFinding, setRetestFinding] = useState<FindingRow | null>(null);
+  const [deepenFinding, setDeepenFinding] = useState<FindingRow | null>(null);
+  const [deepenDescription, setDeepenDescription] = useState('');
+
+  // 当前视图数据刷新:列表/资产树右侧列表共用 load();case 视图 loadCases();
+  // 资产树本身只在进入视图/筛选变化/行内改动后重拉(与上游一致,不轮询)。
+  const refreshView = useCallback(() => {
+    void load();
+    if (view === 'cases') void loadCases();
+  }, [load, loadCases, view]);
+
+  // 行内改动(处置/深挖/复测完成)后的刷新:当前视图 + 统计 + 树(资产树视图)/复测角标。
+  const refreshAfterMutation = useCallback(() => {
+    void load();
+    if (view === 'cases') void loadCases();
+    if (view === 'assetTree') void loadAssetTree();
+  }, [load, loadAssetTree, loadCases, view]);
+
+  // 首次挂载按当前视图拉数据;视图切换的加载由 store.setView 负责(避免重复请求)
+  const firstViewRef = useRef(true);
+  useEffect(() => {
+    if (!firstViewRef.current) return;
+    firstViewRef.current = false;
+    if (view === 'cases') {
+      void loadCases();
+      void loadGroups();
+    } else if (view === 'assetTree') {
+      void loadAssetTree();
+      void load();
+    } else {
+      void load();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadStats();
+    void loadActive();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  // 轮询:当前视图 5s / 统计 5s / 进行中复测 3s(上一轮未完成则跳过,避免堆积;
+  // 资产树视图只刷右侧列表,左树不轮询)
+  useEffect(() => {
+    const viewTimer = setInterval(() => {
+      const s = useFindingsStore.getState();
+      if (s.view === 'cases') {
+        if (!s.casesLoading) void s.loadCases();
+        if (!s.groupsLoading) void s.loadGroups();
+      } else if (!s.loading) {
+        void s.load();
+      }
+    }, VIEW_REFRESH_MS);
+    const statsTimer = setInterval(() => {
+      if (!useFindingsStore.getState().statsLoading) void loadStats();
+    }, STATS_REFRESH_MS);
+    const retestTimer = setInterval(() => void loadActive(), ACTIVE_RETEST_REFRESH_MS);
+    return () => {
+      clearInterval(viewTimer);
+      clearInterval(statsTimer);
+      clearInterval(retestTimer);
+    };
+  }, [loadStats, loadActive]);
+
+  // 删空最后一页时页码回退(与上游一致)
+  const lastPage = Math.max(1, Math.ceil(total / pageSize));
+  const pageFixedRef = useRef(false);
+  useEffect(() => {
+    if (page > lastPage && !pageFixedRef.current) {
+      pageFixedRef.current = true;
+      setPage(lastPage);
+      void load();
+    } else {
+      pageFixedRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, lastPage]);
+
+  // 筛选变化:重置游标由 store 完成;此处按当前视图重拉(资产树连带重拉并回到全部资产)
+  const applyFilter = (mutate: () => void) => {
+    mutate();
+    if (view === 'assetTree') setAssetScope('');
+    if (view === 'cases') {
+      void loadCases();
+      void loadGroups();
+    } else {
+      void load();
+      if (view === 'assetTree') void loadAssetTree();
+    }
+  };
+
+  // 切换资产子树:store 重置游标,列表立刻按 asset_scope 重拉(不等 5s 轮询)
+  const handleAssetSelect = (key: string) => {
+    setAssetScope(key);
+    void load();
+  };
+
+  // 行内处置:乐观交给 store 回写,成功后刷统计(计数随状态筛选变化)
+  const handleStatus = (f: FindingRow, status: string) => {
+    if (status === f.status) return;
+    void patchFinding(f.findingId || f.id, { status }).then((updated) => {
+      if (updated) {
+        push(`已标记为「${STATUS_LABEL[status] ?? status}」`, 'success');
+        void loadStats();
+        refreshAfterMutation();
+      }
+    });
+  };
+  const handleSeverity = (f: FindingRow, severity: string) => {
+    if (severity === f.severity) return;
+    void patchFinding(f.findingId || f.id, { severity }).then((updated) => {
+      if (updated) {
+        push('严重度已更新', 'success');
+        void loadStats();
+        refreshAfterMutation();
+      }
+    });
+  };
+
+  const submitDeepen = async () => {
+    if (!deepenFinding) return;
+    const ok = await deepen(deepenFinding.findingId || deepenFinding.id, deepenDescription);
+    if (!ok) return;
+    push('深挖意图已提交,原任务将追加人工 Worker 意图', 'success');
+    setDeepenFinding(null);
+    setDeepenDescription('');
+    void loadActive();
+    refreshAfterMutation();
+  };
+
+  const doExport = async () => {
+    const ok = await exportCsv();
+    if (ok) push('CSV 已导出', 'success');
+  };
+
+  const tableActions = {
+    onRowClick: (f: FindingRow) => navigate(detailPath(f)),
+    onStatusChange: handleStatus,
+    onSeverityChange: handleSeverity,
+    onRetest: (f: FindingRow) => setRetestFinding(f),
+    onDeepen: (f: FindingRow) => {
+      setDeepenFinding(f);
+      setDeepenDescription('');
+    },
+    activeRetestIds,
+  };
+
+  const selectedTreeNode = assetScope ? assetTree.find((n) => n.key === assetScope) : null;
+  const listBody = (
+    <>
+      <FindingsTable items={items} actions={tableActions} />
+      <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} total={total} onPage={(p) => {
+        setPage(p);
+        void load();
+      }} />
+    </>
+  );
 
   return (
     <div className="space-y-4 p-6">
-      <h1 className="text-lg font-semibold">漏洞发现</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold">漏洞发现</h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            跨任务全局漏洞台账:列表平铺、按资产定位、case 分组复看。
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {activeRetests.length > 0 && (
+            <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-600 dark:text-emerald-400">
+              {activeRetests.length} 个复测进行中
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void doExport()}
+            disabled={exporting}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <Download className="h-4 w-4" />
+            {exporting ? '导出中…' : '导出 CSV'}
+          </button>
+        </div>
+      </div>
+
+      <FindingsStatsBar stats={stats} />
+
       <FindingsFilter
         severity={severityFilter}
         status={statusFilter}
         query={query}
-        onSeverity={setSeverityFilter}
-        onStatus={setStatusFilter}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onSeverity={(v) => applyFilter(() => setSeverityFilter(v))}
+        onStatus={(v) => applyFilter(() => setStatusFilter(v))}
         onQuery={setQuery}
-        onSearch={() => void load()}
+        onDateRange={(from, to) => applyFilter(() => setDateRange(from, to))}
+        onSearch={() => refreshView()}
       />
 
-      {error && <p className="text-sm text-red-500">{error}</p>}
-      {loading && items.length === 0 ? (
-        <div className="py-16 text-center text-sm text-slate-500">加载中…</div>
-      ) : items.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
-          <Bug className="mx-auto mb-2 h-8 w-8 opacity-40" />
-          还没有漏洞发现。
-        </div>
-      ) : (
-        <>
-          <FindingsTable items={items} />
-          {/* 分页 */}
-          <div className="flex items-center justify-between text-sm">
-            <span className="text-slate-500 dark:text-slate-400">
-              共 {total} 条 · 第 {page}/{totalPages} 页
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => {
-                  setPage(page - 1);
-                  void load();
-                }}
-                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs disabled:opacity-40 dark:border-slate-700"
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => {
-                  setPage(page + 1);
-                  void load();
-                }}
-                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs disabled:opacity-40 dark:border-slate-700"
-              >
-                下一页
-              </button>
-            </div>
-          </div>
-        </>
+      {(exportError || patchError || deepenError) && (
+        <p className="text-sm text-red-500">{exportError ?? patchError ?? deepenError}</p>
       )}
+      {taskIdFilter && (
+        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-emerald-600 dark:text-emerald-400">
+            仅看任务 #{taskIdFilter}
+          </span>
+          <button
+            type="button"
+            onClick={() => applyFilter(() => setTaskIdFilter(''))}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+          >
+            <FilterX className="h-3.5 w-3.5" />
+            清除任务过滤
+          </button>
+        </div>
+      )}
+
+      <Tabs
+        tabs={VIEW_TABS}
+        active={view}
+        onChange={(key) => {
+          if (key === view) return;
+          void setView(key as typeof view);
+        }}
+      />
+
+      {(error || groupsError || assetTreeError) && (
+        <p className="text-sm text-red-500">{error ?? groupsError ?? assetTreeError}</p>
+      )}
+
+      {/* 列表视图 */}
+      {view === 'list' &&
+        (loading && items.length === 0 ? (
+          <div className="py-16 text-center text-sm text-slate-500">加载中…</div>
+        ) : items.length === 0 ? (
+          <EmptyState
+            icon={Bug}
+            title="还没有漏洞发现"
+            hint="任务运行产出漏洞后会出现在这里;可用上方筛选或日期范围缩小范围。"
+          />
+        ) : (
+          listBody
+        ))}
+
+      {/* case 分组视图:任务分组导航 + case 折叠夹列表 */}
+      {view === 'cases' && (
+        <FindingCaseList
+          rows={cases}
+          loading={casesLoading}
+          error={casesError}
+          page={casesPage}
+          pageSize={20}
+          total={casesTotal}
+          onPage={(p) => {
+            setCasesPage(p);
+            void loadCases();
+          }}
+          onRetry={() => {
+            void loadCases();
+            void loadGroups();
+          }}
+          onOpenFinding={(f) => navigate(detailPath(f))}
+          header={
+            <div className="flex flex-col gap-2">
+              {groups.length > 0 && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {groupsFindingTotal} 个漏洞分布在 {groupsTotal} 个任务组:
+                </p>
+              )}
+              {groupsLoading && groups.length === 0 && (
+                <p className="py-2 text-center text-xs text-slate-500 dark:text-slate-400">任务分组加载中…</p>
+              )}
+              {!groupsLoading && groups.length === 0 && !groupsError && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">当前筛选下没有任务分组。</p>
+              )}
+              {groups.map((g) => (
+                <div
+                  key={g.taskId || '__unassigned__'}
+                  className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900"
+                >
+                  <div className="min-w-0 flex-1 basis-48">
+                    <p className="truncate text-sm font-medium">
+                      {g.taskId ? `${g.taskName || `任务 #${g.taskId}`}` : '未分组 / 任务已删'}
+                    </p>
+                    <p className="truncate text-xs text-slate-500 dark:text-slate-400" title={g.taskDescription}>
+                      {g.taskDescription || '无描述'}
+                    </p>
+                  </div>
+                  {g.taskStatus && <StatusBadge status={g.taskStatus} />}
+                  <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                    {g.count} 个发现(严重 {g.critical} / 高危 {g.high} / 中危 {g.medium} / 低危 {g.low})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {g.taskId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyFilter(() => setTaskIdFilter(g.taskId));
+                          void setView('list');
+                        }}
+                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                      >
+                        看列表
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {groupsTotal > groups.length && groups.length > 0 && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  仅显示前 {groups.length} 个任务组(共 {groupsTotal} 组),缩小筛选可查看其余分组。
+                </p>
+              )}
+            </div>
+          }
+        />
+      )}
+
+      {/* 资产树视图:左树导航 + 右侧该子树下的发现 */}
+      {view === 'assetTree' && (
+        <div className="grid items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
+          <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+            {assetTreeLoading && !assetTreeLoaded ? (
+              <div className="flex min-h-36 items-center justify-center text-sm text-slate-500">加载中…</div>
+            ) : (
+              <AssetTreeView
+                nodes={assetTree}
+                selected={assetScope}
+                onSelect={handleAssetSelect}
+                loading={assetTreeLoading}
+                truncated={assetTreeTruncated}
+                droppedKinds={assetTreeDroppedKinds}
+                findingTotal={assetTreeTotal}
+                onRefresh={() => void loadAssetTree()}
+              />
+            )}
+          </div>
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+              <button
+                type="button"
+                className={`rounded px-1.5 py-0.5 ${assetScope === '' ? 'bg-emerald-500/10 font-medium text-emerald-600 dark:text-emerald-400' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                onClick={() => handleAssetSelect('')}
+              >
+                全部资产
+              </button>
+              {selectedTreeNode && (
+                <>
+                  <span>›</span>
+                  <button
+                    type="button"
+                    title={selectedTreeNode.label}
+                    className="max-w-64 truncate rounded bg-emerald-500/10 px-1.5 py-0.5 font-medium text-emerald-600 dark:text-emerald-400"
+                    onClick={() => handleAssetSelect(selectedTreeNode.key)}
+                  >
+                    {selectedTreeNode.label}
+                  </button>
+                </>
+              )}
+              <span className="ml-auto text-xs tabular-nums">
+                共 {total} 个发现
+              </span>
+            </div>
+            {loading && items.length === 0 ? (
+              <div className="py-16 text-center text-sm text-slate-500">加载中…</div>
+            ) : items.length === 0 ? (
+              <EmptyState icon={Bug} title="该子树下暂无发现" hint="换一个资产节点或放宽筛选试试。" />
+            ) : (
+              listBody
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 复测抽屉:复用 T4 RetestsPanel(历史 + 发起复测) */}
+      <Drawer
+        open={retestFinding !== null}
+        onClose={() => setRetestFinding(null)}
+        title={`漏洞复测 #${retestFinding?.findingId || retestFinding?.id || ''}`}
+        width="28rem"
+      >
+        {retestFinding && (
+          <RetestPanel
+            findingId={retestFinding.findingId || retestFinding.id}
+            findingName={retestFinding.name}
+            onCompleted={() => {
+              void loadStats();
+              void loadActive();
+              refreshAfterMutation();
+            }}
+          />
+        )}
+      </Drawer>
+
+      {/* 深挖对话框:向原任务追加人工 Worker 意图 */}
+      <Modal
+        open={deepenFinding !== null}
+        onClose={() => {
+          if (deepening) return;
+          setDeepenFinding(null);
+          setDeepenDescription('');
+        }}
+        title="深挖此漏洞"
+        width="36rem"
+      >
+        <div className="space-y-3">
+          <p className="break-words text-sm font-medium">
+            {deepenFinding?.taskId ? `任务 #${deepenFinding.taskId} · ` : ''}
+            {deepenFinding?.name}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            描述你希望深入利用的方向(上限 4000 字)。提交后会在原任务下创建高优先级人工意图,任务恢复执行并交由 Worker 处理。
+          </p>
+          <textarea
+            className="input min-h-28"
+            value={deepenDescription}
+            maxLength={4000}
+            rows={5}
+            disabled={deepening}
+            onChange={(e) => setDeepenDescription(e.target.value)}
+            placeholder="例如:尝试横向越权读取相邻租户数据,并给出可复现的请求序列。"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700"
+              disabled={deepening}
+              onClick={() => {
+                setDeepenFinding(null);
+                setDeepenDescription('');
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={deepening || !deepenDescription.trim()}
+              onClick={() => void submitDeepen()}
+            >
+              {deepening ? '提交中…' : '提交深挖'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
