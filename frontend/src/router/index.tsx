@@ -22,8 +22,6 @@ function placeholder(label: string) {
   });
 }
 
-const AgentsPage = placeholder('Agents');
-const AgentDetailPage = placeholder('Agent 详情');
 const McpPage = placeholder('MCP');
 const SkillsPage = placeholder('技能');
 const ToolsPage = placeholder('工具');
@@ -44,6 +42,8 @@ const SchedulesPage = lazy(() => import('@/pages/SchedulesPage'));
 const AssetsPage = lazy(() => import('@/pages/AssetsPage'));
 const SyncPage = lazy(() => import('@/pages/SyncPage'));
 const WorkspacePage = lazy(() => import('@/pages/WorkspacePage'));
+const AgentsPage = lazy(() => import('@/pages/AgentsPage'));
+const AgentDetailPage = lazy(() => import('@/pages/AgentDetailPage'));
 
 /**
  * 路由树(Phase 2 全量):
