@@ -861,6 +861,45 @@ export interface LlmRecordDetail extends LlmRecord {
   rawResponse?: string;
 }
 
+// ---- 资产同步(ScopeSentry 数据源) ----
+
+/** GET /sync/scopesentry/status → 数据源行状态(mcp_servers 中名为 ScopeSentry 的行)。 */
+export interface SyncStatus {
+  exists: boolean;
+  configured: boolean; // url + api key 均已填
+  enabled: boolean;
+  reachable: boolean; // 配置且启用时的轻量连通探测
+  url?: string;
+  tools: string[];
+}
+
+/** GET /sync/scopesentry/projects 的行(id 为 MongoDB ObjectID,作 filter.project)。 */
+export interface SSProject {
+  id: string;
+  name: string;
+  logo?: string;
+  assetCount?: number; // server 字段 AssetCount
+  tag?: string;
+}
+
+/** GET /sync/scopesentry/tasks 的行(name 作 filter.task)。 */
+export interface SSTask {
+  id: string;
+  name: string;
+  status?: number;
+  progress?: number; // 0-100
+  creatTime?: string;
+  endTime?: string;
+}
+
+/** POST /sync/scopesentry/sync 的结果。 */
+export interface SyncResult {
+  synced: Record<string, number>; // subdomain | app | service | ip → 条数
+  companies: string[];
+  warnings: string[];
+  errors: string[];
+}
+
 // ---- 工作空间 ----
 
 export interface WorkspaceEntry {

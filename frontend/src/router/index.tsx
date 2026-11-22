@@ -22,8 +22,6 @@ function placeholder(label: string) {
   });
 }
 
-const SyncPage = placeholder('同步');
-const WorkspacePage = placeholder('工作空间');
 const AgentsPage = placeholder('Agents');
 const AgentDetailPage = placeholder('Agent 详情');
 const McpPage = placeholder('MCP');
@@ -44,6 +42,8 @@ const CommandsPage = lazy(() => import('@/pages/CommandsPage'));
 const LlmRecordsPage = lazy(() => import('@/pages/LlmRecordsPage'));
 const SchedulesPage = lazy(() => import('@/pages/SchedulesPage'));
 const AssetsPage = lazy(() => import('@/pages/AssetsPage'));
+const SyncPage = lazy(() => import('@/pages/SyncPage'));
+const WorkspacePage = lazy(() => import('@/pages/WorkspacePage'));
 
 /**
  * 路由树(Phase 2 全量):
