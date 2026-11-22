@@ -12,6 +12,7 @@ import { useInterceptConfigStore } from "../../useInterceptConfigStore";
 import {
   assetRuleDto,
   bodyOf,
+  deferredResponse,
   fetchMock,
   jsonResponse,
   mockAssetRoutes,
@@ -113,6 +114,48 @@ describe("资产级拦截规则", () => {
     await Promise.all([s.loadRules(), s.loadAssetRules()]);
     expect(useInterceptConfigStore.getState().rules[0].name).toBe("禁止 rm -rf");
     expect(useInterceptConfigStore.getState().assetRules[0].pattern).toBe(".gov.cn");
+  });
+
+  it("过期守卫:资产/工具范围两域的慢旧响应均被丢弃(合并竞速用例)", async () => {
+    const assetGate = deferredResponse();
+    const scopeGate = deferredResponse();
+    const assetQueue: Promise<Response>[] = [assetGate.promise];
+    const scopeQueue: Promise<Response>[] = [scopeGate.promise];
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const path = String(input).split("?")[0];
+      if (path === "http://x/api/asset-intercept/rules") {
+        const next = assetQueue.shift();
+        if (next) return next;
+        return Promise.resolve(jsonResponse(200, { rules: [assetRuleDto({ id: 9, pattern: "新资产" })] }));
+      }
+      if (path === "http://x/api/intercept/tool-config") {
+        const next = scopeQueue.shift();
+        if (next) return next;
+        return Promise.resolve(jsonResponse(200, { enabled_tools: ["New"] }));
+      }
+      return Promise.reject(new Error(`未匹配的请求: ${path}`));
+    });
+    const s = useInterceptConfigStore.getState();
+
+    // 资产域:旧慢响应不覆盖新结果
+    const staleAsset = s.loadAssetRules();
+    const freshAsset = s.loadAssetRules();
+    await freshAsset;
+    expect(useInterceptConfigStore.getState().assetRules[0].pattern).toBe("新资产");
+    assetGate.resolve(jsonResponse(200, { rules: [assetRuleDto({ id: 1, pattern: "旧资产" })] }));
+    await staleAsset;
+    expect(useInterceptConfigStore.getState().assetRules[0].pattern).toBe("新资产");
+    expect(useInterceptConfigStore.getState().assetError).toBeNull();
+
+    // 工具范围域:同门
+    const staleScope = s.loadScope();
+    const freshScope = s.loadScope();
+    await freshScope;
+    expect(useInterceptConfigStore.getState().scopeTools).toEqual(["New"]);
+    scopeGate.resolve(jsonResponse(200, { enabled_tools: ["Old"] }));
+    await staleScope;
+    expect(useInterceptConfigStore.getState().scopeTools).toEqual(["New"]);
+    expect(useInterceptConfigStore.getState().scopeError).toBeNull();
   });
 });
 

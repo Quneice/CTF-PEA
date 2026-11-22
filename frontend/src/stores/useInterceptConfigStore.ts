@@ -106,17 +106,29 @@ export const useInterceptConfigStore = create<InterceptConfigState>()((set, get)
     return false;
   };
 
+  // 过期响应守卫:四个域各一个序号(用量单独 usageSeq,与 judge 配置端点互不干扰),
+  // load 起手 ++seq,落地前比对(成功/错误两路);快速连续行内 toggle 的重拉、save/delete
+  // 后的重拉同走 loadRules/loadAssetRules 的门,慢的旧响应一律丢弃(Phase 1 useNotifyStore/useToolsStore 同标尺)。
+  let listSeq = 0;
+  let judgeSeq = 0;
+  let usageSeq = 0;
+  let scopeSeq = 0;
+  let assetSeq = 0;
+
   return {
     ...INITIAL,
 
     // ---- 全局拦截规则 ----
 
     loadRules: async () => {
+      const seq = ++listSeq;
       set({ rulesLoading: true, rulesError: null });
       try {
         const r = await api<{ rules?: Parameters<typeof mapRule>[0][] }>("/api/intercept/rules");
+        if (seq !== listSeq) return;
         set({ rules: (r.rules ?? []).map(mapRule), rulesLoading: false });
       } catch (e) {
+        if (seq !== listSeq) return;
         set({ rulesLoading: false, rulesError: messageOf(e, "拦截规则加载失败"), rules: [] });
       }
     },
@@ -168,11 +180,14 @@ export const useInterceptConfigStore = create<InterceptConfigState>()((set, get)
     // ---- LLM 兜底审批(judge) ----
 
     loadJudge: async () => {
+      const seq = ++judgeSeq;
       set({ judgeLoading: true, judgeError: null });
       try {
         const r = await api<Parameters<typeof mapJudge>[0]>("/api/intercept/judge");
+        if (seq !== judgeSeq) return;
         set({ judge: mapJudge(r), judgeLoading: false });
       } catch (e) {
+        if (seq !== judgeSeq) return;
         set({ judgeLoading: false, judgeError: messageOf(e, "兜底审批配置加载失败") });
       }
     },
@@ -195,22 +210,27 @@ export const useInterceptConfigStore = create<InterceptConfigState>()((set, get)
     },
 
     loadJudgeUsage: async () => {
+      const seq = ++usageSeq;
       try {
         const r = await api<Parameters<typeof mapJudgeUsage>[0]>(`/api/intercept/judge/usage?days=${JUDGE_USAGE_DAYS}`);
+        if (seq !== usageSeq) return;
         set({ usage: mapJudgeUsage(r) });
       } catch {
-        // 用量统计是附带信息,失败不打断配置编辑(对齐上游:静默忽略)
+        // 用量统计是附带信息,失败不打断配置编辑(对齐上游:静默忽略);过期响应同样丢弃
       }
     },
 
     // ---- 工具拦截范围 ----
 
     loadScope: async () => {
+      const seq = ++scopeSeq;
       set({ scopeLoading: true, scopeError: null });
       try {
         const r = await api<{ enabled_tools?: string[] }>("/api/intercept/tool-config");
+        if (seq !== scopeSeq) return;
         set({ scopeTools: r.enabled_tools ?? [], scopeLoading: false });
       } catch (e) {
+        if (seq !== scopeSeq) return;
         set({ scopeLoading: false, scopeError: messageOf(e, "工具范围加载失败") });
       }
     },
@@ -233,11 +253,14 @@ export const useInterceptConfigStore = create<InterceptConfigState>()((set, get)
     // ---- 资产级拦截规则(独立端点前缀,与全局规则互不串扰) ----
 
     loadAssetRules: async () => {
+      const seq = ++assetSeq;
       set({ assetLoading: true, assetError: null });
       try {
         const r = await api<{ rules?: Parameters<typeof mapAssetRule>[0][] }>("/api/asset-intercept/rules");
+        if (seq !== assetSeq) return;
         set({ assetRules: (r.rules ?? []).map(mapAssetRule), assetLoading: false });
       } catch (e) {
+        if (seq !== assetSeq) return;
         set({ assetLoading: false, assetError: messageOf(e, "资产拦截规则加载失败"), assetRules: [] });
       }
     },
@@ -286,6 +309,14 @@ export const useInterceptConfigStore = create<InterceptConfigState>()((set, get)
       }
     },
 
-    reset: () => set({ ...INITIAL }),
+    reset: () => {
+      // 作废全部在途响应:所有序号前移,慢的旧 load 一律不再落地
+      listSeq++;
+      judgeSeq++;
+      usageSeq++;
+      scopeSeq++;
+      assetSeq++;
+      set({ ...INITIAL });
+    },
   };
 });

@@ -10,6 +10,7 @@ import {
 import { useInterceptConfigStore } from "../../useInterceptConfigStore";
 import {
   bodyOf,
+  deferredResponse,
   fetchMock,
   jsonResponse,
   mockRuleRoutes,
@@ -182,6 +183,28 @@ describe("拦截规则域", () => {
     expect(ok).toBe(false);
     expect(useInterceptConfigStore.getState().rulesError).toBe("toggle broken");
     expect(fetchMock.mock.calls.length).toBe(before + 1); // 仅 toggle 一次,无重拉
+  });
+
+  it("连续两次 loadRules:慢的旧响应被丢弃,不覆盖新状态", async () => {
+    const gate = deferredResponse();
+    const queue: Promise<Response>[] = [gate.promise]; // 首个请求挂起,其余立即快响应
+    fetchMock.mockImplementation(() => {
+      const next = queue.shift();
+      if (next) return next;
+      return Promise.resolve(jsonResponse(200, { rules: [ruleDto({ id: 9, name: "新响应" })] }));
+    });
+    const stale = useInterceptConfigStore.getState().loadRules();
+    const fresh = useInterceptConfigStore.getState().loadRules();
+    await fresh;
+    expect(useInterceptConfigStore.getState().rules[0].name).toBe("新响应");
+    expect(useInterceptConfigStore.getState().rulesLoading).toBe(false);
+
+    gate.resolve(jsonResponse(200, { rules: [ruleDto({ id: 1, name: "旧响应" })] }));
+    await stale;
+    // 过期守卫:慢的旧响应不落地(成功/错误两路同门)
+    expect(useInterceptConfigStore.getState().rules[0].name).toBe("新响应");
+    expect(useInterceptConfigStore.getState().rulesError).toBeNull();
+    expect(useInterceptConfigStore.getState().rulesLoading).toBe(false);
   });
 });
 

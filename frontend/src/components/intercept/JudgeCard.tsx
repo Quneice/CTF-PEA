@@ -119,7 +119,10 @@ export default function JudgeCard() {
   }
 
   const patch = (p: Partial<JudgeConfigView>) => setCfg((c) => (c ? { ...c, ...p } : c));
-  const selectedProfile = cfg.profileId ? profiles.find((p) => p.id === String(cfg.profileId)) : undefined;
+  // profileId=0 跟随激活/默认配置:测试按钮与 jev 置信度回退到 is_default profile(上游同款;无默认则不显示)
+  const selectedProfile = cfg.profileId
+    ? profiles.find((p) => p.id === String(cfg.profileId))
+    : profiles.find((p) => p.isDefault);
   const selectedIsJev = selectedProfile?.format === 'jev';
 
   const handleTest = () => {

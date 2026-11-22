@@ -4,7 +4,7 @@
 // - 规则/资产规则草稿的客户端预校验(镜像 server validateInterceptRuleReq / validateAssetInterceptRuleReq;
 //   regex 仅 JS 预览警示不拦截,Go RE2 最终由服务端判定)
 // - 工具拦截范围勾选分组(SDK 执行/写入组硬编码对齐上游;DB 工具去重后按 内置/自定义 分组)
-// server 契约见 stores/__tests__/interceptConfig.test.ts 头注释(已逐一 grep 核实)。
+// server 契约见 stores/__tests__/intercept/interceptTestUtils.ts 头注释(已逐一 grep 核实)。
 import type { AssetInterceptKind } from "../../lib/types";
 
 // ---- 类型(camelCase 视图) ----

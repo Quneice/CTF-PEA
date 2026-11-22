@@ -22,7 +22,9 @@ export default function ToolScopeDrawer({ open, onClose }: ToolScopeDrawerProps)
   const loadScope = useInterceptConfigStore((s) => s.loadScope);
   const saveScope = useInterceptConfigStore((s) => s.saveScope);
   const tools = useToolsStore((s) => s.items);
+  const toolsLoading = useToolsStore((s) => s.loading);
   const loadTools = useToolsStore((s) => s.load);
+  const scopeLoading = useInterceptConfigStore((s) => s.scopeLoading);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
 
@@ -68,31 +70,35 @@ export default function ToolScopeDrawer({ open, onClose }: ToolScopeDrawerProps)
           勾选需要进入拦截体系的工具;规则匹配与模型兜底共用此范围,未勾选的工具不会被拦截也不转人工。
         </p>
         <div className="flex-1 space-y-5 overflow-y-auto pr-1">
-          {groups.map((g) => (
-            <div key={g.label}>
-              <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{g.label}</p>
-              <div className="space-y-0.5">
-                {g.tools.map((t) => (
-                  <div key={t.key} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                    <Switch checked={selected.has(t.key)} onChange={(v) => toggle(t.key, v)} />
-                    <label className="min-w-0 flex-1 cursor-pointer" onClick={() => toggle(t.key, !selected.has(t.key))}>
-                      <span className="flex items-center gap-1.5">
-                        <span className="font-mono text-sm text-slate-800 dark:text-slate-100">{t.key}</span>
-                        {t.kind !== 'builtin' && (
-                          <span className="rounded border border-slate-200 px-1 py-0 text-[10px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
-                            {t.kind}
-                          </span>
+          {(scopeLoading || toolsLoading) && groups.length === 0 ? (
+            <p className="py-4 text-sm text-slate-400 dark:text-slate-500">加载中…</p>
+          ) : (
+            groups.map((g) => (
+              <div key={g.label}>
+                <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{g.label}</p>
+                <div className="space-y-0.5">
+                  {g.tools.map((t) => (
+                    <div key={t.key} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                      <Switch checked={selected.has(t.key)} onChange={(v) => toggle(t.key, v)} />
+                      <label className="min-w-0 flex-1 cursor-pointer" onClick={() => toggle(t.key, !selected.has(t.key))}>
+                        <span className="flex items-center gap-1.5">
+                          <span className="font-mono text-sm text-slate-800 dark:text-slate-100">{t.key}</span>
+                          {t.kind !== 'builtin' && (
+                            <span className="rounded border border-slate-200 px-1 py-0 text-[10px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                              {t.kind}
+                            </span>
+                          )}
+                        </span>
+                        {t.description && (
+                          <span className="block truncate text-[11px] text-slate-400 dark:text-slate-500">{t.description}</span>
                         )}
-                      </span>
-                      {t.description && (
-                        <span className="block truncate text-[11px] text-slate-400 dark:text-slate-500">{t.description}</span>
-                      )}
-                    </label>
-                  </div>
-                ))}
+                      </label>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
         <div className="flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">
           <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 dark:text-slate-500">
@@ -110,7 +116,8 @@ export default function ToolScopeDrawer({ open, onClose }: ToolScopeDrawerProps)
             <button
               type="button"
               onClick={handleSave}
-              disabled={saving}
+              disabled={saving || scopeLoading || toolsLoading}
+              title={scopeLoading || toolsLoading ? '清单加载中…' : undefined}
               className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"
             >
               {saving ? '保存中…' : '保存'}

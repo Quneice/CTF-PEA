@@ -3,7 +3,16 @@
 import { describe, expect, it } from "vitest";
 import { fmtTokens, type JudgeConfigView } from "../../intercept/interceptDomain";
 import { useInterceptConfigStore } from "../../useInterceptConfigStore";
-import { bodyOf, fetchMock, JUDGE_DTO, jsonResponse, reqOf, setupInterceptStore, USAGE_DTO } from "./interceptTestUtils";
+import {
+  bodyOf,
+  deferredResponse,
+  fetchMock,
+  JUDGE_DTO,
+  jsonResponse,
+  reqOf,
+  setupInterceptStore,
+  USAGE_DTO,
+} from "./interceptTestUtils";
 
 setupInterceptStore();
 
@@ -107,8 +116,29 @@ describe("LLM 兜底 judge", () => {
     expect(useInterceptConfigStore.getState().judge?.prompt).toBe("内置模板全文…");
   });
 
-  it("loadJudgeUsage:?days=30 映射 cumulative + daily(camelCase)", async () => {
+  it("连续两次 loadJudge:慢的旧响应被丢弃", async () => {
+    const gate = deferredResponse();
+    const queue: Promise<Response>[] = [gate.promise];
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.endsWith("/api/intercept/judge")) return Promise.reject(new Error(`未匹配的请求: ${url}`));
+      const next = queue.shift();
+      if (next) return next;
+      return Promise.resolve(jsonResponse(200, { ...JUDGE_DTO, enabled: true, profile_id: 5 }));
+    });
+    const stale = useInterceptConfigStore.getState().loadJudge();
+    const fresh = useInterceptConfigStore.getState().loadJudge();
+    await fresh;
+    expect(useInterceptConfigStore.getState().judge?.enabled).toBe(true);
+    expect(useInterceptConfigStore.getState().judgeLoading).toBe(false);
+
+    gate.resolve(jsonResponse(200, { ...JUDGE_DTO, enabled: false }));
+    await stale;
+    expect(useInterceptConfigStore.getState().judge?.enabled).toBe(true); // 旧响应未覆盖
+    expect(useInterceptConfigStore.getState().judgeError).toBeNull();
+  });
+
+  it("loadJudgeUsage:?days=30 映射 cumulative + daily(camelCase)", async () => {    fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/api/intercept/judge/usage?days=30")) return Promise.resolve(jsonResponse(200, USAGE_DTO));
       return Promise.reject(new Error(`未匹配的请求: ${url}`));

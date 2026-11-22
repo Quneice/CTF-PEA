@@ -45,6 +45,15 @@ export function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+/** 可手动放行的挂起响应(过期响应守卫竞速用例)。 */
+export function deferredResponse(): { promise: Promise<Response>; resolve: (r: Response) => void } {
+  let resolve!: (r: Response) => void;
+  const promise = new Promise<Response>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 /** 第 N 次请求的 JSON body。 */
 export function bodyOf(call: number): Record<string, unknown> {
   return JSON.parse(String(fetchMock.mock.calls[call][1]?.body ?? "{}")) as Record<string, unknown>;
