@@ -18,20 +18,13 @@
 // 重置分页/搜索/选择;瞬时失败保留上一次公司快照;页码越界回夹。
 import { create } from "zustand";
 import { api, ApiError } from "../lib/api";
+// 资产映射共享层(审查抽取:与 useTaskAssetsStore 逐字重复的 mapAsset/RawAsset 上收 lib,
+// 并补 favicon_mmh3/extra 映射);页签常量兼容 re-export,既有消费方(AssetsPage 等)不动
+import { mapAsset, type RawAsset } from "../lib/assetMappers";
 import type { ScopeRule } from "../lib/companyScope";
 import type { Asset, AssetCounts, AssetKind, Company, CompanyScopeKind, ScopeRow } from "../lib/types";
 
-/** 资产类型页签(顺序与上游一致:根域名 / IP / 子域名 / 应用 / 服务 / 接口)。 */
-export const ASSET_KINDS: AssetKind[] = ["root_domain", "ip", "subdomain", "app", "service", "endpoint"];
-
-export const ASSET_KIND_LABEL: Record<AssetKind, string> = {
-  root_domain: "根域名",
-  ip: "IP",
-  subdomain: "子域名",
-  app: "应用",
-  service: "服务",
-  endpoint: "接口",
-};
+export { ASSET_KINDS, ASSET_KIND_LABEL } from "../lib/assetMappers";
 
 /** scope 写入的一行失败(line 从 1 起,对应编辑框行号)。 */
 export interface ScopeLineFailure {
@@ -52,81 +45,6 @@ export interface ScopeWriteResult extends ScopeSaveResult {
 
 /** 公司范围写语义:append = 追加(不带 reset),replace = 覆盖(reset: true)。 */
 export type ScopeWriteMode = "append" | "replace";
-
-interface RawAsset {
-  id?: number | string;
-  type?: string;
-  company_id?: number | null;
-  task_ids?: number[];
-  domain?: string;
-  root_domain?: string;
-  ip?: string;
-  c_segment?: string;
-  port?: number | null;
-  icp?: string;
-  bound_domains?: string[];
-  open_ports?: Array<Record<string, unknown>>;
-  record_type?: string;
-  record_value?: string[] | string;
-  bundle_id?: string;
-  app_name?: string;
-  category?: string;
-  app_description?: string;
-  app_icp?: string;
-  url?: string;
-  service_type?: string;
-  service_name?: string;
-  status_code?: number | null;
-  content_length?: number | null;
-  page_title?: string;
-  technologies?: string[];
-  auth?: Array<Record<string, unknown>>;
-  method?: string;
-  params?: Array<Record<string, unknown>>;
-  last_seen?: string;
-  task_source?: string;
-  task_source_summary?: string;
-  task_source_node_id?: number | null;
-}
-
-/** server Asset(snake_case,type)→ 桌面 Asset(camelCase,kind)。 */
-function mapAsset(raw: RawAsset): Asset {
-  return {
-    id: Number(raw.id ?? 0),
-    kind: (raw.type ?? "root_domain") as AssetKind,
-    companyId: raw.company_id != null ? Number(raw.company_id) : undefined,
-    taskIds: raw.task_ids ?? [],
-    domain: raw.domain || undefined,
-    rootDomain: raw.root_domain || undefined,
-    ip: raw.ip || undefined,
-    cSegment: raw.c_segment || undefined,
-    port: raw.port != null ? Number(raw.port) : undefined,
-    icp: raw.icp || undefined,
-    boundDomains: raw.bound_domains,
-    openPorts: raw.open_ports?.map((p) => ({ port: Number(p.port ?? 0), service: p.service ? String(p.service) : undefined })),
-    recordType: raw.record_type || undefined,
-    recordValue: raw.record_value,
-    bundleId: raw.bundle_id || undefined,
-    appName: raw.app_name || undefined,
-    category: raw.category || undefined,
-    appDescription: raw.app_description || undefined,
-    appIcp: raw.app_icp || undefined,
-    url: raw.url || undefined,
-    serviceType: raw.service_type || undefined,
-    serviceName: raw.service_name || undefined,
-    statusCode: raw.status_code != null ? Number(raw.status_code) : undefined,
-    contentLength: raw.content_length != null ? Number(raw.content_length) : undefined,
-    pageTitle: raw.page_title || undefined,
-    technologies: raw.technologies,
-    auth: raw.auth,
-    method: raw.method || undefined,
-    params: raw.params,
-    lastSeen: raw.last_seen ?? "",
-    taskSource: raw.task_source || undefined,
-    taskSourceSummary: raw.task_source_summary || undefined,
-    taskSourceNodeId: raw.task_source_node_id != null ? Number(raw.task_source_node_id) : undefined,
-  };
-}
 
 interface RawScopeRow {
   id?: number | string;

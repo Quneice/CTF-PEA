@@ -105,6 +105,8 @@ describe("useAssetsStore(资产库)", () => {
         task_ids: [7, 9],
         url: "https://example.com",
         status_code: 200,
+        favicon_mmh3: "mmh3abc",
+        extra: { cname: "cdn.example.com" },
         open_ports: [{ port: 443, service: "https" }],
       }),
     );
@@ -121,6 +123,8 @@ describe("useAssetsStore(资产库)", () => {
       taskIds: [7, 9],
       url: "https://example.com",
       statusCode: 200,
+      faviconMmh3: "mmh3abc",
+      extra: { cname: "cdn.example.com" },
       openPorts: [{ port: 443, service: "https" }],
     });
     expect(s.total).toBe(1);

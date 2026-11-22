@@ -36,40 +36,32 @@ export default function ScopeEditDrawer({ open, company, mode, onClose, onSaved 
   const [name, setName] = useState('');
   const [draft, setDraft] = useState('');
   const [reason, setReason] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
 
-  // 打开时重置表单:覆盖模式回填现有规则(上游 savedScopeText 语义:取 raw 回填)
+  // 打开时重置表单:仅覆盖模式回填现有规则(上游 EditScopeDialog 的 savedScopeText 语义,
+  // 删行即删规则);追加模式显式清空(上游 AppendScopeDialog 的 setScopeText(""))
   useEffect(() => {
     if (!open) return;
     setName('');
-    setDraft(company ? (company.scope ?? []).map((row) => row.raw.trim()).filter(Boolean).join('\n') : '');
+    setDraft(company && mode === 'replace' ? (company.scope ?? []).map((row) => row.raw.trim()).filter(Boolean).join('\n') : '');
     setReason('');
-    setFormError(null);
-  }, [open, company]);
+  }, [open, company, mode]);
 
+  // 错误(空名称/请求失败)按编辑器文档化契约抛出 → 转失败行回报;
+  // 不在抽屉里吞错返回伪成功,避免绿色「成功 0 条」与红色报错并存
   const handleSave = async (rules: ScopeRule[]): Promise<ScopeSaveResult> => {
-    setFormError(null);
     const trimmedName = name.trim();
-    if (!company && !trimmedName) {
-      setFormError('请输入公司名称');
-      return { added: 0, failed: [] };
+    if (!company && !trimmedName) throw new Error('请先输入公司名称');
+    const result = company
+      ? await useAssetsStore.getState().saveCompanyScope(company.id, rules, mode, reason.trim())
+      : await useAssetsStore.getState().createCompany(trimmedName, rules);
+    if (result.failed.length === 0) {
+      for (const warning of result.warnings ?? []) push(warning, 'info');
+      push(company ? `已保存范围 ${result.added} 条` : `公司已创建,新增范围 ${result.added} 条`, 'success');
+      setDraft('');
+      onSaved?.();
+      onClose();
     }
-    try {
-      const result = company
-        ? await useAssetsStore.getState().saveCompanyScope(company.id, rules, mode, reason.trim())
-        : await useAssetsStore.getState().createCompany(trimmedName, rules);
-      if (result.failed.length === 0) {
-        for (const warning of result.warnings ?? []) push(warning, 'info');
-        push(company ? `已保存范围 ${result.added} 条` : `公司已创建,新增范围 ${result.added} 条`, 'success');
-        setDraft('');
-        onSaved?.();
-        onClose();
-      }
-      return result;
-    } catch (e) {
-      setFormError(e instanceof Error ? e.message : '保存失败');
-      return { added: 0, failed: [] };
-    }
+    return result;
   };
 
   const title = company ? `${MODE_TITLE[mode]} · ${company.name}` : '新建公司';
@@ -79,10 +71,10 @@ export default function ScopeEditDrawer({ open, company, mode, onClose, onSaved 
       <div className="space-y-4">
         <p className="text-sm text-slate-500 dark:text-slate-400">
           {!company
-            ? '保存后按范围文本逐行自动归类:域名 → 根域名、IP / 网段、ICP 备案、其余按关键词。'
+            ? '保存后按范围文本逐行自动归类:域名 → 根域名、IP / 网段、ICP 备案、其余按关键词;范围可留空,后续随时追加。'
             : mode === 'append'
               ? '在该公司现有范围规则后追加,不会改动已生效的规则。'
-              : '用下方文本整体替换该公司现有的全部范围规则,请谨慎操作。'}
+              : '用下方文本整体替换该公司现有的全部范围规则;删光文本即清空该公司全部规则,请谨慎操作。'}
         </p>
 
         {!company && (
@@ -107,7 +99,13 @@ export default function ScopeEditDrawer({ open, company, mode, onClose, onSaved 
           </p>
         )}
 
-        <ScopeTextEditor value={draft} onSave={handleSave} saveLabel={company ? '保存范围' : '创建公司'} />
+        {/* 新建与覆盖允许空规则(空 scope 建公司 / 删光=清空全部);追加仍要求至少一条 */}
+        <ScopeTextEditor
+          value={draft}
+          onSave={handleSave}
+          saveLabel={company ? '保存范围' : '创建公司'}
+          allowEmpty={!company || mode === 'replace'}
+        />
 
         {company && (
           <div className="space-y-1">
@@ -123,12 +121,6 @@ export default function ScopeEditDrawer({ open, company, mode, onClose, onSaved 
               onChange={(e) => setReason(e.target.value)}
             />
           </div>
-        )}
-
-        {formError && (
-          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
-            {formError}
-          </p>
         )}
       </div>
     </Drawer>

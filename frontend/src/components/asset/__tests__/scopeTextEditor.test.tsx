@@ -95,4 +95,21 @@ describe("ScopeTextEditor(范围文本编辑器)", () => {
     expect((screen.getByLabelText("范围规则文本") as HTMLTextAreaElement).value).toBe("");
     expect(screen.queryByText(/保存完成/)).toBeNull();
   });
+
+  it("allowEmpty:空文本可保存,onSave 收到 [];缺省(不传)空文本仍禁用——任务域行为不变", async () => {
+    // 公司域(T17)语义:空 scope 建公司 / 覆盖清空全部 → 允许 0 条规则保存
+    const onSave = vi.fn().mockResolvedValue({ added: 0, failed: [] } satisfies ScopeSaveResult);
+    render(<ScopeTextEditor value="" onSave={onSave} allowEmpty />);
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "批量导入" })).toBeTruthy();
+    await clickSave();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0]).toEqual([]);
+    expect(screen.getByText(/保存完成:成功 0 条/)).toBeTruthy();
+
+    // 缺省 allowEmpty=false:空文本依旧禁用保存(向后兼容)
+    cleanup();
+    render(<ScopeTextEditor value="" onSave={vi.fn()} />);
+    expect(saveButton().disabled).toBe(true);
+  });
 });

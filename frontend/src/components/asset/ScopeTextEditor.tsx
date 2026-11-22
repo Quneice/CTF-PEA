@@ -28,6 +28,12 @@ interface ScopeTextEditorProps {
   onSave: (rules: ScopeRule[]) => Promise<ScopeSaveResult>;
   /** 保存按钮文案;缺省「批量导入」 */
   saveLabel?: string;
+  /**
+   * 允许 0 条规则保存(T17 审查加性扩展,缺省 false 向后兼容任务域行为):
+   * 公司域上游允许空 scope 建公司、覆盖模式删光规则 = 清空全部;
+   * 传 true 时空文本不再禁用保存,onSave 收到 []。
+   */
+  allowEmpty?: boolean;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -39,7 +45,7 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 /** 范围文本编辑器:textarea + 行归类预览 + 可疑行提示 + 保存后逐行成败回报。 */
-export default function ScopeTextEditor({ value, onSave, saveLabel = '批量导入' }: ScopeTextEditorProps) {
+export default function ScopeTextEditor({ value, onSave, saveLabel = '批量导入', allowEmpty = false }: ScopeTextEditorProps) {
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<ScopeSaveResult | null>(null);
@@ -71,7 +77,7 @@ export default function ScopeTextEditor({ value, onSave, saveLabel = '批量导�
   }, [draft]);
 
   const save = async () => {
-    if (saving || rules.length === 0) return;
+    if (saving || (!allowEmpty && rules.length === 0)) return;
     setSaving(true);
     setResult(null);
     try {
@@ -151,7 +157,7 @@ export default function ScopeTextEditor({ value, onSave, saveLabel = '批量导�
         <button
           type="button"
           onClick={() => void save()}
-          disabled={saving || rules.length === 0}
+          disabled={saving || (!allowEmpty && rules.length === 0)}
           className="flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Save className="h-3.5 w-3.5" />
