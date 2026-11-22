@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { Eye, RotateCcw, Save } from 'lucide-react';
 import { renderMarkdown } from '@/lib/markdown';
+import ConfirmDialog from '@/components/common/ConfirmDialog';
 import EmptyState from '@/components/common/EmptyState';
 import Modal from '@/components/common/Modal';
 import Tooltip from '@/components/common/Tooltip';
 import { useAgentsStore } from '@/stores/useAgentsStore';
+import type { PromptVersion } from '@/stores/useAgentsStore';
 import { useToastStore } from '@/stores/useToastStore';
 
 // 提示词分区(编辑器页签一):变量注入 chips + textarea 编辑 + 渲染预览 + 版本历史。
@@ -38,6 +40,8 @@ export default function PromptEditor() {
   // 关闭后不再被在途响应重新弹开;下一次点预览时复位
   const [previewDismissed, setPreviewDismissed] = useState(false);
   const previewOpen = !previewDismissed && (preview != null || previewing);
+  // 版本「填回」会覆盖未保存草稿,草稿非空时先确认
+  const [fillCandidate, setFillCandidate] = useState<PromptVersion | null>(null);
 
   if (!detail) return null;
   const saving = sectionBusy === 'prompt';
@@ -146,8 +150,11 @@ export default function PromptEditor() {
               )}
               <button
                 type="button"
-                title="将该版本填入编辑框"
-                onClick={() => setPromptDraft(ver.template)}
+                title="将该版本填入编辑框(草稿非空时需确认)"
+                onClick={() => {
+                  if (promptDraft.trim()) setFillCandidate(ver);
+                  else setPromptDraft(ver.template);
+                }}
                 className="shrink-0 rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
                 <Eye className="h-3.5 w-3.5" />
@@ -184,6 +191,18 @@ export default function PromptEditor() {
           <EmptyState title="渲染结果为空" hint="模板内容为空或未产出任何文本" />
         )}
       </Modal>
+
+      {/* 填回历史版本确认(覆盖未保存草稿属破坏性操作) */}
+      <ConfirmDialog
+        open={fillCandidate != null}
+        title="填回历史版本"
+        message={`当前编辑框有未保存修改,填回 v${fillCandidate?.version ?? ''} 将覆盖草稿(可先保存或复制留底)。确认覆盖?`}
+        onConfirm={() => {
+          if (fillCandidate) setPromptDraft(fillCandidate.template);
+          setFillCandidate(null);
+        }}
+        onCancel={() => setFillCandidate(null)}
+      />
     </div>
   );
 }
