@@ -113,9 +113,9 @@ describe("TaskDetailPage 外壳(?tab= 同步)", () => {
     expect(screen.getByRole("tab", { name: "会话" }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("?tab=graph → 打开对应占位面板(空态)", async () => {
+  it("?tab=graph → 打开探索链路面板(Task 7 落地,空任务时空态)", async () => {
     renderDetail("/tasks/7?tab=graph");
-    expect(await screen.findByText("探索链路视图将在后续任务接入")).toBeTruthy();
+    expect(await screen.findByText("暂无探索链路")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "探索链路" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByText("还没有会话分段,发起对话后自动创建。")).toBeNull();
   });
