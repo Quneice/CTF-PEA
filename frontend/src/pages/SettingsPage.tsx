@@ -16,6 +16,20 @@ export default function SettingsPage() {
     <div className="mx-auto max-w-3xl space-y-4 p-6">
       <h1 className="text-lg font-semibold">设置</h1>
 
+      {/* 系统设置入口(Phase 2 系统设置挂 /system/settings) */}
+      <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div>
+          <p className="text-sm font-medium">系统设置</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">流量捕获、出口代理与代理池、网络搜索、并发、MCP 服务端</p>
+        </div>
+        <Link
+          to="/system/settings"
+          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+        >
+          前往配置
+        </Link>
+      </div>
+
       <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div>
           <p className="text-sm font-medium">LLM 配置</p>

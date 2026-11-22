@@ -5,6 +5,7 @@ import LoginPage from '@/pages/LoginPage';
 import SetupPage from '@/pages/SetupPage';
 import { useAuthStore } from '@/stores/useAuthStore';
 
+
 // ---- Phase 1 既有页面:组件不变,改 lazy 分包 ----
 const DashboardPage = lazy(() => import('@/pages/DashboardPage'));
 const ChatPage = lazy(() => import('@/pages/ChatPage'));
@@ -14,17 +15,10 @@ const FindingsPage = lazy(() => import('@/pages/FindingsPage'));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
 const LlmSettingsPage = lazy(() => import('@/pages/LlmSettingsPage'));
 
-// ---- Phase 2 占位页:共用一个 PlaceholderPage,后续任务逐个替换为真实页面 ----
-function placeholder(label: string) {
-  return lazy(async () => {
-    const m = await import('@/pages/PlaceholderPage');
-    return { default: () => <m.default label={label} /> };
-  });
-}
-
-const LogsPage = placeholder('日志');
+const LogsPage = lazy(() => import('@/pages/LogsPage'));
 
 // ---- Phase 2 已落地页面 ----
+const SystemSettingsPage = lazy(() => import('@/pages/SystemSettingsPage'));
 const TrafficPage = lazy(() => import('@/pages/TrafficPage'));
 const RepeaterPage = lazy(() => import('@/pages/RepeaterPage'));
 const InterceptApprovalsPage = lazy(() => import('@/pages/InterceptApprovalsPage'));
@@ -115,7 +109,9 @@ export default function AppRoutes() {
         <Route path="/intercept/approvals" element={<InterceptApprovalsPage />} />
         <Route path="/logs" element={<LogsPage />} />
         <Route path="/settings/llm" element={<LlmSettingsPage />} />
+        {/* /settings 保留 Phase 1 基础设置页(顶部入口跳系统设置);系统设置挂 /system/settings */}
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/system/settings" element={<SystemSettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
