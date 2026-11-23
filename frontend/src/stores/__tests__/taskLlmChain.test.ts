@@ -160,6 +160,38 @@ describe("useTaskLlmChainStore(saveChain PUT body)", () => {
     expect(ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("过期守卫:A 保存在途切到 B,A 的 PUT 响应不落 B 的链且返回 false", async () => {
+    let releasePut: (() => void) | null = null;
+    const gatePut = new Promise<Response>((resolve) => {
+      releasePut = () => resolve(jsonResponse(200, { id: "7", llm_profile_ids: [9] }));
+    });
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url === "/api/tasks/7") {
+        return Promise.resolve(jsonResponse(200, { id: "7", llm_profile_ids: [4] }));
+      }
+      if (method === "GET" && url === "/api/tasks/8") {
+        return Promise.resolve(jsonResponse(200, { id: "8", llm_profile_ids: [2] }));
+      }
+      if (method === "PUT" && url === "/api/tasks/7/llm") return gatePut;
+      return Promise.reject(new TypeError("unexpected " + method + " " + url));
+    });
+    await useTaskLlmChainStore.getState().loadChain("7");
+    const saving = useTaskLlmChainStore.getState().saveChain([4]);
+    // 切任务(同卡卸载/挂载时序:close() → loadChain(B))
+    useTaskLlmChainStore.getState().close();
+    await useTaskLlmChainStore.getState().loadChain("8");
+    releasePut!();
+    const ok = await saving;
+    expect(ok).toBe(false);
+    const s = useTaskLlmChainStore.getState();
+    expect(s.taskId).toBe("8");
+    // B 的链不被 A 的 server 确认值 [9] 污染
+    expect(s.llmChain).toEqual([2]);
+    expect(s.saving).toBe(false);
+  });
 });
 
 describe("本地链变更语义(重排/移除)", () => {

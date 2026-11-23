@@ -83,7 +83,7 @@ function ChainRow({
           aria-label={`移除 ${name || `#${id}`}`}
           disabled={disabled}
           onClick={() => onRemove(id)}
-          className="rounded p-1 text-red-500 hover:bg-red-50 disabled:opacity-30 dark:hover:bg-red-950/40"
+          className="rounded p-1 text-red-500 dark:text-red-400 hover:bg-red-50 disabled:opacity-30 dark:hover:bg-red-950/40"
         >
           <X className="h-4 w-4" />
         </button>
@@ -189,7 +189,7 @@ export default function LlmChainCard({ taskId }: LlmChainCardProps) {
         </div>
       </div>
 
-      {error && <p className="text-xs text-red-500">{error}</p>}
+      {error && <p className="text-xs text-red-500 dark:text-red-400">{error}</p>}
       {loading ? (
         <p className="py-2 text-xs text-slate-400 dark:text-slate-500">加载中…</p>
       ) : draft.length === 0 ? (
@@ -217,7 +217,8 @@ export default function LlmChainCard({ taskId }: LlmChainCardProps) {
         </ul>
       )}
 
-      {candidates.length > 0 && (
+      {/* loading 时不显示追加行:此时 setDraft 会被 loadChain resolve 后的链同步覆盖,追加的 id 被静默丢弃 */}
+      {candidates.length > 0 && !loading && (
         <div className="flex items-center gap-2">
           <Select
             value={pendingId}

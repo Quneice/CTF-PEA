@@ -88,12 +88,16 @@ export const useTaskLlmChainStore = create<TaskLlmChainState>()((set, get) => ({
         // 空链显式 [](非省略字段),契约见文件头留证
         body: JSON.stringify({ llm_profile_ids: ids }),
       });
+      // 过期响应守卫(沿 loadChain/overview refresh 先例):PUT 在途时已切换/关闭任务,
+      // A 的 server 确认值不得落 B 的编辑态,否则会把 A 的链保存到 B(跨任务污染)
+      if (get().taskId !== taskId) return false;
       // server 回 {id, llm_profile_ids, active_llm_profile_id, …}(server.go:1929);
       // 以响应确认值落链,响应缺链字段(异常形态)回退本次提交值
       const confirmed = mapChain(r.llm_profile_ids);
       set({ saving: false, llmChain: Array.isArray(r.llm_profile_ids) ? confirmed : [...ids] });
       return true;
     } catch (e) {
+      if (get().taskId !== taskId) return false;
       set({ saving: false, error: e instanceof ApiError ? e.message : "保存任务 LLM 链失败" });
       return false;
     }
