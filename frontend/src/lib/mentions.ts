@@ -47,3 +47,45 @@ export function parseMentions(text: string, agents: MentionAgent[]): Mention[] {
   }
   return [...byStart.values()].sort((a, b) => a.start - b.start);
 }
+
+export interface ActiveMention {
+  /** `@` 在原文中的下标 */
+  start: number;
+  /** 输入侧 token 终点(即 caret) */
+  end: number;
+  /** 正在输入的候选前缀(`@` 之后、caret 之前) */
+  query: string;
+}
+
+/**
+ * 输入侧:caret 前是否正在输入一个 @token(自动补全弹层开关)。
+ * 边界规则与 parseMentions 同源(up activeMention):`@` 前是词字符不算;
+ * query 含空白(agent key 无空白)或超长则关闭。
+ */
+export function activeMention(value: string, caret: number): ActiveMention | null {
+  const before = value.slice(0, caret);
+  const start = before.lastIndexOf("@");
+  if (start < 0 || (start > 0 && MENTION_PREFIX_BLOCK.test(before[start - 1]))) return null;
+  const query = before.slice(start + 1);
+  if (/\s/.test(query) || query.length > 220) return null;
+  return { start, end: caret, query };
+}
+
+export interface MentionSegment {
+  text: string;
+  /** 命中的 agent key;undefined = 普通文本段 */
+  key?: string;
+}
+
+/** 渲染侧:text 按提及切成段,普通段 + 提及段交替(供气泡内高亮 <span>)。 */
+export function mentionSegments(text: string, agents: MentionAgent[]): MentionSegment[] {
+  const out: MentionSegment[] = [];
+  let pos = 0;
+  for (const m of parseMentions(text, agents)) {
+    if (m.start > pos) out.push({ text: text.slice(pos, m.start) });
+    out.push({ text: text.slice(m.start, m.end), key: m.key });
+    pos = m.end;
+  }
+  if (pos < text.length) out.push({ text: text.slice(pos) });
+  return out;
+}

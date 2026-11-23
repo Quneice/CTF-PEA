@@ -332,6 +332,30 @@ describe("useSessionsStore.sendMessage / stopChat", () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain("/api/tasks/7/chat/stop");
     expect(useSessionsStore.getState().chatRunning).toBe(false);
   });
+
+  // —— Phase 1 chatStore 迁移断言(Ruling-2:任务域对话归属 sessions tab)——
+  // 一轮结束信号:result(正常完成)或 is_error 的 text(主 Agent 出错,上游不发
+  // result);二者都把 chatRunning 复位,否则任务对话输入永久冻结。
+  it("mainagent result 帧 → chatRunning 复位(Phase 1 chatStore 迁移)", async () => {
+    wireBaseline();
+    await useSessionsStore.getState().open("7");
+    useSessionsStore.setState({ chatRunning: true });
+    EventSourceStub.last!.onmessage?.({
+      data: JSON.stringify({ seq: 9, worker: "mainagent", kind: "result", summary: "结论", is_error: false, ts: "2026-01-01T00:00:00Z", main_seg: 0 }),
+    } as MessageEvent);
+    expect(useSessionsStore.getState().chatRunning).toBe(false);
+    expect(useSessionsStore.getState().activities.some((a) => a.kind === "result")).toBe(true);
+  });
+
+  it("mainagent 出错(text + is_error)→ chatRunning 复位(Phase 1 chatStore 迁移)", async () => {
+    wireBaseline();
+    await useSessionsStore.getState().open("7");
+    useSessionsStore.setState({ chatRunning: true });
+    EventSourceStub.last!.onmessage?.({
+      data: JSON.stringify({ seq: 10, worker: "mainagent", kind: "text", summary: "（主 Agent 出错：bad key）", is_error: true, ts: "2026-01-01T00:00:00Z", main_seg: 0 }),
+    } as MessageEvent);
+    expect(useSessionsStore.getState().chatRunning).toBe(false);
+  });
 });
 
 describe("useSessionsStore.controlIntent(意图级控制 pause|resume|cancel)", () => {

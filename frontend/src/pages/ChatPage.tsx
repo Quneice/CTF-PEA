@@ -1,84 +1,358 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import MessageList from '@/components/chat/MessageList';
+import { Bot, ChevronDown, Zap } from 'lucide-react';
 import ChatInput from '@/components/chat/ChatInput';
-import { api } from '@/lib/api';
-import { useChatStore } from '@/stores/useChatStore';
+import ConversationList from '@/components/chat/ConversationList';
+import MessageList from '@/components/chat/MessageList';
+import SideQuestionWorkspace from '@/components/chat/SideQuestionWorkspace';
+import TodoPopover from '@/components/chat/TodoPopover';
+import Popover from '@/components/common/Popover';
+import Select from '@/components/common/Select';
+import { CONV_LIST_POLL_MS, useChatStore } from '@/stores/useChatStore';
+import { useLlmSettingsStore } from '@/stores/useLlmSettingsStore';
+import type { Activity } from '@/lib/types';
 
-interface TaskLite {
-  id: string;
-  name: string;
+// chat 页:自由多会话对话(ChatGPT 式,server conversations 路由,cursor 轮询)。
+// 薄壳三段:左栏会话列表(ConversationList)+ 右侧消息区(MessageList)+ 输入区(ChatInput)。
+// - 草稿态:选 agent → 首条消息懒建会话(附件先建会话再上传,附件目录挂在会话下)
+// - 会话态:头部(agent/运行中/侧问入口/Todo/token 统计)+ 消息流 + 输入区 + LLM 配置切换
+// - 侧问:复用 T5 SideQuestionWorkspace,parent = /api/conversations/{id}
+// 任务域对话(?task=)归 sessions tab,不在本页(Ruling-2)。
+
+/** token 统计:完成轮 result 求和 + 进行中最新 usage 尾帧(与任务 console 同口径)。 */
+function tokenTotals(messages: Activity[]) {
+  let input = 0,
+    output = 0,
+    cache = 0;
+  let liveI = 0,
+    liveO = 0,
+    liveC = 0;
+  let turns = 0;
+  for (const a of messages) {
+    if (a.kind === 'result') {
+      input += a.inputTokens ?? 0;
+      output += a.outputTokens ?? 0;
+      cache += a.cacheReadTokens ?? 0;
+      liveI = liveO = liveC = 0;
+    } else if (a.kind === 'usage') {
+      turns += 1;
+      liveI = a.inputTokens ?? 0;
+      liveO = a.outputTokens ?? 0;
+      liveC = a.cacheReadTokens ?? 0;
+    }
+  }
+  const i = input + liveI,
+    o = output + liveO,
+    c = cache + liveC;
+  return { turns, any: i + o + c > 0, i, o, c };
 }
 
-// chat 页:任务主 Agent 编排会话。?task=<id> 优先;否则取当前活动任务或最新任务。
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
+  return String(n);
+}
+
 export default function ChatPage() {
   const [params, setParams] = useSearchParams();
-  const { taskId, messages, running, error, open, send, stop } = useChatStore();
-  const [tasks, setTasks] = useState<TaskLite[]>([]);
+  const {
+    conversations,
+    agents,
+    activeId,
+    messages,
+    running,
+    sending,
+    uploading,
+    pendingAttachments,
+    hasMore,
+    loadingHistory,
+    loadingMore,
+    error,
+  } = useChatStore();
+  const loadConversations = useChatStore((s) => s.loadConversations);
+  const loadAgents = useChatStore((s) => s.loadAgents);
+  const open = useChatStore((s) => s.open);
+  const closeActive = useChatStore((s) => s.closeActive);
+  const close = useChatStore((s) => s.close);
+  const send = useChatStore((s) => s.send);
+  const stop = useChatStore((s) => s.stop);
+  const createConversation = useChatStore((s) => s.createConversation);
+  const uploadAttachments = useChatStore((s) => s.uploadAttachments);
+  const updateProfile = useChatStore((s) => s.updateProfile);
+  const loadEarlier = useChatStore((s) => s.loadEarlier);
+  const profiles = useLlmSettingsStore((s) => s.profiles);
 
+  const [input, setInput] = useState('');
+  const [draftAgent, setDraftAgent] = useState('');
+  const restoredRef = useRef(false);
+
+  // 挂载:agents/profiles/列表各拉一次 + 列表 2s 轮询;卸载关轮询(close 保留状态)
   useEffect(() => {
-    void api<{ tasks: TaskLite[]; active: string }>('/api/tasks').then((r) => {
-      const list = (r.tasks ?? []).map((t) => ({ id: t.id, name: t.name || '未命名任务' }));
-      setTasks(list);
-      const fromUrl = params.get('task');
-      const known = fromUrl && list.some((t) => t.id === fromUrl) ? fromUrl : null;
-      const picked = known ?? (r.active && list.some((t) => t.id === r.active) ? r.active : list[0]?.id ?? null);
-      if (picked && picked !== taskId) {
-        void useChatStore.getState().open(picked);
-        setParams({ task: picked }, { replace: true });
-      }
-    });
+    void loadAgents();
+    void loadConversations();
+    void useLlmSettingsStore.getState().load();
+    const timer = setInterval(() => void loadConversations(), CONV_LIST_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 卸载时关流(保留消息)
-  useEffect(() => () => useChatStore.getState().close(), []);
+  // URL ?c=<id> 恢复选中(刷新回到原会话)
+  useEffect(() => {
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+    const c = Number(params.get('c'));
+    if (Number.isFinite(c) && c > 0 && useChatStore.getState().activeId !== c) void open(c);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const onPick = (id: string) => {
-    if (id !== taskId) {
-      void open(id);
-      setParams({ task: id }, { replace: true });
+  // 选中变化镜像进 URL(replace,不刷历史)
+  useEffect(() => {
+    const next = new URLSearchParams(params);
+    if (activeId != null) next.set('c', String(activeId));
+    else next.delete('c');
+    setParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
+
+  // 草稿 agent 默认选第一个(auto 通常在首)
+  useEffect(() => {
+    if (!draftAgent && agents.length > 0) setDraftAgent(agents[0]!.key);
+  }, [agents, draftAgent]);
+
+  const active = useMemo(() => conversations.find((c) => c.id === activeId) ?? null, [conversations, activeId]);
+  const agent = agents.find((a) => a.key === active?.agentKey);
+  const agentName = agent?.name || active?.agentKey || '';
+  const chatAgents = useMemo(
+    () => agents.filter((a) => !a.builtin || a.role === 'assistant'),
+    [agents],
+  );
+
+  const latestTodoSeq = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if (m.kind === 'tool_use' && m.tool === 'TodoWrite') return m.seq;
     }
+    return null;
+  }, [messages]);
+  const totals = useMemo(() => tokenTotals(messages), [messages]);
+
+  const fetchDetail = useCallback((seq: number) => useChatStore.getState().fetchDetail(seq), []);
+
+  const selectConversation = useCallback(
+    (id: number | null) => {
+      if (id == null) {
+        closeActive();
+        return;
+      }
+      if (id !== useChatStore.getState().activeId) void open(id);
+    },
+    [closeActive, open],
+  );
+
+  // 草稿:首条消息懒建会话(ChatGPT 式);附件需要会话目录 → 先建再传
+  const pickFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    if (activeId == null) {
+      if (!draftAgent) return;
+      const c = await createConversation(draftAgent);
+      if (!c) return;
+      await open(c.id);
+    }
+    await uploadAttachments(files);
   };
 
-  return (
-    <div className="flex h-full flex-col">
-      {/* 任务选择条 */}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900">
-        <span className="text-xs text-slate-500 dark:text-slate-400">任务</span>
-        <select
-          value={taskId ?? ''}
-          onChange={(e) => onPick(e.target.value)}
-          className="max-w-xs rounded-md border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-700 dark:bg-slate-800"
-        >
-          {tasks.length === 0 && <option value="">暂无任务</option>}
-          {tasks.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
-        {running && <span className="animate-pulse text-xs text-emerald-500">● 运行中</span>}
+  const doSend = async () => {
+    if (activeId == null) {
+      const text = input.trim();
+      if (!text || !draftAgent) return;
+      const c = await createConversation(draftAgent);
+      if (!c) return;
+      await open(c.id);
+      if (await send(text)) setInput('');
+      return;
+    }
+    if (await send(input)) setInput('');
+  };
+
+  // 顶部滚动到顶 → 向上翻一页更早历史(保持视觉位置不跳)
+  const onScroll = (e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop > 80 || !hasMore || loadingMore) return;
+    const prevHeight = el.scrollHeight;
+    void loadEarlier().then(() => {
+      requestAnimationFrame(() => {
+        el.scrollTop += el.scrollHeight - prevHeight;
+      });
+    });
+  };
+
+  const draftPane = (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center">
+        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/40">
+          <Bot className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+        </div>
+        <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+          {draftAgent ? `与 ${agents.find((a) => a.key === draftAgent)?.name || draftAgent} 开始新对话` : '选择一个 Agent 开始新对话'}
+        </p>
+        <p className="max-w-md text-xs text-slate-400 dark:text-slate-500">
+          首条消息发出后自动创建会话;消息独立于任务探索图。
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 px-3 py-2 dark:border-slate-800">
+        <Bot className="h-4 w-4 shrink-0 text-slate-400" />
+        <Select
+          value={draftAgent}
+          onChange={setDraftAgent}
+          options={chatAgents.map((a) => ({ value: a.key, label: a.builtin ? a.name : `${a.name}(自定义)` }))}
+          placeholder="选择 Agent"
+        />
+        {error && <p className="min-w-0 flex-1 truncate text-right text-xs text-red-500">{error}</p>}
+      </div>
+      <ChatInput
+        value={input}
+        onChange={setInput}
+        onSend={() => void doSend()}
+        onStop={() => {}}
+        running={false}
+        disabled={!draftAgent || sending || uploading}
+        placeholder="向新 Agent 发出第一条消息…"
+        agents={agents}
+        onPickFiles={(files) => void pickFiles(files)}
+        uploading={uploading}
+      />
+    </>
+  );
+
+  const conversationPane = active && (
+    <>
+      {/* 头部:agent / 运行徽标 / 侧问 / token 统计 */}
+      <div className="flex min-h-[2.75rem] shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-2 dark:border-slate-800">
+        <Bot className="h-4 w-4 shrink-0 text-slate-400" />
+        <span className="max-w-48 min-w-0 truncate text-sm font-medium text-slate-700 dark:text-slate-200">
+          {agentName}
+        </span>
+        <span className="hidden font-mono text-xs text-slate-400 sm:inline dark:text-slate-500">{active.agentKey}</span>
+        {running && (
+          <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
+            <span className="h-1 w-1 animate-pulse rounded-full bg-emerald-500" />
+            运行中
+          </span>
+        )}
+        <SideQuestionWorkspace parent={`/api/conversations/${active.id}`} label={agentName} />
+        <div className="ml-auto flex min-w-0 items-center justify-end gap-x-3 text-xs tabular-nums text-slate-400 dark:text-slate-500">
+          {totals.turns > 0 && <span title="本轮运行模型调用次数">{totals.turns} 轮</span>}
+          {totals.any && (
+            <span className="min-w-0 truncate" title="输入 / cache / 输出 tokens">
+              输入 {fmtTokens(totals.i)} · cache {fmtTokens(totals.c)} · 输出 {fmtTokens(totals.o)}
+            </span>
+          )}
+        </div>
       </div>
 
-      {tasks.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center text-sm text-slate-500 dark:text-slate-400">
-          还没有任务。请先在「任务」页创建任务,再与主 Agent 对话。
-        </div>
-      ) : (
-        <>
-          <div className="min-h-0 flex-1 overflow-auto">
-            <MessageList messages={messages} running={running} />
+      <div className="min-h-0 flex-1 overflow-y-auto" onScroll={onScroll}>
+        {hasMore && (
+          <div className="pb-2 pt-2 text-center text-[11px] text-slate-400 dark:text-slate-500">
+            {loadingMore ? '加载更早消息…' : '滚动到顶部加载更早消息'}
           </div>
-          {error && <p className="shrink-0 px-4 py-1 text-xs text-red-500">{error}</p>}
-          <ChatInput
-            disabled={!taskId}
+        )}
+        {loadingHistory && messages.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-sm text-slate-400 dark:text-slate-500">
+            加载会话历史…
+          </div>
+        ) : (
+          <MessageList
+            messages={messages}
             running={running}
-            onSend={(t) => send(t)}
-            onStop={() => void stop()}
+            agents={agents}
+            fetchDetail={fetchDetail}
+            emptyHint={`向 ${agentName} 发送消息开始对话`}
           />
-        </>
-      )}
+        )}
+      </div>
+
+      {error && <p className="shrink-0 px-4 py-1 text-xs text-red-500">{error}</p>}
+
+      <ChatInput
+        value={input}
+        onChange={setInput}
+        onSend={() => void doSend()}
+        onStop={() => void stop()}
+        running={running}
+        disabled={running || sending}
+        stopDisabled={sending}
+        placeholder={running ? '上一轮处理中…' : '输入消息…(@ 提及 Agent,Enter 发送)'}
+        agents={agents}
+        attachments={pendingAttachments}
+        onRemoveAttachment={(path) =>
+          useChatStore.setState({ pendingAttachments: pendingAttachments.filter((a) => a.path !== path) })
+        }
+        onPickFiles={(files) => void pickFiles(files)}
+        uploading={uploading}
+      />
+
+      {/* 底行:LLM 配置切换(PATCH profile)+ 最新 Todo */}
+      <div className="flex shrink-0 items-center justify-between border-t border-slate-200 px-3 py-1 dark:border-slate-800">
+        <Popover
+          trigger={
+            <button
+              type="button"
+              disabled={running || sending}
+              className="flex items-center gap-1 text-xs text-slate-500 hover:text-emerald-600 disabled:opacity-40 dark:text-slate-400 dark:hover:text-emerald-400"
+            >
+              <Zap className="h-3 w-3" />
+              <span className="max-w-40 truncate">
+                {active.llmProfileId
+                  ? profiles.find((p) => Number(p.id) === active.llmProfileId)?.name || `配置 #${active.llmProfileId}`
+                  : '默认配置'}
+              </span>
+              <ChevronDown className="h-3 w-3" />
+            </button>
+          }
+        >
+          <div className="max-h-64 w-64 overflow-auto py-1">
+            <button
+              type="button"
+              onClick={() => void updateProfile(active.id, null)}
+              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              默认(跟随全局)
+            </button>
+            {profiles
+              .filter((p) => p.format !== 'jev')
+              .map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => void updateProfile(active.id, Number(p.id))}
+                  className="block w-full px-3 py-1.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  {p.name}
+                  <span className="block text-[11px] text-slate-400 dark:text-slate-500">
+                    {p.format} · {p.model}
+                  </span>
+                </button>
+              ))}
+          </div>
+        </Popover>
+        <TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 gap-3 p-3">
+      {/* 左:会话列表 */}
+      <aside className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <ConversationList onSelect={selectConversation} />
+      </aside>
+      {/* 右:草稿态 / 会话态 */}
+      <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        {active ? conversationPane : draftPane}
+      </section>
     </div>
   );
 }
