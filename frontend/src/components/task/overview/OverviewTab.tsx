@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Bug, ListTree, Target } from 'lucide-react';
+import LlmChainCard from '@/components/task/LlmChainCard';
 import type { TaskTabProps } from '@/components/task/tabRegistry';
 import { useTaskDetailStore } from '@/stores/useTaskDetailStore';
 import { useTaskOverviewStore } from '@/stores/useTaskOverviewStore';
@@ -10,9 +11,10 @@ import ScopeCard from './ScopeCard';
 import TokenByModelTable from './TokenByModelTable';
 
 // 总览 tab(Phase 2 Task 6 增强):保留 Phase 1 指标卡/严重度分级/任务信息卡(外壳测试锚定),
-// 其下挂五张管理卡(语义对照 up:web/src/app/(main)/function/tasks/detail/_tabs/overview-tab.tsx):
-// 目标管理 / 操作约束 / 测试范围 / Token 按模型(+LLM 解析)/ 意图表(重跑)。
-// 数据面在 useTaskOverviewStore;详情摘要(名称/状态/指标)沿用 useTaskDetailStore(外壳已 open)。
+// 其下挂六张管理卡(语义对照 up:web/src/app/(main)/function/tasks/detail/_tabs/overview-tab.tsx):
+// 目标管理 / 操作约束 / 测试范围 / LLM 配置链(Ruling-14)/ Token 按模型(+LLM 解析)/ 意图表(重跑)。
+// 数据面在 useTaskOverviewStore(链编辑域独立在 useTaskLlmChainStore,store 565 行逼近 600 上限);
+// 详情摘要(名称/状态/指标)沿用 useTaskDetailStore(外壳已 open)。
 
 const POLL_MS = 5000;
 
@@ -68,6 +70,7 @@ export default function OverviewTab({ taskId }: TaskTabProps) {
       <GoalsCard taskId={taskId} />
       <ConstraintsCard taskId={taskId} />
       <ScopeCard taskId={taskId} />
+      <LlmChainCard taskId={taskId} />
       <TokenByModelTable />
       <IntentTable taskId={taskId} />
     </div>

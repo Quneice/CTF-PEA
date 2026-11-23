@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import OverviewTab from "../OverviewTab";
 import { useTaskDetailStore, type TaskOverview } from "@/stores/useTaskDetailStore";
+import { useTaskLlmChainStore } from "@/stores/useTaskLlmChainStore";
 import { useTaskOverviewStore } from "@/stores/useTaskOverviewStore";
 
 // 总览 tab 冒烟(代替 wails dev 手工冒烟):编辑目标/约束/范围、重跑一条意图的 UI 接线。
@@ -36,9 +37,24 @@ beforeEach(() => {
   fetchMock.mockReset();
   useTaskDetailStore.setState({ taskId: "t1", overview: OVERVIEW, sessions: [], currentSession: 0, findings: [], loading: false, error: null });
   useTaskOverviewStore.getState().close();
+  useTaskLlmChainStore.getState().close();
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
+    // LlmChainCard(Ruling-14):链初值 GET /api/tasks/t1 的 llm_profile_ids + profiles 复用装载
+    if (method === "GET" && url === "/api/tasks/t1") {
+      return Promise.resolve(jsonResponse(200, { id: "t1", name: "冒烟任务", llm_profile_ids: [4, 9] }));
+    }
+    if (method === "GET" && url === "/api/llm/profiles") {
+      return Promise.resolve(
+        jsonResponse(200, {
+          profiles: [
+            { id: "4", name: "任务主档", format: "openai", model: "gpt-test", streaming: true, is_default: false },
+            { id: "9", name: "备份配置", format: "openai", model: "gpt-bak", streaming: false, is_default: false },
+          ],
+        }),
+      );
+    }
     if (method === "GET" && url === "/api/tasks/t1/goals") {
       return Promise.resolve(jsonResponse(200, { goals: [{ id: 1, text: "已有目标", state: "open" }] }));
     }
@@ -81,12 +97,13 @@ afterEach(() => {
 });
 
 describe("OverviewTab(总览增强冒烟)", () => {
-  it("挂载五张管理卡与 token 表,红线指标卡仍在", async () => {
+  it("挂载六张管理卡与 token 表,红线指标卡仍在", async () => {
     render(<OverviewTab taskId="t1" />);
     expect(screen.getByText("目标达成")).toBeTruthy();
     expect(await screen.findByText("目标管理")).toBeTruthy();
     expect(screen.getByText("操作约束")).toBeTruthy();
     expect(screen.getByText("测试范围")).toBeTruthy();
+    expect(screen.getByText("LLM 配置链")).toBeTruthy();
     expect(screen.getByText("Token 用量(按模型)")).toBeTruthy();
     expect(screen.getByText("意图")).toBeTruthy();
     // 数据落地:目标列表 / 范围行 / 意图行 / token 明细(gpt-test 同时出现在明细行与解析行)
@@ -94,7 +111,13 @@ describe("OverviewTab(总览增强冒烟)", () => {
     expect(screen.getByText("example.com")).toBeTruthy();
     expect(screen.getByText("爆破登录口")).toBeTruthy();
     expect(screen.getAllByText("gpt-test").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("主配置")).toBeTruthy();
+    // 主配置同时出现在 token 表解析行与链卡的当前解析行(两处复用 T6 映射)
+    expect(screen.getAllByText("主配置").length).toBeGreaterThanOrEqual(1);
+    // LLM 链卡:GET /api/tasks/t1 的 llm_profile_ids=[4,9] 落两档,第一档「初始生效」
+    expect(await screen.findByText("任务主档")).toBeTruthy();
+    expect(screen.getByText("备份配置")).toBeTruthy();
+    expect(screen.getByText("初始生效")).toBeTruthy();
+    expect(screen.getByText("备份 1")).toBeTruthy();
   });
 
   it("新增目标:输入 + 点击 → POST /goals body {text,vulnclass}", async () => {

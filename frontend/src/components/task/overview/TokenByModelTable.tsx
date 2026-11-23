@@ -13,13 +13,14 @@ function cacheHitRate(cacheRead: number, input: number): string {
   return Math.round((cacheRead / input) * 100) + '%';
 }
 
-const ROLE_LABEL: Record<string, string> = {
+// T6 解析映射(LlmChainCard 复用,勿另立副本):角色名与解析来源的中文标签
+export const ROLE_LABEL: Record<string, string> = {
   mainagent: '主 Agent',
   planner: '规划者',
   worker: 'Worker',
 };
 
-const SOURCE_LABEL: Record<string, string> = {
+export const SOURCE_LABEL: Record<string, string> = {
   agent_binding: 'Agent 绑定',
   task_chain: '任务配置链',
   global_profile: '全局配置',
