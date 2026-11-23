@@ -37,7 +37,7 @@ import (
 // Defaults to "dev" for local builds. Exposed via the authenticated GET /api/version.
 // BuildVersion 桌面版默认版本号(独立于上游 release 流水线);wails build 用
 // -ldflags 注入相同值,保持 /api/health 与 MCP serverInfo 一致。
-var BuildVersion = "v0.3.30-artex-desktop.1"
+var BuildVersion = "v0.3.30-artex-desktop.2"
 
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
