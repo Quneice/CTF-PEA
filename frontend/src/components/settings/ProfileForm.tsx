@@ -24,8 +24,12 @@ export default function ProfileForm({
   const [model, setModel] = useState(editing?.model ?? '');
   const [apiKey, setApiKey] = useState('');
   const [streaming, setStreaming] = useState(editing?.streaming ?? true);
+  // 轮询链成员字段(Task 24):优先级越大越先用(激活配置恒在链首);排除 = 不作故障转移目标
+  const [priority, setPriority] = useState(editing ? String(editing.priority ?? 0) : '0');
+  const [poolExclude, setPoolExclude] = useState(editing?.poolExclude ?? false);
   const [testResult, setTestResult] = useState<string | null>(null);
 
+  const priorityNum = Number(priority);
   const input: SaveProfileInput = {
     id: editing?.id,
     name,
@@ -35,6 +39,8 @@ export default function ProfileForm({
     apiKey,
     hasStoredKey: !!editing?.apiKeyHint,
     streaming,
+    priority: Number.isFinite(priorityNum) ? Math.trunc(priorityNum) : 0,
+    poolExclude,
   };
 
   const onSubmit = async () => {
@@ -97,6 +103,24 @@ export default function ProfileForm({
               className="accent-emerald-600"
             />
             流式输出(SSE;网关不支持流式时关闭)
+          </label>
+          <div className="space-y-1">
+            <label className="text-xs text-slate-500 dark:text-slate-400">轮询优先级(越大越先用)</label>
+            <input
+              className="input"
+              type="number"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value)}
+            />
+          </div>
+          <label className="flex items-center gap-2 self-end text-sm text-slate-600 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={poolExclude}
+              onChange={(e) => setPoolExclude(e.target.checked)}
+              className="accent-emerald-600"
+            />
+            排除轮询(不作故障转移目标)
           </label>
         </div>
 

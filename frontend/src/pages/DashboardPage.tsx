@@ -2,15 +2,46 @@ import { useEffect } from 'react';
 import { Activity, Database, ListChecks, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import StatusBadge from '@/components/common/StatusBadge';
+import ActivityFeedCard from '@/components/dashboard/ActivityFeedCard';
+import AssetCountsCard from '@/components/dashboard/AssetCountsCard';
+import FindingOverviewCard from '@/components/dashboard/FindingOverviewCard';
+import PendingApprovalsCard from '@/components/dashboard/PendingApprovalsCard';
+import SystemHealthCard from '@/components/dashboard/SystemHealthCard';
+import TokenUsageCard from '@/components/dashboard/TokenUsageCard';
+import TrafficRecentCard from '@/components/dashboard/TrafficRecentCard';
+import { useApprovalsStore } from '@/stores/useApprovalsStore';
 import { useDashboardStore } from '@/stores/useDashboardStore';
 
-// 仪表盘:统计卡片 + 最近任务列表(Phase 1;Phase 2 扩展图表与进行中任务面板)。
+// 仪表盘:Phase 1 统计卡 + 最近任务为基座,Task 24 吸收上游 dashboard 增量
+// (系统健康/待审批/ token 图/资产分布/发现概览/流量近况/活动流),不推翻基座。
+// 轮询分组沿用上游(6997a46 dashboard/page.tsx):
+// - 5s:stats/tasks/metrics/活动流(loadFast)+ 待审批(approvals.loadPending)
+// - 15s:资产计数/usage/发现统计/流量近况(loadSlow)
+const FAST_MS = 5000;
+const SLOW_MS = 15000;
+
 export default function DashboardPage() {
-  const { stats, tasks, loading, error, load } = useDashboardStore();
+  const { stats, tasks, loading, error, metrics, load, loadFast, loadSlow } = useDashboardStore();
+  const loadPending = useApprovalsStore((s) => s.loadPending);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    void loadFast();
+    void loadPending();
+    void loadSlow();
+    const fast = setInterval(() => {
+      void loadFast();
+      void loadPending();
+    }, FAST_MS);
+    const slow = setInterval(() => void loadSlow(), SLOW_MS);
+    return () => {
+      clearInterval(fast);
+      clearInterval(slow);
+    };
+  }, [loadFast, loadSlow, loadPending]);
 
   if (loading && !stats) {
     return <div className="flex h-full items-center justify-center text-slate-500">加载中…</div>;
@@ -34,7 +65,7 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6 p-6">
-      {/* 统计卡片 */}
+      {/* 统计卡片(Phase 1 基座) */}
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard icon={ListChecks} label="任务总数" value={taskCount} />
         <StatCard icon={Database} label="资产数" value={stats?.assets ?? 0} />
@@ -46,7 +77,26 @@ export default function DashboardPage() {
         />
       </div>
 
-      {/* 最近任务 */}
+      {/* 增量:系统健康 + 待审批提醒 */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <SystemHealthCard metrics={metrics} />
+        <PendingApprovalsCard />
+      </div>
+
+      {/* 增量:token 消耗图 */}
+      <TokenUsageCard />
+
+      {/* 增量:资产分布 / 发现概览 / 流量近况 */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <AssetCountsCard />
+        <FindingOverviewCard />
+        <TrafficRecentCard />
+      </div>
+
+      {/* 增量:活动流 */}
+      <ActivityFeedCard />
+
+      {/* 最近任务(Phase 1 基座) */}
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-base font-semibold">最近任务</h2>
