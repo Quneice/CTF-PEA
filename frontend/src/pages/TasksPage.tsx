@@ -396,7 +396,7 @@ function TaskItem({ task, selected, onToggle, onControl, onArchive, onDelete }: 
           </button>
         )}
         <Link
-          to={`/chat?task=${task.id}`}
+          to={`/tasks/${task.id}?tab=sessions`}
           className="rounded p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
           title="对话"
         >

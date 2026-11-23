@@ -435,6 +435,7 @@ export const useSessionsStore = create<SessionsState>()((set, get) => {
           `/api/exploration/main-session/new?task=${taskId}`,
           { method: "POST" },
         );
+        if (get().taskId !== taskId) return false; // 期间已切换任务:旧任务新分段不得写入新任务分段表(分段表无轮询自愈,终审 I-5)
         const seq = r.seq ?? 0;
         const state = get();
         set({
@@ -460,6 +461,7 @@ export const useSessionsStore = create<SessionsState>()((set, get) => {
       try {
         let attachments: ChatAttachment[] = [];
         if (files && files.length > 0) attachments = await uploadFiles(taskId, files);
+        if (get().taskId !== taskId) return false; // 上传挂起期间已切换任务:不把旧任务消息发到新任务域(终审 I-5)
         const res = await api<{ mode?: string }>(`/api/chat?task=${taskId}`, {
           method: "POST",
           body: JSON.stringify({
@@ -468,10 +470,12 @@ export const useSessionsStore = create<SessionsState>()((set, get) => {
             seg: get().currentSeg,
           }),
         });
+        if (get().taskId !== taskId) return false; // 期间已切换任务:旧任务响应不把 running 挂到新任务(终审 I-5)
         // mode=rule 是同步完成的一轮(无异步流);llm 模式等待 result/error 复位
         set({ sending: false, chatRunning: res.mode === "rule" ? false : true });
         return true;
       } catch (e) {
+        if (get().taskId !== taskId) return false; // 失败也只落在发起任务
         set({ sending: false, error: e instanceof ApiError ? e.message : "发送失败" });
         return false;
       }
@@ -483,9 +487,11 @@ export const useSessionsStore = create<SessionsState>()((set, get) => {
       set({ stopping: true });
       try {
         await api(`/api/tasks/${taskId}/chat/stop`, { method: "POST" });
+        if (get().taskId !== taskId) return; // 期间已切换任务:旧任务 stop 不得复位新任务的 chatRunning(终审 I-5)
         // 服务端 cancel 后即清 chatBusy;流上不再有 result,前端同步复位防输入冻结
         set({ stopping: false, chatRunning: false });
       } catch (e) {
+        if (get().taskId !== taskId) return; // 失败也只落在发起任务
         set({ stopping: false, error: e instanceof ApiError ? e.message : "停止失败" });
       }
     },
@@ -510,6 +516,7 @@ export const useSessionsStore = create<SessionsState>()((set, get) => {
           `/api/tasks/${taskId}/intents/${intentId}/control`,
           { method: "POST", body: JSON.stringify(body) },
         );
+        if (get().taskId !== taskId) return false; // 期间已切换任务:旧任务意图补丁不写新任务列表(终审 I-5)
         // 本地立即补状态(等 5s 轮询太慢);hard 删除按响应从列表移除
         const rows = get().intents;
         const next =
@@ -523,6 +530,7 @@ export const useSessionsStore = create<SessionsState>()((set, get) => {
         set({ controllingId: null, intents: next });
         return true;
       } catch (e) {
+        if (get().taskId !== taskId) return false; // 失败也只落在发起任务
         set({ controllingId: null, error: e instanceof ApiError ? e.message : "操作失败" });
         return false;
       }

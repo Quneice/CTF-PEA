@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { FlaskConical, RotateCcw } from 'lucide-react';
 import Modal from '@/components/common/Modal';
 import EmptyState from '@/components/common/EmptyState';
@@ -10,8 +11,8 @@ import { useToastStore } from '@/stores/useToastStore';
 // 漏洞复测面板(单漏洞):历史记录 + 发起复测对话框 + 进行中轮询。
 // up:web/src/components/finding-retest-panel.tsx + finding-retest-dialog.tsx 桌面化。
 // 被 详情 retests tab 与 全局 findings 页(Task 13)复用。
-// 注:上游复测行内嵌「查看会话」跳 /chat?c= — 桌面 ChatPage 目前只承载任务域对话
-// (?task=),故此处仅展示复测会话号,不做跳转(Ruling-2,不改 ChatPage)。
+// 注:复测会话号渲染为 /chat?c=<id> 链接(终审 I-4,对齐上游 finding-retest-panel
+// 的「查看会话」跳转);桌面 ChatPage 支持 ?c=<id> 恢复选中会话。
 
 const STATUS_LABEL: Record<string, string> = {
   pending: '等待启动',
@@ -149,7 +150,12 @@ export default function RetestPanel({
                 #{item.id} · {formatDate(item.createdAt)}
               </span>
               {item.conversationId != null ? (
-                <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">复测会话 #{item.conversationId}</span>
+                <Link
+                  to={`/chat?c=${item.conversationId}`}
+                  className="ml-auto shrink-0 text-xs text-emerald-600 hover:underline dark:text-emerald-400"
+                >
+                  复测会话 #{item.conversationId}
+                </Link>
               ) : (
                 <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">会话已删除</span>
               )}

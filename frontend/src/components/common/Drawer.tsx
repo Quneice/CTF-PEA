@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { pushEscLayer } from './escStack';
 
 interface DrawerProps {
   open: boolean;
@@ -10,16 +11,16 @@ interface DrawerProps {
   width?: string;
 }
 
-/** 抽屉:fixed 遮罩 + 贴边滑出面板;Esc / 点击遮罩关闭,点面板内容不关。 */
+/** 抽屉:fixed 遮罩 + 贴边滑出面板;Esc / 点击遮罩关闭,点面板内容不关。
+ *  Esc 走全局层栈(escStack):堆叠弹层时一次 Esc 只关最顶层(终审 I-3)。 */
 export default function Drawer({ open, onClose, title, side = 'right', children, width = '24rem' }: DrawerProps) {
+  // onClose 走 ref:父级每次渲染传新闭包时不得改变层栈顺序(层序 = open 顺序)
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    return pushEscLayer(() => onCloseRef.current()); // 返回值即 release(close/卸载时出栈)
+  }, [open]);
 
   if (!open) return null;
   return (

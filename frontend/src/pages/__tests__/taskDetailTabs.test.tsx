@@ -178,7 +178,8 @@ describe("TaskDetailPage 外壳(?tab= 同步)", () => {
     renderDetail("/tasks/7");
     expect(await screen.findByText("外壳任务")).toBeTruthy();
     expect(screen.getByText("running")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "对话" }).getAttribute("href")).toBe("/chat?task=7");
+    // 终审 I-2:对话入口指向任务详情会话 tab(/chat?task= 是 Phase 1 死链)
+    expect(screen.getByRole("link", { name: "对话" }).getAttribute("href")).toBe("/tasks/7?tab=sessions");
     expect(screen.getByRole("button", { name: "暂停" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull(); // server 无任务级停止端点
   });

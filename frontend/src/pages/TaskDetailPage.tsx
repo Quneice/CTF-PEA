@@ -79,7 +79,7 @@ export default function TaskDetailPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Link
-            to={`/chat?task=${overview.id}`}
+            to={`/tasks/${overview.id}?tab=sessions`}
             className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <Bot className="h-4 w-4" />

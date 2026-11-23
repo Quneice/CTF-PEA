@@ -8,11 +8,34 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
  * 表格（GFM:含无前置竖线写法与冒号对齐）/ 分隔线 / 段落。
  * 全部通过 React 节点输出，天然防 XSS。
  * 图片支持可选 imgSrcResolver：本地相对引用异步解析为 data URL（漏洞浏览器用）。
+ * 协议白名单（终审 C-1）：链接 href 仅 http/https/mailto（不合规降级为纯文本）；
+ * 图片 src 仅 http/https/data:image/blob（不合规拦截为占位文本）。本产品是渗透
+ * 扫描器，被扫页面内容经 LLM 进入 findings/报告/chat 再被渲染，注入链现实。
  */
 
 export type ImgSrcResolver = (src: string) => Promise<string> | string;
 
 const HTTP_RE = /^(https?:|data:|blob:)/i;
+
+/** 链接安全协议白名单:http/https/mailto(终审 C-1)。 */
+const SAFE_LINK_RE = /^(https?:|mailto:)/i;
+
+/** 图片安全协议白名单:http/https/data:image/blob(终审 C-1)。 */
+const SAFE_IMG_RE = /^(https?:|data:image\/|blob:)/i;
+
+/** 脚本类协议:无论走哪条路径(含 resolver)都不入 DOM。 */
+const SCRIPT_SRC_RE = /^\s*(javascript|vbscript|livescript|mocha):/i;
+
+/** 链接 href 白名单校验:合规返回修剪后的 href,不合规返回 null(调用方降级为纯文本)。 */
+export function safeHref(raw: string): string | null {
+  const href = raw.trim();
+  return SAFE_LINK_RE.test(href) ? href : null;
+}
+
+/** 图片 src 白名单校验:合规 true;脚本类与非 image data: 一律拒绝。 */
+export function isSafeImgSrc(raw: string): boolean {
+  return SAFE_IMG_RE.test(raw.trim());
+}
 
 /** 最小 HTML 实体解码（图片 src 里偶见 &amp; 等）。 */
 function unescapeHtml(s: string): string {
@@ -24,9 +47,12 @@ function unescapeHtml(s: string): string {
     .replace(/&#39;/g, "'");
 }
 
-/** 图片：无 resolver 时直接渲染；有 resolver 且是本地引用时异步加载，加载中/失败给占位。 */
+/** 图片：无 resolver 时直接渲染；有 resolver 且是本地引用时异步加载，加载中/失败给占位。
+ *  src 过协议白名单（终审 C-1）：http/https/data:image/blob 直接渲染;本地相对引用
+ *  交给 resolver 解析为 data URL;javascript:/data:text/html 等一律拦截为占位文本。 */
 function MarkdownImg({ src, alt, resolve }: { src: string; alt?: string; resolve?: ImgSrcResolver }) {
   const needResolve = !!resolve && !HTTP_RE.test(src);
+  const blocked = SCRIPT_SRC_RE.test(src) || (!isSafeImgSrc(src) && !needResolve);
   const [resolved, setResolved] = useState<string | null>(needResolve ? null : src);
   const [failed, setFailed] = useState(false);
 
@@ -45,6 +71,7 @@ function MarkdownImg({ src, alt, resolve }: { src: string; alt?: string; resolve
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src, needResolve]);
 
+  if (blocked) return <span className="md-img-fail">⚠ 图片已拦截（不支持的协议）：{src}</span>;
   if (failed) return <span className="md-img-fail">⚠ 图片加载失败：{src}</span>;
   if (needResolve && !resolved) return <span className="md-img-loading">🖼 图片加载中…</span>;
   return <img className="md-img" src={resolved ?? src} alt={alt ?? ''} loading="lazy" />;
@@ -113,11 +140,17 @@ function inline(text: string, resolve?: ImgSrcResolver): ReactNode[] {
       if (isImg) {
         nodes.push(<MarkdownImg key={key++} src={href} alt={lm[1]} resolve={resolve} />);
       } else {
-        nodes.push(
-          <a key={key++} href={href} target="_blank" rel="noreferrer">
-            {lm[1]}
-          </a>,
-        );
+        // 终审 C-1:链接 href 过协议白名单,不合规(javascript: 等)降级为纯文本
+        const safe = safeHref(href);
+        if (safe == null) {
+          nodes.push(lm[1]);
+        } else {
+          nodes.push(
+            <a key={key++} href={safe} target="_blank" rel="noreferrer">
+              {lm[1]}
+            </a>,
+          );
+        }
       }
     }
     last = m.index + token.length;

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { renderMarkdown } from "../markdown";
+import { isSafeImgSrc, renderMarkdown, safeHref } from "../markdown";
 
 // 移植自 CTF-NET-Pentest 的轻量渲染器在本仓可用的冒烟断言(完整行为以源仓验证为准)。
 describe("renderMarkdown(移植)", () => {
@@ -85,5 +85,72 @@ describe("renderMarkdown(GFM 扩展)", () => {
     expect(screen.getByText("待办事项")).toBeTruthy();
     expect(screen.getByText("已完成事项")).toBeTruthy();
     expect(screen.getByText("普通项")).toBeTruthy();
+  });
+});
+
+// 终审 C-1(安全):本产品是渗透扫描器,被扫页面内容经 LLM 进入 findings/报告/chat
+// 再被渲染——markdown 链接 href 与图片 src 必须过协议白名单,注入链现实。
+describe("renderMarkdown(链接/图片协议白名单 C-1)", () => {
+  afterEach(cleanup);
+
+  it("safeHref:http/https/mailto 放行,javascript:/data:text/html/vbscript:/相对路径 → null", () => {
+    expect(safeHref("https://example.com/a?b=1")).toBe("https://example.com/a?b=1");
+    expect(safeHref("http://example.com")).toBe("http://example.com");
+    expect(safeHref("mailto:a@b.c")).toBe("mailto:a@b.c");
+    expect(safeHref("HTTPS://EXAMPLE.COM")).toBe("HTTPS://EXAMPLE.COM"); // 协议大小写不敏感
+    expect(safeHref("javascript:alert(1)")).toBeNull();
+    expect(safeHref("JaVaScRiPt:alert(1)")).toBeNull();
+    expect(safeHref("vbscript:msgbox(1)")).toBeNull();
+    expect(safeHref("data:text/html;base64,PHNjcmlwdD4=")).toBeNull();
+    expect(safeHref("file:///etc/passwd")).toBeNull();
+    expect(safeHref("/relative/path")).toBeNull();
+    expect(safeHref("#anchor")).toBeNull();
+  });
+
+  it("[x](javascript:…) 降级为纯文本,不可点击", () => {
+    const html = renderToStaticMarkup(<>{renderMarkdown("点我 [x](javascript:alert(1)) 结束")}</>);
+    expect(html).not.toContain("<a");
+    expect(html).not.toContain("javascript:"); // href 不入 DOM(内联正则在第一个 ) 截断,残余右括号留在正文)
+    expect(html).toContain("点我 x"); // 保留链接文字,href 丢弃
+  });
+
+  it("[x](https://…) 正常渲染为链接", () => {
+    const html = renderToStaticMarkup(<>{renderMarkdown("见 [官网](https://example.com) 说明")}</>);
+    expect(html).toContain('<a href="https://example.com"');
+    expect(html).toContain(">官网</a>");
+  });
+
+  it("[x](mailto:…) 正常渲染为链接", () => {
+    const html = renderToStaticMarkup(<>{renderMarkdown("联系 [管理员](mailto:admin@example.com)")}</>);
+    expect(html).toContain('<a href="mailto:admin@example.com"');
+  });
+
+  it("isSafeImgSrc:http/https/data:image/blob 放行,脚本类/非 image data: 拒绝", () => {
+    expect(isSafeImgSrc("https://example.com/a.png")).toBe(true);
+    expect(isSafeImgSrc("data:image/png;base64,AAAA")).toBe(true);
+    expect(isSafeImgSrc("data:image/svg+xml;base64,AAAA")).toBe(true);
+    expect(isSafeImgSrc("blob:https://example.com/uuid")).toBe(true);
+    expect(isSafeImgSrc("javascript:alert(1)")).toBe(false);
+    expect(isSafeImgSrc("data:text/html;base64,PHNjcmlwdD4=")).toBe(false);
+    expect(isSafeImgSrc("vbscript:x")).toBe(false);
+  });
+
+  it("![x](data:image/…) 正常渲染为图片", () => {
+    const html = renderToStaticMarkup(
+      <>{renderMarkdown("![截屏](data:image/png;base64,AAAA)")}</>,
+    );
+    expect(html).toContain('<img class="md-img" src="data:image/png;base64,AAAA"');
+  });
+
+  it("![x](javascript:…) 被拒:不产生 img 元素,降级为拦截占位", () => {
+    const html = renderToStaticMarkup(<>{renderMarkdown("![x](javascript:alert(1))")}</>);
+    expect(html).not.toContain("<img");
+    expect(html).toContain("已拦截");
+  });
+
+  it("原始 HTML img 行的 javascript: src 同样被拒(<img> 原始标签路径)", () => {
+    const html = renderToStaticMarkup(<>{renderMarkdown('<img src="javascript:alert(1)" alt="x">')}</>);
+    expect(html).not.toContain("<img");
+    expect(html).toContain("已拦截");
   });
 });
