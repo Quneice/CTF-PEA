@@ -466,9 +466,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
       set({ uploading: true, error: null });
       try {
         const atts = await uploadFiles(id, files);
+        if (get().activeId !== id) return false; // 挂起期间已切会话:旧附件不进新会话
         set({ pendingAttachments: [...get().pendingAttachments, ...atts], uploading: false });
         return true;
       } catch (e) {
+        if (get().activeId !== id) return false; // 失败也只落在发起会话
         set({ uploading: false, error: e instanceof ApiError ? e.message : "附件上传失败" });
         return false;
       }
@@ -490,11 +492,13 @@ export const useChatStore = create<ChatState>()((set, get) => {
             attachments: atts.length > 0 ? atts : undefined,
           }),
         });
+        if (get().activeId !== id) return false; // 挂起期间已切会话:发送意图作废,running 不挂到新会话
         // 202 后台跑一轮;轮询立即首跳把落库的人 turn 拉回来
         set({ sending: false, running: true, pendingAttachments: [] });
         startPoll();
         return true;
       } catch (e) {
+        if (get().activeId !== id) return false; // 失败也只落在发起会话
         // 失败不清附件(与文本一起恢复,输入框文本由页面保留)
         set({ sending: false, error: e instanceof ApiError ? e.message : "发送失败" });
         return false;
@@ -508,7 +512,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         await api(`/api/conversations/${id}/stop`, { method: "POST" });
         // 不立即复位 running:server cancel 后轮询一跳即见 running=false 并自停(上游语义)
       } catch (e) {
-        set({ error: e instanceof ApiError ? e.message : "停止失败" });
+        if (get().activeId === id) set({ error: e instanceof ApiError ? e.message : "停止失败" });
       }
     },
 
@@ -517,6 +521,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (id == null) return "";
       try {
         const r = await api<{ detail?: unknown }>(`/api/conversations/${id}/messages/${seq}`);
+        if (activeId !== id) return ""; // 挂起期间已切会话:旧正文不污染新会话同 seq 消息
         const detail = typeof r.detail === "string" ? r.detail : "";
         set({ messages: get().messages.map((m) => (m.seq === seq ? { ...m, detail } : m)) });
         return detail;

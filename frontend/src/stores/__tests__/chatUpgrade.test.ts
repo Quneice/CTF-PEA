@@ -549,3 +549,4 @@ describe("agents 提及候选 + activeMention 输入侧 token", () => {
     expect(activeMention("@re\nx", 3)).toEqual({ start: 0, end: 3, query: "re" });
   });
 });
+
