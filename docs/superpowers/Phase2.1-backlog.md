@@ -38,3 +38,7 @@
 ## 服务器对照遗留(Ruling-15/20 关联)
 
 - 批量条对终态任务 pause/resume 的 400 呈现方式与上游对照(Ruling-20)。
+
+## 启动体验(2026-11-23 真机发现)
+
+18. **Boot 失败(端口被占)窗口显示 Not Found**——旧实例占 18787 时,新 exe Boot 失败 → BackendAddr() 空 → 前端相对请求打到 Wails assetserver → 404。修法:App.tsx 对 `BootState()==="failed"` 渲染显式错误页(含"端口被占用,请退出旧实例"指引),对 `BackendAddr()===""` 阻止任何 api 请求;顺带考虑 Boot 失败时尝试/提示检测占用进程。
