@@ -2,7 +2,7 @@
 
 // Boot 失败(端口被占)时定位占用者:netstat -ano 找 LISTENING 行的 PID,
 // tasklist 把 PID 翻译成进程名。错误信息带上它,用户一眼看出"是哪个旧实例/进程
-// 占着 18787",不用再猜(Phase2.1 backlog #18 的诊断半边)。
+// 占着 18887",不用再猜(Phase2.1 backlog #18 的诊断半边)。
 package desktop
 
 import (

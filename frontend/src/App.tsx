@@ -21,8 +21,8 @@ export default function App() {
     // 空地址先小重试几次再判失败。
     const resolveAddr = async (): Promise<string> => {
       if (!w) {
-        setApiBase('http://127.0.0.1:18787');
-        return 'http://127.0.0.1:18787';
+        setApiBase('http://127.0.0.1:18887');
+        return 'http://127.0.0.1:18887';
       }
       for (let i = 0; i < 5; i++) {
         const a = await w.BackendAddr();

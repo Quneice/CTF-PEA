@@ -40,16 +40,27 @@ func TestPaths(t *testing.T) {
 		t.Fatalf("DataDir 目录应已创建: %v", err)
 	}
 
-	if got := Addr(); got != "127.0.0.1:18787" {
-		t.Fatalf("Addr() = %q, 要 127.0.0.1:18787", got)
+	if got := Addr(); got != "127.0.0.1:18887" {
+		t.Fatalf("Addr() = %q, 要 127.0.0.1:18887", got)
 	}
-	if got := ProxyAddr(); got != "127.0.0.1:18788" {
-		t.Fatalf("ProxyAddr() = %q, 要 127.0.0.1:18788", got)
+	if got := ProxyAddr(); got != "127.0.0.1:18888" {
+		t.Fatalf("ProxyAddr() = %q, 要 127.0.0.1:18888", got)
 	}
 
 	want := filepath.Join(dir, "ctf-pentest.db")
 	if got := SQLitePath(); got != want {
 		t.Fatalf("SQLitePath() = %q, 要 %q", got, want)
+	}
+}
+
+func TestAddrEnvOverrides(t *testing.T) {
+	t.Setenv("CTF_PENTEST_ADDR", "127.0.0.1:19999")
+	t.Setenv("CTF_PENTEST_PROXY_ADDR", "127.0.0.1:19998")
+	if got := Addr(); got != "127.0.0.1:19999" {
+		t.Fatalf("Addr() override = %q, 要 127.0.0.1:19999", got)
+	}
+	if got := ProxyAddr(); got != "127.0.0.1:19998" {
+		t.Fatalf("ProxyAddr() override = %q, 要 127.0.0.1:19998", got)
 	}
 }
 

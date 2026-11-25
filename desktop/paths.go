@@ -25,10 +25,11 @@ var renamePath = os.Rename
 
 // 默认监听地址。避开用户机器上可能并存的服务:
 //   - 8787/8788:Docker 版占用
-//   - 18787/18788:桌面版 API 与流量代理
+//   - 18787/18788:另一项目 artex-desktop 占用,不能动
+//   - 18887/18888:桌面版 API 与流量代理
 const (
-	defaultAddr      = "127.0.0.1:18787"
-	defaultProxyAddr = "127.0.0.1:18788"
+	defaultAddr      = "127.0.0.1:18887"
+	defaultProxyAddr = "127.0.0.1:18888"
 )
 
 // configBase 返回用户配置根目录;无用户配置目录的极端环境退回 exe 目录。
@@ -77,11 +78,22 @@ func DataDir() string {
 	return dir
 }
 
-// Addr 返回后端 API 默认监听地址。
-func Addr() string { return defaultAddr }
+// Addr 返回后端 API 监听地址。CTF_PENTEST_ADDR 可覆盖默认值,便于在端口冲突时
+// 不重新编译直接换端口。
+func Addr() string {
+	if v := os.Getenv("CTF_PENTEST_ADDR"); v != "" {
+		return v
+	}
+	return defaultAddr
+}
 
-// ProxyAddr 返回流量记录代理默认监听地址。
-func ProxyAddr() string { return defaultProxyAddr }
+// ProxyAddr 返回流量记录代理监听地址。CTF_PENTEST_PROXY_ADDR 可覆盖默认值。
+func ProxyAddr() string {
+	if v := os.Getenv("CTF_PENTEST_PROXY_ADDR"); v != "" {
+		return v
+	}
+	return defaultProxyAddr
+}
 
 // ToolsDataDir returns the pentest-tools sidecar data directory. It is a sibling
 // of DataDir, not a child: DataDir is browsable through /api/workspace/*, and

@@ -24,15 +24,15 @@ wails build -ldflags "-X github.com/Quneice/CTF-PEA/server.BuildVersion=v0.3.30-
 | 数据库 | `%APPDATA%/CTF-PENTEST/ctf-pentest.db`(SQLite WAL) |
 | JWT 密钥 | `%APPDATA%/CTF-PENTEST-keys/jwt.key`(首启生成) |
 | skills 解压 | `%APPDATA%/CTF-PENTEST/skills`(内嵌资源,版本标记触发重解压) |
-| 流量代理 | `127.0.0.1:18788` |
-| 后端 API | `127.0.0.1:18787`(仅本机回环) |
+| 流量代理 | `127.0.0.1:18888` |
+| 后端 API | `127.0.0.1:18887`(仅本机回环) |
 
 全新空库:与 Docker 部署的数据彻底独立,不存在迁移关系。
 
 ## 冒烟清单(每次发版过一遍)
 
 > 真机冒烟**需用户在桌面环境执行**。执行前先退出正在运行的
-> CTF-PENTEST(释放 18787 端口),并使用干净用户目录
+> CTF-PENTEST(释放 18887 端口),并使用干净用户目录
 > (新 Windows 用户或清空 `%APPDATA%/CTF-PENTEST`),双击 `build/bin/CTF-PENTEST.exe`。
 
 基础链路(Phase 1 继承):

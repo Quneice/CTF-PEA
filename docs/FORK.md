@@ -52,4 +52,4 @@ cd frontend && npm test && npm run build
 wails build
 ```
 
-桌面冒烟：退出旧实例释放 18787 端口，在干净用户目录下双击 `build/bin/CTF-PENTEST.exe`，完成初始化→登录→仪表盘；再检查 `%APPDATA%/CTF-PENTEST/ctf-pentest.db` 与 `%APPDATA%/CTF-PENTEST-keys/jwt.key` 已生成。
+桌面冒烟：确认 18887 端口空闲（另一项目 artex-desktop 使用 18787/18788，不冲突），在干净用户目录下双击 `build/bin/CTF-PENTEST.exe`，完成初始化→登录→仪表盘；再检查 `%APPDATA%/CTF-PENTEST/ctf-pentest.db` 与 `%APPDATA%/CTF-PENTEST-keys/jwt.key` 已生成。

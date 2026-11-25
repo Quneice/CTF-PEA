@@ -18,11 +18,11 @@ import (
 
 // BootOptions 桌面壳传给 server 的启动参数。
 type BootOptions struct {
-	Addr      string // 后端监听地址(127.0.0.1:18787)
+	Addr      string // 后端监听地址(默认 127.0.0.1:18887)
 	DataDir   string // 数据目录(%APPDATA%/CTF-PENTEST)
 	DBPath    string // SQLite 文件路径(空=DataDir/ctf-pentest.db)
 	KeyDir    string // JWT 密钥目录(必须在工作区根之外,防 /api/workspace 拉走;空=沿用 DataDir)
-	ProxyAddr string // 流量代理地址("127.0.0.1:18788";空串禁用)
+	ProxyAddr string // 流量代理地址(默认 127.0.0.1:18888;空串禁用)
 	SkillDir  string // skills 解压目录
 }
 
