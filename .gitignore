@@ -28,6 +28,7 @@ web/public/demo-version.json
 /docs/*
 !/docs/FORK.md
 !/docs/RELEASE.md
+!/docs/pentest-tools.md
 !/docs/superpowers/
 
 # os
