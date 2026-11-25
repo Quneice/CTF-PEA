@@ -144,7 +144,7 @@ export default function AppLayout() {
       >
         <div className="flex h-12 items-center gap-2 border-b border-slate-200 px-3 dark:border-slate-800">
           <ShieldAlert className="h-5 w-5 shrink-0 text-emerald-500" />
-          {!sidebarCollapsed && <span className="truncate font-semibold">ARTEX Desktop</span>}
+          {!sidebarCollapsed && <span className="truncate font-semibold">CTF-PENTEST</span>}
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto p-2">{navGroups()}</nav>
         <button

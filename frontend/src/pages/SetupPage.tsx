@@ -4,7 +4,7 @@ import { useAuthStore } from '@/stores/useAuthStore';
 
 const MIN_PASSWORD = 8;
 
-// 首次启动:设置管理员密码(上游单用户模型,用户名固定 ARTEX)。
+// 首次启动:设置管理员密码(单用户模型,用户名固定 CTF-PENTEST)。
 // 提交成功由后端直接签发 token → store 转 ready,路由进主界面。
 export default function SetupPage() {
   const setup = useAuthStore((s) => s.setup);
@@ -37,7 +37,7 @@ export default function SetupPage() {
       >
         <div className="flex items-center gap-2">
           <ShieldAlert className="h-6 w-6 text-emerald-500" />
-          <h1 className="text-lg font-semibold">初始化 ARTEX Desktop</h1>
+          <h1 className="text-lg font-semibold">初始化 CTF-PENTEST</h1>
         </div>
         <p className="text-sm text-slate-500 dark:text-slate-400">首次使用,请为管理员设置密码。</p>
         <div className="space-y-1">

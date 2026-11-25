@@ -19,27 +19,27 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/intercept/jev"
-	"github.com/Autumn-27/artex/llmpool"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
+	"github.com/Quneice/CTF-PEA/intercept/jev"
+	"github.com/Quneice/CTF-PEA/llmpool"
+	"github.com/Quneice/CTF-PEA/llmrec"
+	"github.com/Quneice/CTF-PEA/report"
+	"github.com/Quneice/CTF-PEA/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 )
 
-// BuildVersion is the backend application version, injected from cmd/artex at
-// startup (which in turn gets it from -ldflags "-X main.version=<tag>").
+// BuildVersion is the backend application version, injected at build time
+// (via -ldflags "-X main.version=<tag>" for CLI builds).
 // Defaults to "dev" for local builds. Exposed via the authenticated GET /api/version.
-// BuildVersion 桌面版默认版本号(独立于上游 release 流水线);wails build 用
+// BuildVersion 桌面版默认版本号(独立于服务端 release 流水线);wails build 用
 // -ldflags 注入相同值,保持 /api/health 与 MCP serverInfo 一致。
-var BuildVersion = "v0.3.30-artex-desktop.2"
+var BuildVersion = "v0.3.30-ctf-pentest.3"
 
-// Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
+// Server exposes the CTF-PENTEST backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
 	scheduleMu sync.Mutex
@@ -1089,7 +1089,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/mcp", s.pgSaveMCP)
 	mux.HandleFunc("DELETE /api/mcp/{id}", s.pgDeleteMCP)
 	mux.HandleFunc("GET /api/mcp/{id}/tools", s.pgMCPTools)
-	// MCP 服务端(ARTEX 对外暴露的 /mcp)：开关、访问令牌、调用审计
+	// MCP 服务端(CTF-PENTEST 对外暴露的 /mcp)：开关、访问令牌、调用审计
 	mux.HandleFunc("GET /api/mcp-server/settings", s.getMCPServerSettings)
 	mux.HandleFunc("PUT /api/mcp-server/settings", s.putMCPServerSettings)
 	mux.HandleFunc("GET /api/mcp-server/tokens", s.listMCPServerTokens)
@@ -1132,6 +1132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/retry-policy", s.pgGetLLMRetryPolicy)
 	mux.HandleFunc("POST /api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
 	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
+	mux.HandleFunc("GET /api/llm/inflight", s.pgLLMInflight)
 	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
 
@@ -2493,7 +2494,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	stage, err := os.MkdirTemp("", "artex-finding-export-")
+	stage, err := os.MkdirTemp("", "ctf-pentest-finding-export-")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

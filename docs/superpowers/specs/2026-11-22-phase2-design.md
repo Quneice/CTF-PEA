@@ -1,9 +1,9 @@
-# ARTEX Desktop Phase 2 设计文档(全功能对齐上游)
+# CTF-PENTEST Phase 2 设计文档(全功能对齐上游)
 
 日期:2026-11-22
 状态:待用户确认
 前置:Phase 1 MVP 已交付(`docs/superpowers/plans/2026-11-20-phase1.md`),9 个页面 + Wails 壳 + SQLite 化已上线
-上游基线:RuoJi6/ARTEX v0.3.30(`upstream/main`,前端源码 30 个页面约 3 万行)
+上游基线:Quneice/CTF-PEA v0.3.30(`upstream/main`,前端源码 30 个页面约 3 万行)
 
 ## 1. 意图与为什么
 

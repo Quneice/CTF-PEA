@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Radio, Trash2 } from 'lucide-react';
+import InflightCard from '@/components/llm/InflightCard';
 import CodeBlock from '@/components/common/CodeBlock';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
 import DebouncedSearch from '@/components/common/DebouncedSearch';
@@ -98,6 +99,9 @@ export default function LlmRecordsPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
+      {/* 实时在途调用(1s 轮询,挂载即订阅、离开即停):卡住排查的入口视图 */}
+      <InflightCard />
+
       {/* 标题行:录制开关在右 */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">

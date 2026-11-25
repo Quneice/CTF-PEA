@@ -20,12 +20,12 @@ afterEach(() => {
 
 describe("useTaskReportStore.load(报告拉取)", () => {
   it("GET /api/report?task=<id> 且原文保存 markdown", async () => {
-    fetchMock.mockResolvedValue(textResponse(200, "# ARTEX 渗透测试报告\n\n## 关键发现\n- [高] SQL 注入"));
+    fetchMock.mockResolvedValue(textResponse(200, "# CTF-PENTEST 渗透测试报告\n\n## 关键发现\n- [高] SQL 注入"));
     await useTaskReportStore.getState().load("7");
     expect(String(fetchMock.mock.calls[0][0])).toBe("/api/report?task=7");
     const s = useTaskReportStore.getState();
     expect(s.taskId).toBe("7");
-    expect(s.text).toBe("# ARTEX 渗透测试报告\n\n## 关键发现\n- [高] SQL 注入");
+    expect(s.text).toBe("# CTF-PENTEST 渗透测试报告\n\n## 关键发现\n- [高] SQL 注入");
     expect(s.loading).toBe(false);
     expect(s.error).toBeNull();
   });

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
 func TestFindingCaseReviewTaskMessagePolicy(t *testing.T) {

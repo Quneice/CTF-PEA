@@ -248,7 +248,7 @@ describe("FindingReproductionPanel 报告解析", () => {
 });
 
 describe("FindingAutoChat 会话恢复", () => {
-  const STORAGE_KEY = "artex.finding.auto-conversation.42";
+  const STORAGE_KEY = "ctf-pentest.finding.auto-conversation.42";
   // jsdom 沙箱源无 localStorage,沿 authFlow 约定 stub globalThis.localStorage(组件同口径读取)
   const storageMock = (() => {
     const map = new Map<string, string>();

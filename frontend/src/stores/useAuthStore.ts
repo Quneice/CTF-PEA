@@ -9,7 +9,7 @@ import { ApiError, api, authStatus, getApiToken, initPassword, login as apiLogin
 
 export type AuthStatusState = "checking" | "setup" | "login" | "ready" | "error";
 
-const TOKEN_KEY = "artex_token";
+const TOKEN_KEY = "ctf_pentest_token";
 
 function loadSavedToken(): string | null {
   try {

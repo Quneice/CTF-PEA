@@ -127,7 +127,7 @@ export default function FindingAutoChat({
   const cursorRef = useRef(0);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const safeTitle = findingTitle.replace(/[[\]\r\n]/g, ' ').trim().slice(0, 100);
-  const storageKey = `artex.finding.${agentKey}-conversation.${findingId}`;
+  const storageKey = `ctf-pentest.finding.${agentKey}-conversation.${findingId}`;
 
   const createConversation = useCallback(async () => {
     setManualEmpty(false);

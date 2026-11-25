@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 
-// 登录页:上游单用户模型,用户名固定 ARTEX,只采集管理员密码。
+// 登录页:单用户模型,用户名固定 CTF-PENTEST,只采集管理员密码。
 export default function LoginPage() {
   const login = useAuthStore((s) => s.login);
   const error = useAuthStore((s) => s.error);
@@ -10,7 +10,7 @@ export default function LoginPage() {
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void login('ARTEX', password);
+    void login('CTF-PENTEST', password);
   };
 
   return (
@@ -21,7 +21,7 @@ export default function LoginPage() {
       >
         <div className="flex items-center gap-2">
           <ShieldAlert className="h-6 w-6 text-emerald-500" />
-          <h1 className="text-lg font-semibold">登录 ARTEX Desktop</h1>
+          <h1 className="text-lg font-semibold">登录 CTF-PENTEST</h1>
         </div>
         <div className="space-y-1">
           <label htmlFor="login-password" className="text-sm text-slate-600 dark:text-slate-300">

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 const maxRemarkRunes = db.MaxTaskRemarkRunes

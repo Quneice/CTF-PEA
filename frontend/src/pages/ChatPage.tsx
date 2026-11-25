@@ -9,7 +9,9 @@ import TodoPopover from '@/components/chat/TodoPopover';
 import Popover from '@/components/common/Popover';
 import Select from '@/components/common/Select';
 import { CONV_LIST_POLL_MS, useChatStore } from '@/stores/useChatStore';
+import { useInflightStore } from '@/stores/useInflightStore';
 import { useLlmSettingsStore } from '@/stores/useLlmSettingsStore';
+import { inflightStatusLine } from '@/lib/inflight';
 import type { Activity } from '@/lib/types';
 
 // chat 页:自由多会话对话(ChatGPT 式,server conversations 路由,cursor 轮询)。
@@ -105,6 +107,9 @@ export default function ChatPage() {
     restoredRef.current = true;
     const c = Number(params.get('c'));
     if (Number.isFinite(c) && c > 0 && useChatStore.getState().activeId !== c) void open(c);
+    else if (useChatStore.getState().activeId != null) useChatStore.getState().resume();
+    // 切页回来 store 保留了 activeId 与 running=true,但 close() 已停轮询(死区):
+    // open() 被上面条件跳过 → resume() 重启轮询,UI 才能跟上 server 的 running 复位。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -139,6 +144,20 @@ export default function ChatPage() {
   }, [messages]);
   const totals = useMemo(() => tokenTotals(messages), [messages]);
 
+  // LLM 在途视图:running 期间订阅 /api/llm/inflight(1s 轮询,引用计数),
+  // 把"处理中…"升级为「处理中 · 模型 · 生成中/连接中 · 已 Ns」——卡住时直接可见
+  // 在不在干活、在调哪个模型。轮次间隙(无在途调用)回退朴素文案。
+  const inflightCalls = useInflightStore((s) => s.calls);
+  useEffect(() => {
+    if (!running) return;
+    useInflightStore.getState().acquire('chat');
+    return () => useInflightStore.getState().release('chat');
+  }, [running]);
+  const runningHint = useMemo(
+    () => (activeId != null ? inflightStatusLine(inflightCalls, `conv-${activeId}`, Date.now()) : null),
+    [inflightCalls, activeId],
+  );
+
   const fetchDetail = useCallback((seq: number) => useChatStore.getState().fetchDetail(seq), []);
 
   const selectConversation = useCallback(
@@ -148,6 +167,7 @@ export default function ChatPage() {
         return;
       }
       if (id !== useChatStore.getState().activeId) void open(id);
+      else useChatStore.getState().resume(); // 同一会话:若是「处理中…」死区则借此恢复轮询
     },
     [closeActive, open],
   );
@@ -267,6 +287,7 @@ export default function ChatPage() {
           <MessageList
             messages={messages}
             running={running}
+            runningHint={runningHint}
             agents={agents}
             fetchDetail={fetchDetail}
             emptyHint={`向 ${agentName} 发送消息开始对话`}

@@ -67,7 +67,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
     { key: "port", label: "端口", kind: "number", placeholder: "587", help: "587=STARTTLS,465=隐式 TLS" },
     { key: "username", label: "用户名", kind: "text" },
     { key: "password", label: "密码/授权码", kind: "password" },
-    { key: "from", label: "发件人", kind: "text", placeholder: "artex@example.com" },
+    { key: "from", label: "发件人", kind: "text", placeholder: "ctf-pentest@example.com" },
     { key: "to", label: "收件人", kind: "list", help: "逗号或空白分隔多个地址" },
     { key: "tls", label: "启用 TLS", kind: "switch", help: "关闭=明文(仅内网调试用)" },
   ],

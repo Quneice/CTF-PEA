@@ -92,7 +92,7 @@ describe("SetupPage", () => {
 });
 
 describe("LoginPage", () => {
-  it("提交 → POST /api/auth/login(username 固定 ARTEX)→ ready", async () => {
+  it("提交 → POST /api/auth/login(username 固定 CTF-PENTEST)→ ready", async () => {
     useAuthStore.setState({ status: "login" });
     fetchMock.mockResolvedValue(jsonResponse(200, { token: "jwt-login" }));
     render(<LoginPage />);
@@ -102,7 +102,7 @@ describe("LoginPage", () => {
     await waitFor(() => expect(useAuthStore.getState().status).toBe("ready"));
     expect(fetchMock.mock.calls[0][0]).toContain("/api/auth/login");
     const init = fetchMock.mock.calls[0][1];
-    expect(JSON.parse(String(init?.body))).toEqual({ username: "ARTEX", password: "pw123456" });
+    expect(JSON.parse(String(init?.body))).toEqual({ username: "CTF-PENTEST", password: "pw123456" });
   });
 
   it("凭证错误 → 渲染错误消息并留在 login", async () => {

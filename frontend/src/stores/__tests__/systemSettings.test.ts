@@ -127,7 +127,7 @@ function tokenDto(overrides: Record<string, unknown> = {}): Record<string, unkno
   return {
     id: 11,
     name: "外部 agent",
-    token_prefix: "artex_abcd",
+    token_prefix: "ctf_pentest_abcd",
     scopes: ["tasks"],
     company_ids: [1],
     max_active_tasks: 2,
@@ -210,7 +210,7 @@ function wireRoutes(opts: { settings?: unknown; mcpSettings?: unknown } = {}) {
     if (url.endsWith("/api/mcp-server/tokens") && method === "POST") {
       const t = tokenDto({ id: 12, name: body?.name ?? "新令牌" });
       tokens = [...tokens, t];
-      return Promise.resolve(jsonResponse(201, { token: "artex_plaintext_once", item: t }));
+      return Promise.resolve(jsonResponse(201, { token: "ctf_pentest_plaintext_once", item: t }));
     }
     if (/\/api\/mcp-server\/tokens\/11\/revoke$/.test(url) && method === "POST") {
       tokens = tokens.map((t) => (t.id === 11 ? { ...t, revoked_at: "2026-01-02T00:00:00Z" } : t));
@@ -461,7 +461,7 @@ describe("useSystemSettingsStore — MCP 服务端与令牌", () => {
     const s = useSystemSettingsStore.getState();
     expect(s.mcpSettings).toMatchObject({ enabled: false, path: "/mcp", basicAuthEnabled: false, allowedIps: ["192.168.1.10"], clientIp: "127.0.0.1" });
     expect(s.mcpTokens).toHaveLength(1);
-    expect(s.mcpTokens[0]).toMatchObject({ id: 11, name: "外部 agent", prefix: "artex_abcd", revoked: false });
+    expect(s.mcpTokens[0]).toMatchObject({ id: 11, name: "外部 agent", prefix: "ctf_pentest_abcd", revoked: false });
   });
 
   it("saveMcpSettings:PUT 开关并回填", async () => {
@@ -479,8 +479,8 @@ describe("useSystemSettingsStore — MCP 服务端与令牌", () => {
     const plaintext = await useSystemSettingsStore.getState().createMcpToken({ name: "外部 agent 2", scopes: ["tasks"], expiresInDays: 30 });
     const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/api/mcp-server/tokens") && c[1]?.method === "POST");
     expect(JSON.parse(String(call![1]?.body))).toMatchObject({ name: "外部 agent 2", scopes: ["tasks"], expires_in_days: 30 });
-    expect(plaintext).toBe("artex_plaintext_once");
-    expect(useSystemSettingsStore.getState().createdToken).toBe("artex_plaintext_once");
+    expect(plaintext).toBe("ctf_pentest_plaintext_once");
+    expect(useSystemSettingsStore.getState().createdToken).toBe("ctf_pentest_plaintext_once");
     expect(useSystemSettingsStore.getState().mcpTokens).toHaveLength(2);
     useSystemSettingsStore.getState().clearCreatedToken();
     expect(useSystemSettingsStore.getState().createdToken).toBeNull();

@@ -1,5 +1,5 @@
-// desktop/boot.go:进程内组装并启动上游 ARTEX server。
-// 装配顺序照搬上游 cmd/artex/main.go:NewManager → server.New → http.Server;
+// desktop/boot.go:进程内组装并启动 CTF-PENTEST server。
+// 装配顺序照搬命令行入口:NewManager → server.New → http.Server;
 // 信号处理由 Wails 生命周期取代,selfupdate 分支已删除(桌面版禁用)。
 package desktop
 
@@ -12,13 +12,14 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Autumn-27/artex/server"
+	"github.com/Quneice/CTF-PEA/server"
 )
 
 // BootOptions 桌面壳传给 server 的启动参数。
 type BootOptions struct {
 	Addr      string // 后端监听地址(127.0.0.1:18787)
-	DataDir   string // 数据目录(%APPDATA%/artex-desktop)
+	DataDir   string // 数据目录(%APPDATA%/CTF-PENTEST)
+	DBPath    string // SQLite 文件路径(空=DataDir/ctf-pentest.db)
 	KeyDir    string // JWT 密钥目录(必须在工作区根之外,防 /api/workspace 拉走;空=沿用 DataDir)
 	ProxyAddr string // 流量代理地址("127.0.0.1:18788";空串禁用)
 	SkillDir  string // skills 解压目录
@@ -51,9 +52,13 @@ func (h *BootHandle) Stop(timeout time.Duration) error {
 	return err
 }
 
-// Boot 启动 ARTEX server 并开始监听。返回的 handle 用 Stop 停止。
+// Boot 启动 CTF-PENTEST server 并开始监听。返回的 handle 用 Stop 停止。
 // 同步预绑定端口:被占时立即报错,而不是壳报 ready 后所有请求失败。
 func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
+	// 必须最先做:后续 NewManager/server.New 的 python/curl 探测和运行期 norma 的
+	// Bash/MCP 子进程都靠这个隐藏控制台继承,否则 GUI 进程每 spawn 一个控制台
+	// 程序就闪一个黑框(见 console_windows.go)。
+	HideChildConsoleWindows()
 	if err := os.MkdirAll(opts.DataDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
@@ -64,9 +69,13 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 	if err := os.MkdirAll(keyDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create key dir: %w", err)
 	}
-	// SQLite DSN 经 env 注入:上游 NewManager 内部走 pgdb.DSN() 的 env 分支,
-	// 避免 diff 上游 manager.go。
-	os.Setenv("ARTEX_SQLITE_DSN", sqliteDSN(filepath.Join(opts.DataDir, "artex.db")))
+	// SQLite DSN 经 env 注入:NewManager 内部走 pgdb.DSN() 的 env 分支,
+	// 避免 diff manager.go。
+	dbPath := opts.DBPath
+	if dbPath == "" {
+		dbPath = filepath.Join(opts.DataDir, dbFileName)
+	}
+	os.Setenv("CTF_PENTEST_SQLITE_DSN", sqliteDSN(dbPath))
 
 	mgr, err := server.NewManager(opts.DataDir, opts.ProxyAddr)
 	if err != nil {
@@ -82,6 +91,13 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 		cancel()
 		if cerr := mgr.Close(); cerr != nil {
 			err = fmt.Errorf("%w (close manager: %v)", err, cerr)
+		}
+		// 端口被占时把占用者写进错误:前端失败页直接显示"谁占的",不再猜
+		// (Phase2.1 backlog #18 诊断半边;windows 下经 netstat+tasklist 查)。
+		if port, perr := net.ResolveTCPAddr("tcp", opts.Addr); perr == nil && port.Port > 0 {
+			if holder := portHolderInfo(port.Port); holder != "" {
+				err = fmt.Errorf("%w(占用者: %s)", err, holder)
+			}
 		}
 		return nil, fmt.Errorf("listen %s: %w", opts.Addr, err)
 	}

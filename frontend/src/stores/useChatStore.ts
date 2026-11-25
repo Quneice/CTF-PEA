@@ -184,6 +184,12 @@ interface ChatState {
   send: (text: string) => Promise<boolean>;
   /** 停止当前会话一轮(server 复位 running 后轮询自停) */
   stop: () => Promise<void>;
+  /**
+   * 恢复轮询:running=true 但循环已死时(回合中切页 close() 停轮询、running 保留;
+   * 回到页面时挂载逻辑因 activeId 与 URL 一致跳过 open())重启轮询链,
+   * 让 UI 重新跟上 server 的 running 真值。循环活着或非 running 态是 no-op。
+   */
+  resume: () => void;
   /** 懒加载一条消息全量正文(列表端点省略 detail);结果合并进 messages */
   fetchDetail: (seq: number) => Promise<string>;
   /** 关闭当前会话回到草稿态(清消息区与轮询,保留列表) */
@@ -510,10 +516,16 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (!id) return;
       try {
         await api(`/api/conversations/${id}/stop`, { method: "POST" });
-        // 不立即复位 running:server cancel 后轮询一跳即见 running=false 并自停(上游语义)
+        // 不立即复位 running:server cancel 后轮询一跳即见 running=false 并自停(上游语义)。
+        // 若轮询已死(回合中切页 close() 的死区),startPoll 重启链路;循环活着则是 no-op。
+        if (get().activeId === id) startPoll();
       } catch (e) {
         if (get().activeId === id) set({ error: e instanceof ApiError ? e.message : "停止失败" });
       }
+    },
+
+    resume: () => {
+      if (get().running) startPoll();
     },
 
     fetchDetail: async (seq) => {

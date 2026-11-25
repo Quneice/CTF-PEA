@@ -1,6 +1,6 @@
 // lib/api.ts — 后端 HTTP 访问层。
 // baseURL 由壳注入(Boot 后 BackendAddr()),JWT 经 Authorization: Bearer 附带,
-// 与上游 server/auth.go 的 extractToken 契约一致(Bearer / cookie / ?token=)。
+// 与 server/auth.go 的 extractToken 契约一致(Bearer / cookie / ?token=)。
 // 非法 token(401 token_expired)统一清 token 并广播,useAuthStore 监听后回 login。
 
 export class ApiError extends Error {

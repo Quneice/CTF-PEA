@@ -1,4 +1,4 @@
-// ARTEX Desktop 入口:Wails v2 壳。上游 cmd/artex 的职责移交至此。
+// CTF-PENTEST 入口:Wails v2 壳。
 package main
 
 import (
@@ -17,7 +17,7 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:            "ARTEX Desktop",
+		Title:            "CTF-PENTEST",
 		Width:            1440,
 		Height:           900,
 		MinWidth:         1024,
@@ -25,6 +25,12 @@ func main() {
 		AssetServer:      &assetserver.Options{Assets: assets},
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,
+		// 单实例锁:第二次启动不再因端口被旧实例占用而 Boot 失败 → 前端 404「Not Found」
+		// (Phase2.1 backlog #18 根治半边),而是唤起已有实例的窗口后自行退出。
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               "ctf-pentest-18787-singleton",
+			OnSecondInstanceLaunch: app.secondInstanceLaunch,
+		},
 		Windows: &windows.Options{
 			WebviewIsTransparent: false,
 		},

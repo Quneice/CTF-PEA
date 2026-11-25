@@ -6,6 +6,10 @@ export function BackendAddr() {
   return window['go']['main']['App']['BackendAddr']();
 }
 
+export function BootError() {
+  return window['go']['main']['App']['BootError']();
+}
+
 export function BootState() {
   return window['go']['main']['App']['BootState']();
 }

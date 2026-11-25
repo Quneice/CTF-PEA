@@ -34,7 +34,7 @@ const META = {
     { kind: "email", default_rate_per_min: 60, secret_keys: ["password"] },
   ],
   enabled: true,
-  public_base_url: "https://artex.example.com",
+  public_base_url: "https://ctf-pentest.example.com",
   digest_interval_min: 30,
   defaults: { digest_interval_min: 30 },
   stats: { channels: 3, channels_on: 2, pending: 4, failed: 1, sent_today: 12, backlog_age_ms: 610000 },
@@ -192,7 +192,7 @@ describe("load(meta + channels)", () => {
     expect(s.error).toBeNull();
     expect(s.meta).toMatchObject({
       enabled: true,
-      publicBaseUrl: "https://artex.example.com",
+      publicBaseUrl: "https://ctf-pentest.example.com",
       digestIntervalMin: 30,
       defaultDigestMin: 30,
     });

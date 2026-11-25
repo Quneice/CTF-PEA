@@ -11,7 +11,7 @@ import { create } from "zustand";
 import { ApiError, api } from "../lib/api";
 import type { TrafficExchange } from "../lib/types";
 
-export const REPEATER_STORAGE_KEY = "artex:repeater:v1";
+export const REPEATER_STORAGE_KEY = "ctf-pentest:repeater:v1";
 /** 历史封顶(上游 MAX_HISTORY)。 */
 export const REPEATER_MAX_HISTORY = 20;
 /** 持久化时单条响应正文截断阈值(上游 MAX_RESPONSE_CHARS)。 */

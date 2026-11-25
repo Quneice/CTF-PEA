@@ -1,38 +1,55 @@
-# ARTEX Desktop 二次开发说明
+# CTF-PENTEST 桌面版维护说明
 
-## 基线
+## 架构
 
-- 上游:https://github.com/RuoJi6/ARTEX(remote 名 `upstream`)
-- 基线:**tag v0.3.30**(commit 6997a46)
-- 工作分支:`desktop-phase1`
-- 许可证:AGPL-3.0(衍生分发须同协议开源)
+桌面版由 Wails v2 壳（Go）+ React SPA（`frontend/`）组成：
 
-## 二开改动边界
+- `main.go` / `app.go`：窗口生命周期。Startup 阶段调用 `desktop.Boot` 启动内嵌 server，Shutdown 阶段优雅停止。
+- `desktop/`：桌面适配层——数据目录、密钥目录、端口、skills 解压、进程内启动/停止、端口占用诊断。
+- `server/`：HTTP/JSON API、SSE 与 MCP 服务端。前端全部走 HTTP/SSE，仅通过 Wails 绑定获取后端地址。
+- `db/`：modernc.org/sqlite（纯 Go，WAL），schema 位于 `db/schema.sql`。
+- `llmrec/`：LLM 调用记录与在途调用状态。
 
-除以下列出的文件外,上游 Go 包保持零改动(以 `git diff upstream/main -- .` 审查):
+## 改动边界
 
-| 改动 | 位置 | 说明 |
+| 区域 | 位置 | 说明 |
 |------|------|------|
-| 数据层 SQLite 化(获准深改区) | `db/` | PostgreSQL→modernc SQLite,WAL;函数签名不变 |
-| 入口移交 Wails 壳 | `cmd/artex/` 删除 | 由 `main.go`/`app.go` 取代 |
-| 禁用在线自更新 | `server/update*.go`、selfupdate 调用路径 | 防止官方构建覆盖二开版 |
-| 前端嵌入 | `server/webui_embed.go` | Wails 自带 assetserver 承载,此路径不再使用 |
-| 数据目录桌面化 | `config/` | `%APPDATA%/artex-desktop` |
-| skills 内嵌解压 | `desktop/skills/`(自仓库根移入)| 新增适配层,首启解压到 `%APPDATA%/artex-desktop/skills` |
-| 增量 API | `server/desktop_extras.go` | 新文件,不动存量端点契约 |
+| 数据层 SQLite 化（深改区） | `db/` | PostgreSQL→modernc SQLite，WAL；对外函数签名保持不变 |
+| 桌面入口 | `main.go` / `app.go` | Wails 生命周期取代命令行入口 |
+| 在线自更新 | `server/update*.go`、`selfupdate` 调用路径 | 桌面版禁用，防止服务端构建覆盖桌面二进制 |
+| 前端嵌入 | `server/webui_embed.go` | Wails 自带 assetserver 承载，此路径不参与桌面构建 |
+| 数据目录桌面化 | `desktop/paths.go` | `%APPDATA%/CTF-PENTEST`（密钥目录为 `%APPDATA%/CTF-PENTEST-keys`） |
+| skills 内嵌解压 | `desktop/skills/` | 首启解压到数据目录下的 `skills/`，版本标记触发重解压 |
+| 桌面增量 API | `server/desktop_extras.go` | 新文件，不改存量端点契约 |
 
-## 上游合并方法
+除上述区域外，服务端包保持行为稳定，避免桌面端与 Docker/服务端部署出现双份语义。
 
-```bash
-git fetch upstream --tags
-git merge upstream/main        # 或指定 tag
-```
+## 数据与迁移
 
-- `db/` 之外:正常 merge,冲突以上游为准(我们不改)
-- `db/` 之内:冲突逐个人工裁定,**SQLite 方言为准**
-- `selfupdate` 恢复调用与 `cmd/artex` 的 merge 产物:继续禁用/删除
-- 节奏:需要上游新功能时按 tag 合并,不自动追
+| 内容 | 位置 |
+|------|------|
+| SQLite | `%APPDATA%/CTF-PENTEST/ctf-pentest.db`（WAL） |
+| skills | `%APPDATA%/CTF-PENTEST/skills` |
+| 流量记录 | `%APPDATA%/CTF-PENTEST/` 下 |
+| JWT 密钥 | `%APPDATA%/CTF-PENTEST-keys/jwt.key`（首启生成） |
+
+首次启动会把旧版本的桌面数据目录整体迁移到新目录，并把旧数据库文件及其 `-wal`/`-shm` 一并改名。迁移失败（文件占用、权限）时继续使用旧路径，保证数据仍可打开；新旧目录并存时使用新目录、不合并。卸载/重置时删除上述两个目录即可。
 
 ## 打包
 
-`wails build` → `build/bin/artex-desktop.exe`(WebView2 壳,无 CGO,无外部依赖)。
+```bash
+wails build
+# 产物：build/bin/CTF-PENTEST.exe（WebView2 壳，无 CGO，无外部运行时依赖）
+```
+
+前端由 Wails 构建时调用 `frontend:build` 生成，不要手工修改 `frontend/dist`。
+
+## 验证
+
+```bash
+go test ./...
+cd frontend && npm test && npm run build
+wails build
+```
+
+桌面冒烟：退出旧实例释放 18787 端口，在干净用户目录下双击 `build/bin/CTF-PENTEST.exe`，完成初始化→登录→仪表盘；再检查 `%APPDATA%/CTF-PENTEST/ctf-pentest.db` 与 `%APPDATA%/CTF-PENTEST-keys/jwt.key` 已生成。

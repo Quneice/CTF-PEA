@@ -15,7 +15,7 @@ import type { Conversation } from '@/lib/types';
 // 对照 up:chat/page.tsx ConversationItem/AgentGroupHeader;桌面收敛为单组件。
 
 const LIST_PAGE = 100; // 一次渲染的行数上限(超出「加载更多」)
-const COLLAPSED_KEY = 'artex.chat.collapsed-agents';
+const COLLAPSED_KEY = 'ctf-pentest.chat.collapsed-agents';
 
 function convDate(s: string): string {
   const d = new Date(s);

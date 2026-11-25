@@ -1,29 +1,29 @@
-# RELEASE — ARTEX Desktop
+# RELEASE — CTF-PENTEST
 
 ## 构建
 
 ```bash
-# 前置:Go(上游 go.mod 版本)、Node + npm、Wails CLI(wails v2)
+# 前置:Go(go.mod 版本)、Node + npm、Wails CLI(wails v2)
 cd frontend && npm install --legacy-peer-deps && cd ..
-wails build -ldflags "-X github.com/Autumn-27/artex/server.BuildVersion=v0.3.30-artex-desktop.2"
-# 产物:build/bin/artex-desktop.exe(WebView2 壳,无 CGO,无外部运行时依赖)
+wails build -ldflags "-X github.com/Quneice/CTF-PEA/server.BuildVersion=v0.3.30-ctf-pentest.3"
+# 产物:build/bin/CTF-PENTEST.exe(WebView2 壳,无 CGO,无外部运行时依赖)
 ```
 
-- 版本号规则:`v<上游tag>-artex-desktop.<序号>`。代码内默认值在
+- 版本号规则:`v<基线版本>-ctf-pentest.<序号>`。代码内默认值在
   `server/server.go` 的 `BuildVersion`;发布时以 `-ldflags` 覆盖,两处保持一致。
-  (Phase 1 = `artex-desktop.1`,Phase 2 = `artex-desktop.2`。)
+  (Phase 1 = `ctf-pentest.1`,Phase 2 = `ctf-pentest.2`,本次更名 = `ctf-pentest.3`。)
 - 验证版本:启动后 `GET /api/version`(需登录)应返回注入的版本号
   (`/api/health` 仅 `{ok:true}` 不带版本;MCP serverInfo 同源 BuildVersion)。
 - `server/webui_embed.go`(`//go:build embedui` 标签门控)在桌面构建中**不参与
-  编译**,与 Wails 自带的 `frontend/dist` embed 不冲突;上游合并时保留原样即可。
+  编译**,与 Wails 自带的 `frontend/dist` embed 不冲突;服务端构建时保留原样即可。
 
 ## 数据与目录
 
 | 内容 | 位置 |
 |------|------|
-| 数据库 | `%APPDATA%/artex-desktop/artex.db`(SQLite WAL) |
-| JWT 密钥 | `%APPDATA%/artex-desktop/jwt.key`(首启生成) |
-| skills 解压 | `%APPDATA%/artex-desktop/skills`(内嵌资源,版本标记触发重解压) |
+| 数据库 | `%APPDATA%/CTF-PENTEST/ctf-pentest.db`(SQLite WAL) |
+| JWT 密钥 | `%APPDATA%/CTF-PENTEST-keys/jwt.key`(首启生成) |
+| skills 解压 | `%APPDATA%/CTF-PENTEST/skills`(内嵌资源,版本标记触发重解压) |
 | 流量代理 | `127.0.0.1:18788` |
 | 后端 API | `127.0.0.1:18787`(仅本机回环) |
 
@@ -32,8 +32,8 @@ wails build -ldflags "-X github.com/Autumn-27/artex/server.BuildVersion=v0.3.30-
 ## 冒烟清单(每次发版过一遍)
 
 > 真机冒烟**需用户在桌面环境执行**。执行前先退出正在运行的
-> artex-desktop(释放 18787 端口),并使用干净用户目录
-> (新 Windows 用户或清空 `%APPDATA%/artex-desktop`),双击 `build/bin/artex-desktop.exe`。
+> CTF-PENTEST(释放 18787 端口),并使用干净用户目录
+> (新 Windows 用户或清空 `%APPDATA%/CTF-PENTEST`),双击 `build/bin/CTF-PENTEST.exe`。
 
 基础链路(Phase 1 继承):
 
@@ -81,21 +81,21 @@ Phase 2 全链路:
 - `cd frontend && npm run build`:tsc + vite 通过(仅既有 chunk >500kB 警告)
 - `go test ./desktop/ ./db/`:全绿;`go vet ./desktop/ ./db/` 干净
 - SQL 方言 grep(`db/` 非 test 的 Go 文件):无可执行 PG 方言(`$N`/`::cast`/`SKIP LOCKED`/pgx 导入);
-  原始 grep 5 处命中均为注释(上游对照说明),代码路径零命中
+  原始 grep 5 处命中均为注释(历史对照说明),代码路径零命中
 - `selfupdate.Bootstrap`:仅 `selfupdate/bootstrap.go` 定义,包外无调用
   (`server/update.go` 仅注释提及)
 - 依赖纪律:无 radix-ui/i18next/@codemirror/react-markdown/react-window;
   react/react-dom 仍 18.x;Phase 2 新依赖 @xyflow/react、@antv/g6、recharts、
   @dnd-kit/core、@dnd-kit/sortable 五项就位
 - 单文件行数:`frontend/src` 除 `lib/types.ts`(1062 行,纯类型声明,Task 1 已记录例外)外无 >600 行文件
-- `wails build -ldflags "…BuildVersion=v0.3.30-artex-desktop.2"` 成功,
-  产物 `build/bin/artex-desktop.exe`,二进制含 `.2` 版本串(4 处)且 `.1` 串清零
+- `wails build -ldflags "…BuildVersion=v0.3.30-ctf-pentest.3"` 成功,
+  产物 `build/bin/CTF-PENTEST.exe`,二进制含 `.3` 版本串且 `.2`/`.1` 串清零
 
 以上未覆盖的真机项即上方两份 checklist,留待用户桌面环境执行。
 
-## 上游合并要点
+## 升级与回归要点
 
-见 `docs/FORK.md`。合并后必须重跑:
+见 `docs/FORK.md`。每次升级后必须重跑:
 
 ```bash
 go test ./db/ ./agent/ ./server/ ./desktop/ -count=1
@@ -104,4 +104,4 @@ cd frontend && npm test
 
 - `db/` 冲突以 **SQLite 方言**为准(`?N` 占位符,禁 `$N`/`::cast`/`FOR UPDATE`)
 - `selfupdate` 相关 merge 产物继续禁用/删除
-- 上游新增 API 端点:前端在 Phase 2 计划中按页挂接,后端无需改动
+- 新增 API 端点:前端在 Phase 2 计划中按页挂接,后端无需改动

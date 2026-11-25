@@ -41,7 +41,9 @@ func probeTool(name, versionFlag string) EnvTool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, p, versionFlag).CombinedOutput()
+	probe := exec.CommandContext(ctx, p, versionFlag)
+	hideCmdWindow(probe) // 启动探测 curl/git 不弹控制台
+	out, err := probe.CombinedOutput()
 	if err != nil && len(strings.TrimSpace(string(out))) == 0 {
 		// 找到了但跑不动(损坏安装)→ 视为不可用
 		return EnvTool{Name: name, Found: false}

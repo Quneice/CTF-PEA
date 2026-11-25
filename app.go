@@ -1,5 +1,5 @@
 // Wails App 结构体:桌面壳的后端生命周期管理。
-// Startup 里按 desktop.Boot 组装 ARTEX server(进程内),Shutdown 优雅停止。
+// Startup 里按 desktop.Boot 组装 CTF-PENTEST server(进程内),Shutdown 优雅停止。
 package main
 
 import (
@@ -8,18 +8,20 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/Autumn-27/artex/desktop"
-	"github.com/Autumn-27/artex/server"
+	"github.com/Quneice/CTF-PEA/desktop"
+	"github.com/Quneice/CTF-PEA/server"
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // App 暴露给前端的最小绑定面:后端地址与启动状态。
 // 前端随后全部走 HTTP/SSE 与后端通信(见 docs/FORK.md)。
 type App struct {
-	ctx    context.Context
-	handle *desktop.BootHandle
-	addr   string
-	state  string // starting | ready | failed
+	ctx     context.Context
+	handle  *desktop.BootHandle
+	addr    string
+	state   string // starting | ready | failed
+	bootErr string // Boot 失败原因(含端口占用者),前端失败页展示
 }
 
 func NewApp() *App {
@@ -38,25 +40,27 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 
-	// 2) 进程内启动 ARTEX server(SQLite + 禁自更新)。
+	// 2) 进程内启动 CTF-PENTEST server(SQLite + 禁自更新)。
 	// KeyDir 独立于工作区根:工作区可被 /api/workspace/* 浏览/下载,
 	// JWT 签名密钥放里面等于可被拉走铸造永久 token(上游同款约束)。
 	handle, err := desktop.Boot(ctx, desktop.BootOptions{
 		Addr:      desktop.Addr(),
 		DataDir:   desktop.DataDir(),
+		DBPath:    desktop.SQLitePath(),
 		KeyDir:    desktop.KeyDir(),
 		ProxyAddr: desktop.ProxyAddr(),
 		SkillDir:  skillsDir,
 	})
 	if err != nil {
 		a.state = "failed"
+		a.bootErr = err.Error()
 		runtime.LogErrorf(ctx, "server 启动失败: %v", err)
 		return
 	}
 	a.handle = handle
 	a.addr = "http://" + handle.Addr()
 	a.state = "ready"
-	runtime.LogInfof(ctx, "ARTEX server 就绪:%s", a.addr)
+	runtime.LogInfof(ctx, "CTF-PENTEST server 就绪:%s", a.addr)
 }
 
 // shutdown 在 wails Shutdown 阶段由 runtime 调用;优雅停止 server。
@@ -76,6 +80,21 @@ func (a *App) BackendAddr() string {
 // BootState 返回 "starting"|"ready"|"failed",供前端区分连接态。
 func (a *App) BootState() string {
 	return a.state
+}
+
+// BootError 返回 Boot 失败原因(含端口占用者);成功时为空。
+func (a *App) BootError() string {
+	return a.bootErr
+}
+
+// secondInstanceLaunch 在已有实例里收到第二次启动通知:唤起窗口聚焦,
+// 第二个进程由 wails 自行退出——双开从此不再走到「端口被占」失败页。
+func (a *App) secondInstanceLaunch(data options.SecondInstanceData) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
 }
 
 // 供 desktop.Boot 返回类型引用(server.New/server.Handler 装配在 boot.go)。

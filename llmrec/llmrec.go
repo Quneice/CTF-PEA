@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -156,12 +156,24 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			streamErr   error
 		)
 
+		// Real-time in-flight tracking: registered when the consumer starts
+		// draining (not at Stream() call time — an unconsumed sequence never
+		// issues a request), flipped to streaming on the first event, removed in
+		// finish. Runs unconditionally — unlike body recording, "is a call in
+		// flight right now" must not depend on a setting.
+		inflightID := DefaultInflight().Begin(InflightCall{
+			SessionID: session, Worker: worker, TaskID: taskID,
+			Profile: r.prof, Model: r.model, StartedAt: start,
+		})
+		inflightStreaming := false // flip once; per-chunk registry writes would lock the hot path
+
 		finished := false
 		finish := func(err error) {
 			if finished {
 				return
 			}
 			finished = true
+			DefaultInflight().End(inflightID)
 			status := "ok"
 			if err != nil {
 				status = "error"
@@ -183,6 +195,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 					return
 				}
 				return
+			}
+			if !inflightStreaming {
+				DefaultInflight().Streaming(inflightID) // first event: the backend answered
+				inflightStreaming = true
 			}
 			// Always track usage (cheap); accumulate text/thinking only for bodies.
 			// Anthropic (and the other providers) split token usage across events:

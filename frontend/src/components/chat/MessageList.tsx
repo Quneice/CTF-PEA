@@ -141,6 +141,8 @@ function AgentBody({
 export interface MessageListProps {
   messages: Activity[];
   running: boolean;
+  /** running 期间的状态行文案(LLM 在途:模型/生成中/已耗时);缺省「处理中…」 */
+  runningHint?: string | null;
   /** @提及 候选(高亮目标) */
   agents?: MentionAgent[];
   /** 懒加载正文(会话页 = store.fetchDetail);不传则退回摘要展示 */
@@ -149,7 +151,7 @@ export interface MessageListProps {
   emptyHint?: string;
 }
 
-export default function MessageList({ messages, running, agents = [], fetchDetail, emptyHint }: MessageListProps) {
+export default function MessageList({ messages, running, runningHint, agents = [], fetchDetail, emptyHint }: MessageListProps) {
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -198,7 +200,7 @@ export default function MessageList({ messages, running, agents = [], fetchDetai
       {running && (
         <div className="flex items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
           <Bot className="h-3.5 w-3.5" />
-          <span className="animate-pulse">处理中…</span>
+          <span className="animate-pulse">{runningHint || "处理中…"}</span>
         </div>
       )}
       <div ref={endRef} />

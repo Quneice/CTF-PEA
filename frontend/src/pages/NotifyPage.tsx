@@ -172,7 +172,7 @@ export default function NotifyPage() {
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <label className="text-xs text-slate-500 dark:text-slate-400">外部访问地址(推送回链)</label>
-              <input className="input" placeholder="https://artex.example.com" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} />
+              <input className="input" placeholder="https://ctf-pentest.example.com" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} />
               <p className="text-xs text-slate-400 dark:text-slate-500">推送消息里「查看详情」链接的来源;留空则不带回链。</p>
             </div>
             <div className="grid gap-1.5">

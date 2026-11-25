@@ -1,4 +1,4 @@
--- ARTEX SQLite schema(桌面版,modernc.org/sqlite,WAL)
+-- CTF-PENTEST SQLite schema(桌面版,modernc.org/sqlite,WAL)
 -- 由上游 PostgreSQL schema(v0.3.30)整体迁移而来,写法为「终态形态」:
 -- 直接按最新列集建表,不再携带上游为存量 PG 库准备的 ALTER/DO$$ 迁移块
 -- (桌面版永远是全新空库,见 docs/FORK.md)。
@@ -1285,7 +1285,7 @@ BEGIN
 END;
 
 -- =====================================================================
--- MCP 服务端(ARTEX 对外暴露;令牌只存 SHA-256)
+-- MCP 服务端(CTF-PENTEST 对外暴露;令牌只存 SHA-256)
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS api_tokens (
     id                 INTEGER PRIMARY KEY,

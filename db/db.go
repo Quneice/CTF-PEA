@@ -1,4 +1,4 @@
-// Package db is the ARTEX data source. 桌面版使用 modernc.org/sqlite(纯 Go,
+// Package db is the CTF-PENTEST data source. 桌面版使用 modernc.org/sqlite(纯 Go,
 // 无 CGO)替代上游 PostgreSQL:schema 为终态形态的 SQLite DDL(见 schema.sql),
 // 函数签名与上游保持一致,调用方(server/agent)不改。
 package db
@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/config"
+	"github.com/Quneice/CTF-PEA/config"
 	sqlite "modernc.org/sqlite" // database/sql driver ("sqlite") + 标量函数注册 API
 )
 
@@ -137,13 +137,13 @@ func registerNow() error {
 }
 
 // DSN resolves the SQLite connection string and reports where it came from.
-// Precedence: env ARTEX_SQLITE_DSN > 默认 <BaseDir>/data/artex.db。
+// Precedence: env CTF_PENTEST_SQLITE_DSN > 默认 <BaseDir>/data/ctf-pentest.db。
 // 默认值自带 WAL / busy_timeout / foreign_keys pragma;Open 会对缺失项兜底补齐。
 func DSN() (dsn, source string, err error) {
-	if v := strings.TrimSpace(os.Getenv("ARTEX_SQLITE_DSN")); v != "" {
-		return v, "env ARTEX_SQLITE_DSN", nil
+	if v := strings.TrimSpace(os.Getenv("CTF_PENTEST_SQLITE_DSN")); v != "" {
+		return v, "env CTF_PENTEST_SQLITE_DSN", nil
 	}
-	path := filepath.ToSlash(filepath.Join(config.BaseDir(), "data", "artex.db"))
+	path := filepath.ToSlash(filepath.Join(config.BaseDir(), "data", "ctf-pentest.db"))
 	_ = os.MkdirAll(filepath.Dir(path), 0o755) // 默认库所在目录不存在时兜底创建
 	return sqliteFileDSN(path), "default (" + path + ")", nil
 }

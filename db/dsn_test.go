@@ -11,7 +11,7 @@ import (
 // 持锁从 BEGIN 开始的风险场景(evidence 恢复回调贯穿事务)已由
 // WithInstalledSnapshots 降级为无事务顺序执行而结构性移除。
 func TestEnsureDSNPragmasImmediate(t *testing.T) {
-	got := ensureDSNPragmas("file:C:/data/artex.db")
+	got := ensureDSNPragmas("file:C:/data/ctf-pentest.db")
 	for _, want := range []string{
 		"_pragma=journal_mode(WAL)",
 		"_pragma=busy_timeout(5000)",

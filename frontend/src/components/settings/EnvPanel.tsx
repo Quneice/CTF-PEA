@@ -22,7 +22,7 @@ export default function EnvPanel({ tools }: { tools: EnvTool[] }) {
     <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
       <h2 className="mb-1 text-base font-semibold">运行环境</h2>
       <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-        ARTEX 的部分工具依赖外部运行时。检测由后端在本机执行,结果仅供安装参考,不影响已可用功能。
+        CTF-PENTEST 的部分工具依赖外部运行时。检测由后端在本机执行,结果仅供安装参考,不影响已可用功能。
       </p>
       {tools.map((t) => (
         <div key={t.name} className="flex items-center justify-between gap-3 py-1.5">

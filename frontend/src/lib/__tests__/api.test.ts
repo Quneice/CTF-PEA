@@ -88,10 +88,10 @@ describe("auth helpers", () => {
 
   it("login 发送 username/password 并返回 token", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { token: "jwt-9" }));
-    await expect(login("ARTEX", "pw123456")).resolves.toEqual({ token: "jwt-9" });
+    await expect(login("CTF-PENTEST", "pw123456")).resolves.toEqual({ token: "jwt-9" });
     const init = fetchMock.mock.calls[0][1];
     expect(init?.method).toBe("POST");
-    expect(JSON.parse(String(init?.body))).toEqual({ username: "ARTEX", password: "pw123456" });
+    expect(JSON.parse(String(init?.body))).toEqual({ username: "CTF-PENTEST", password: "pw123456" });
   });
 
   it("initPassword 发送 password 并返回 token", async () => {

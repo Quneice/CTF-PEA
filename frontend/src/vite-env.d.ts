@@ -8,6 +8,7 @@ declare global {
         App?: {
           BackendAddr: () => Promise<string>;
           BootState: () => Promise<string>;
+          BootError: () => Promise<string>;
         };
       };
     };

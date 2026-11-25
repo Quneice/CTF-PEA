@@ -6,7 +6,7 @@ import { create } from 'zustand';
  */
 type Theme = 'light' | 'dark';
 
-const THEME_KEY = 'artex:theme';
+const THEME_KEY = 'ctf-pentest:theme';
 
 function loadTheme(): Theme {
   try {

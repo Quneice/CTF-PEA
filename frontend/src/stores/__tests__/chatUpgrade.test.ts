@@ -519,6 +519,91 @@ describe("发送 / 附件 / 停止 / 详情(自由对话端点)", () => {
   });
 });
 
+describe("轮询死区恢复(回合中切页 close() → running 卡 true)", () => {
+  /**
+   * 复现线上现场:send 后切走页面(ChatPage unmount → close() 只停轮询、running 保留),
+   * 再回来时挂载逻辑因 activeId 与 URL 一致跳过 open() → 无人重启轮询,
+   * server 侧回合结束(running=false)后 UI 永远停在「处理中…」且 send 被 running 守卫拒绝。
+   * 返回把 server 置回空闲的钩子。
+   */
+  async function stuckAfterLeave(id: number) {
+    let serverRunning = false;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith(`/api/conversations/${id}/stop`)) {
+        expect(init?.method).toBe("POST");
+        return Promise.resolve(jsonResponse(200, { status: "stopping" }));
+      }
+      if (url.includes(`/api/conversations/${id}/messages`) && url.includes("since=")) {
+        return Promise.resolve(jsonResponse(200, { items: [], cursor: 9, running: serverRunning }));
+      }
+      if (url.includes(`/api/conversations/${id}/messages`)) {
+        return Promise.resolve(jsonResponse(200, { items: [msgDTO(9)], cursor: 9, running: false, hasMore: false }));
+      }
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
+    await useChatStore.getState().open(id);
+    serverRunning = true;
+    expect(await useChatStore.getState().send("开始")).toBe(true);
+    await vi.advanceTimersByTimeAsync(0); // 首跳,轮询链挂上
+    expect(useChatStore.getState().running).toBe(true);
+    useChatStore.getState().close(); // 切走页面:轮询死,running 保留 true —— 死区
+    fetchMock.mockClear();
+    expect(useChatStore.getState().running).toBe(true);
+    return () => {
+      serverRunning = false;
+    };
+  }
+
+  it("resume():死区中 server 已结束 → 重启轮询一跳收敛 running=false 并自停", async () => {
+    vi.useFakeTimers();
+    const finishTurn = await stuckAfterLeave(3);
+    finishTurn(); // server 回合已结束,UI 无从得知
+    useChatStore.getState().resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useChatStore.getState().running).toBe(false);
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(3000);
+    // 收敛后不再轮询
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("since="))).toBe(false);
+  });
+
+  it("stop():死区中点击停止 → POST stop 后重启轮询拿 running=false(不再永远「处理中…」)", async () => {
+    vi.useFakeTimers();
+    const finishTurn = await stuckAfterLeave(3);
+    finishTurn(); // stop POST 返回时 server 已取消并结束回合(mock 同步读状态,先置空闲)
+    await useChatStore.getState().stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useChatStore.getState().running).toBe(false);
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("since="))).toBe(false);
+  });
+
+  it("resume():循环活着时是 no-op,不叠加第二条轮询链", async () => {
+    vi.useFakeTimers();
+    let serverRunning = true;
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/conversations/3/messages") && url.includes("since=")) {
+        return Promise.resolve(jsonResponse(200, { items: [], cursor: 9, running: serverRunning }));
+      }
+      if (url.includes("/api/conversations/3/messages")) {
+        return Promise.resolve(jsonResponse(200, { items: [msgDTO(9)], cursor: 9, running: true, hasMore: false }));
+      }
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
+    await useChatStore.getState().open(3);
+    void serverRunning;
+    await vi.advanceTimersByTimeAsync(0);
+    fetchMock.mockClear();
+    useChatStore.getState().resume();
+    await vi.advanceTimersByTimeAsync(5000);
+    const polls = fetchMock.mock.calls.filter((c) => String(c[0]).includes("since=")).length;
+    expect(polls).toBe(5); // 1s 一跳;若叠加两条链会是 10
+  });
+});
+
 describe("agents 提及候选 + activeMention 输入侧 token", () => {
   it("loadAgents → GET /api/agents,仅保留可对话 agent(非 builtin 或 role=assistant)", async () => {
     fetchMock.mockImplementation((input: RequestInfo | URL) => {

@@ -14,8 +14,8 @@ import { ApiError, api } from "../lib/api";
 import { loadSortPref, saveSortPref, type SortPref } from "../lib/sortPreference";
 import type { TrafficDetail, TrafficExchange, TrafficResp } from "../lib/types";
 
-/** 排序偏好 localStorage key(上游为 "traffic-sort",桌面加 artex: 前缀)。 */
-export const TRAFFIC_SORT_STORAGE_KEY = "artex:traffic-sort";
+/** 排序偏好 localStorage key(上游为 "traffic-sort",桌面加 ctf-pentest: 前缀)。 */
+export const TRAFFIC_SORT_STORAGE_KEY = "ctf-pentest:traffic-sort";
 /** 自动刷新间隔:沿用上游 traffic-history.tsx 的 5s。 */
 export const TRAFFIC_AUTO_REFRESH_MS = 5000;
 /** server 排序白名单(traffic.sortColumns),列表列可排序字段。 */
