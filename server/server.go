@@ -57,6 +57,9 @@ type Server struct {
 
 	// mcpStoreOverride replaces the PostgreSQL-backed MCP server store in tests.
 	mcpStoreOverride mcpStore
+	// pentestTools points at the local pentest-tools sidecar. nil disables the
+	// /api/pentest-tools proxy (it returns 503) without affecting the rest of the app.
+	pentestTools *pentestToolsClient
 	// mcpCreateMu serializes MCP task creation so a token's quota check and the
 	// creation it guards cannot interleave with another request on the same token.
 	mcpCreateMu sync.Mutex
@@ -812,6 +815,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/version", s.version)
+	// Local pentest-tools sidecar proxy (JWT-protected by the /api/ wrapper).
+	mux.Handle("/api/pentest-tools/", s.pentestToolsProxy())
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /api/system/metrics", s.systemMetrics)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
