@@ -83,6 +83,20 @@ func Addr() string { return defaultAddr }
 // ProxyAddr 返回流量记录代理默认监听地址。
 func ProxyAddr() string { return defaultProxyAddr }
 
+// ToolsDataDir returns the pentest-tools sidecar data directory. It is a sibling
+// of DataDir, not a child: DataDir is browsable through /api/workspace/*, and
+// tool artifacts/logs may contain credentials or captured traffic.
+func ToolsDataDir() string {
+	dir := os.Getenv("CTF_PENTEST_TOOLS_DIR")
+	if dir == "" {
+		dir = filepath.Join(configBase(), "CTF-PENTEST-tools")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return dir
+	}
+	return dir
+}
+
 // KeyDir 返回 JWT 签名密钥目录(%APPDATA%/CTF-PENTEST-keys)。
 // 必须在工作区根(DataDir,可被 /api/workspace/* 浏览/下载)之外——
 // 密钥放里面等于任何已登录会话(含读了恶意目标内容的 agent)可拉走

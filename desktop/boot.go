@@ -6,6 +6,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -32,6 +33,7 @@ type BootHandle struct {
 	srv    *server.Server
 	mgr    *server.Manager
 	http   *http.Server
+	tools  *ToolServiceHandle
 }
 
 // Addr 返回实际监听地址。
@@ -48,6 +50,13 @@ func (h *BootHandle) Stop(timeout time.Duration) error {
 	h.srv.Close()
 	if merr := h.mgr.Close(); err == nil {
 		err = merr
+	}
+	if h.tools != nil {
+		toolCtx, toolCancel := context.WithTimeout(context.Background(), timeout)
+		if terr := h.tools.Stop(toolCtx); err == nil {
+			err = terr
+		}
+		toolCancel()
 	}
 	return err
 }
@@ -82,13 +91,35 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 		return nil, fmt.Errorf("NewManager: %w", err)
 	}
 
+	// The sidecar is optional: a missing binary must not block CTF-P startup.
+	tools, toolErr := StartToolService(ctx, ToolsDataDir(), false)
+	if toolErr != nil {
+		log.Printf("[desktop] 渗透工具服务未启动: %v", toolErr)
+	}
+
 	// 派生可取消 ctx:上游由信号触发 shutdown(AbortShutdown);桌面由 Stop 触发。
 	runCtx, cancel := context.WithCancel(ctx)
 	srv := server.New(runCtx, mgr, opts.SkillDir, opts.DataDir, keyDir)
+	if tools != nil {
+		if err := srv.SetPentestTools("http://"+tools.Addr(), tools.AdminToken(), tools.MCPToken()); err != nil {
+			log.Printf("[desktop] 渗透工具代理配置失败: %v", err)
+			_ = tools.Stop(context.Background())
+			tools = nil
+		} else {
+			ensureCtx, ensureCancel := context.WithTimeout(ctx, 10*time.Second)
+			if err := srv.EnsurePentestToolsMCP(ensureCtx, "http://"+tools.Addr()+"/mcp", tools.MCPToken()); err != nil {
+				log.Printf("[desktop] 渗透工具 MCP 注册失败: %v", err)
+			}
+			ensureCancel()
+		}
+	}
 
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
 		cancel()
+		if tools != nil {
+			_ = tools.Stop(context.Background())
+		}
 		if cerr := mgr.Close(); cerr != nil {
 			err = fmt.Errorf("%w (close manager: %v)", err, cerr)
 		}
@@ -113,7 +144,7 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 		}
 	}()
 
-	return &BootHandle{cancel: cancel, addr: ln.Addr().String(), srv: srv, mgr: mgr, http: httpSrv}, nil
+	return &BootHandle{cancel: cancel, addr: ln.Addr().String(), srv: srv, mgr: mgr, http: httpSrv, tools: tools}, nil
 }
 
 // sqliteDSN 构造与 db.sqliteFileDSN 相同形态的文件 DSN(避免导出上游包内部)。
