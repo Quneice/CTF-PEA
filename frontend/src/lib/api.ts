@@ -124,3 +124,29 @@ export function changePassword(oldPassword: string, newPassword: string): Promis
     body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
   });
 }
+
+/** Download a binary/text artifact through the authenticated API. */
+export async function downloadArtifact(path: string, filename: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(baseUrl + path, { headers });
+  if (!res.ok) {
+    let message = res.statusText || '下载失败';
+    try {
+      const body = (await res.json()) as { error?: unknown };
+      if (typeof body.error === 'string') message = body.error;
+    } catch {
+      // keep status text
+    }
+    throw new ApiError(res.status, `http_${res.status}`, message);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
