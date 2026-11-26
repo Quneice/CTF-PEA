@@ -87,3 +87,71 @@ func TestUnlockGatingFlow(t *testing.T) {
 		t.Fatal("gated tool should be unlocked after skill load")
 	}
 }
+
+func TestDeferredSystem_PentestToolPolicy(t *testing.T) {
+	def := DeferredInfo{
+		Deferred: []string{
+			"mcp__Pentest Tools__pentest_dir_enum",
+			"mcp__Pentest Tools__pentest_get_job",
+		},
+		GlobalNames: []string{
+			"mcp__Pentest Tools__pentest_dir_enum",
+			"mcp__Pentest Tools__pentest_get_job",
+		},
+	}
+	sys, boundary := deferredSystem("SYS", def)
+	if len(sys) != 3 {
+		t.Fatalf("expected [SYS, deferred block, pentest policy], got %d segments: %v", len(sys), sys)
+	}
+	if !strings.Contains(sys[1], "<available-deferred-tools>") {
+		t.Fatalf("deferred block missing:\n%s", sys[1])
+	}
+	policy := sys[2]
+	for _, want := range []string{
+		"<pentest-tools-policy>", "pentest_dir_enum", "目录枚举",
+		"SearchExtraTools", "ExecuteExtraTool", "Bash/curl",
+	} {
+		if !strings.Contains(policy, want) {
+			t.Fatalf("pentest policy missing %q:\n%s", want, policy)
+		}
+	}
+	if boundary != len(sys) {
+		t.Fatalf("boundary=%d want %d", boundary, len(sys))
+	}
+}
+
+func TestDeferredSystem_NoPentestPolicyWithoutPentestTools(t *testing.T) {
+	def := DeferredInfo{
+		Deferred:    []string{"mcp__browser__navigate"},
+		GlobalNames: []string{"mcp__browser__navigate"},
+	}
+	sys, _ := deferredSystem("SYS", def)
+	for _, segment := range sys {
+		if strings.Contains(segment, "<pentest-tools-policy>") {
+			t.Fatalf("pentest policy must not appear without pentest tools:\n%s", segment)
+		}
+	}
+}
+
+func TestDeferredSystem_NoPentestPolicyForGatedTools(t *testing.T) {
+	// Skill-gated pentest tools are deferred but not globally visible yet.
+	def := DeferredInfo{
+		Deferred:    []string{"mcp__Pentest Tools__pentest_dir_enum", "mcp__browser__navigate"},
+		GlobalNames: []string{"mcp__browser__navigate"},
+	}
+	sys, _ := deferredSystem("SYS", def)
+	for _, segment := range sys {
+		if strings.Contains(segment, "<pentest-tools-policy>") {
+			t.Fatalf("gated pentest tools must not trigger the policy:\n%s", segment)
+		}
+	}
+}
+
+func TestBuiltinPentestPromptsMentionDirEnum(t *testing.T) {
+	seeds := BuiltinPromptSeeds()
+	for _, key := range []string{"auto", "pentest"} {
+		if !strings.Contains(seeds[key], "pentest_dir_enum") {
+			t.Fatalf("%s prompt does not mention pentest_dir_enum", key)
+		}
+	}
+}
