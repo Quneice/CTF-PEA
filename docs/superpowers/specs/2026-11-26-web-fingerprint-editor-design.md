@@ -21,7 +21,7 @@
 
 ## 3. 现状与问题
 
-- 内置 `cms_fingerprints.json` v2.2：13,467 个 CMS、28,857 条静态字符串、1,167 条文件 Hash、199 条路径指纹，约 11 MB，`go:embed`。
+- 内置 `cms_fingerprints.json` v2.2：原始 13,467 个 CMS 中 1 个空 ID 条目不可管理，加载时丢弃，有效 13,466 个 CMS、28,856 条静态字符串、1,167 条文件 Hash、199 条路径指纹，约 11 MB，`go:embed`。
 - `newFPEngine` 建索引约 122ms，扫描瓶颈在 HTTP 抓取，不在索引；本期不做索引缓存。
 - **准确率缺陷：** Aho-Corasick 按出现位置返回命中，`matchStaticStrings` 未去重。同一条 `pattern` 在页面出现 N 次会计 N 次分。实测 confidence=0.5 的指纹出现 3 次得到 0.9 分（正确应为 0.3），普通页面容易被误判为 CMS。
 - GUI 只显示 CMS/置信度/命中数，不能查看匹配详情，也没有指纹维护入口。

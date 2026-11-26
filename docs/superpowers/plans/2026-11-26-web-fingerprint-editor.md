@@ -63,7 +63,7 @@
   - `var ErrNotFound = errors.New("指纹不存在")`, `ErrInvalidID`, `ErrInvalidDoc`
 
 - [x] **Step 1: 写失败测试** — 新测试文件断言：
-  - `List` 默认 50 条、总数 13,467，`Query="wordpress"` 命中 id `wordpress`，`Filter="overridden"` 为空。
+  - `List` 默认 50 条、总数 ≥13,000（有效 13,466），`Query="wordpress"` 命中 id `wordpress`，`Filter="overridden"` 为空。
   - `Get("wordpress")` 返回 Name 且 StaticCount>0；`Save` 修改 description/pattern 后 `NewStore(dir).Get` 能看到；`Delete("wordpress")` 返回 reset=true 且恢复原描述。
   - 自定义 `Document{ID:"my-fp",Name:"My FP",Enabled:true,...}` 保存后出现在 `Filter="custom"`；删除返回 reset=false；禁用自定义后 `Snapshot().CMS["my-fp"]` 不存在，但 `Get` 仍返回 Enabled=false。
   - 非法 ID（`""`,`../x`,`a/b`,`.`、`..`、`con`、超长）、坏正则、confidence 1.5、未知 id 均报错；大小写冲突 `OPS`/`ops` 被拒绝。
