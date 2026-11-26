@@ -35,41 +35,41 @@
 - Create data: `internal/pentesttools/dicts/data/*.json`
 - Script (not committed): Python conversion from CTF-NET txt.
 
-- [ ] 写失败测试：List 包含至少 14 个内置字典；Get("builtin") 返回词条；Save 覆盖后 Get 返回备注；Delete 内置恢复原版；非法 ID 拒绝。
-- [ ] 生成 JSON 数据（含 `builtin` 的少量初始备注），实现 embed + 用户覆盖 Store（内存缓存 + 原子写）。
-- [ ] 测试通过后提交。
+- [x] 写失败测试：List 包含至少 14 个内置字典；Get("builtin") 返回词条；Save 覆盖后 Get 返回备注；Delete 内置恢复原版；非法 ID 拒绝。
+- [x] 生成 JSON 数据（含 `builtin` 的少量初始备注），实现 embed + 用户覆盖 Store（内存缓存 + 原子写）。
+- [x] 测试通过后提交。
 
 ### Task 2: dir-enum 携带字典备注
 
-- [ ] 先加失败测试：`dict_id` 选择字典；命中行 Data `note/tags`；扩展名派生路径不继承错误备注；未知 dict_id 报错。
-- [ ] 参数增加 `dict_id`（默认 `builtin`）；`NewDirEnumTool(proxyURL, store...)` 可选注入；扫描 job 项由字符串改为带 path/note/tags 的结构。
-- [ ] stdout 命中行追加 `[备注: ...]`；Data rows 增加字段；字典描述显示名称。
-- [ ] 通过后提交。
+- [x] 先加失败测试：`dict_id` 选择字典；命中行 Data `note/tags`；扩展名派生路径不继承错误备注；未知 dict_id 报错。
+- [x] 参数增加 `dict_id`（默认 `builtin`）；`NewDirEnumTool(proxyURL, store...)` 可选注入；扫描 job 项由字符串改为带 path/note/tags 的结构。
+- [x] stdout 命中行追加 `[备注: ...]`；Data rows 增加字段；字典描述显示名称。
+- [x] 通过后提交。
 
 ### Task 3: 字典 REST API
 
 **Files:** `internal/pentesttools/service/dicts_api.go` + tests; service wiring; proxy already covers `/api/*`.
 
-- [ ] 先写测试：GET list/detail；PUT 修改备注；DELETE 内置恢复；未知 404；非法 ID 400。
-- [ ] 实现 `GET /api/dicts`、`GET /api/dicts/{id}`、`PUT /api/dicts/{id}`、`DELETE /api/dicts/{id}`。
-- [ ] service.New 创建 Store 并注入 dir-enum。
-- [ ] 通过后提交。
+- [x] 先写测试：GET list/detail；PUT 修改备注；DELETE 内置恢复；未知 404；非法 ID 400。
+- [x] 实现 `GET /api/dicts`、`GET /api/dicts/{id}`、`PUT /api/dicts/{id}`、`DELETE /api/dicts/{id}`。
+- [x] service.New 创建 Store 并注入 dir-enum。
+- [x] 通过后提交。
 
 ### Task 4: GUI 选择器与编辑器
 
 **Files:** `frontend/src/lib/dictionaryTypes.ts`, `frontend/src/components/pentest/DictionaryManager.tsx`, modify `DirEnumPanel.tsx`, tests.
 
-- [ ] 先写失败测试：面板加载字典列表、选择后 onRun 带 dict_id；命中表显示备注；编辑器可改备注并保存。
-- [ ] DirEnumPanel 改为定制表单（target/dict/wordlist/extensions/threads/status/timeout），管理按钮打开编辑器。
-- [ ] DictionaryManager：列表/搜索/分页 200 行/新增/删除项/修改 path,note,tags/保存/恢复内置/新建自定义。
-- [ ] 命中表增加备注列，备注用醒目样式。
-- [ ] 通过后提交。
+- [x] 先写失败测试：面板加载字典列表、选择后 onRun 带 dict_id；命中表显示备注；编辑器可改备注并保存。
+- [x] DirEnumPanel 改为定制表单（target/dict/wordlist/extensions/threads/status/timeout），管理按钮打开编辑器。
+- [x] DictionaryManager：列表/搜索/分页 200 行/新增/删除项/修改 path,note,tags/保存/恢复内置/新建自定义。
+- [x] 命中表增加备注列，备注用醒目样式。
+- [x] 通过后提交。
 
 ### Task 5: 文档、构建、冒烟
 
-- [ ] 文档说明字典格式、内置字典 ID、REST API、GUI 操作。
-- [ ] 构建 sidecar/Wails；定向全量测试；sidecar 冒烟选择一个大字典并验证备注回显。
-- [ ] `git diff --check`，提交。
+- [x] 文档说明字典格式、内置字典 ID、REST API、GUI 操作。
+- [x] 构建 sidecar/Wails；定向全量测试；sidecar 冒烟选择一个大字典并验证备注回显。
+- [x] `git diff --check`，提交。
 
 ## Self-Review
 
