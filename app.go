@@ -4,9 +4,9 @@ package main
 
 import (
 	"context"
-	"time"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/Quneice/CTF-PEA/desktop"
 	"github.com/Quneice/CTF-PEA/server"
@@ -75,6 +75,18 @@ func (a *App) shutdown(ctx context.Context) {
 // BackendAddr 返回后端 API 基地址(前端 HTTP/SSE 使用,不硬编码端口)。
 func (a *App) BackendAddr() string {
 	return a.addr
+}
+
+// SelectDirectory 打开系统目录选择器,返回用户选中的目录;取消时返回空串。
+// 前端用它代替手填 Nday 库根目录,避免路径拼写错误。
+func (a *App) SelectDirectory(title, defaultDir string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            title,
+		DefaultDirectory: defaultDir,
+	})
 }
 
 // BootState 返回 "starting"|"ready"|"failed",供前端区分连接态。

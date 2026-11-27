@@ -13,6 +13,8 @@ export interface NdayBuildState {
 
 export interface NdayStatus {
   root: string;
+  /** 仅在从未保存过根目录时返回,用于首次打开页面时自动套用检测到的默认库。 */
+  default_root?: string;
   docs: number;
   pocs: number;
   build: NdayBuildState;

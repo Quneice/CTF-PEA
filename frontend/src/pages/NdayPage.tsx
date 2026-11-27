@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import NdayDocDrawer from '@/components/nday/NdayDocDrawer';
 import NdaySearchPanel from '@/components/nday/NdaySearchPanel';
@@ -57,6 +57,8 @@ export default function NdayPage() {
 
   const [tab, setTab] = useState<Tab>('docs');
   const [root, setRoot] = useState('');
+  const [picking, setPicking] = useState(false);
+  const defaultRootApplied = useRef(false);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [vendor, setVendor] = useState('');
@@ -70,6 +72,18 @@ export default function NdayPage() {
   useEffect(() => {
     if (status?.root != null) setRoot(status.root);
   }, [status?.root]);
+
+  // 从未保存过根目录时，自动套用后端检测到的默认库并开始建索引；
+  // 用户主动清空根目录后后端不再返回 default_root，不会被反复覆盖。
+  useEffect(() => {
+    if (defaultRootApplied.current || !status) return;
+    if (status.root !== '' || !status.default_root) return;
+    defaultRootApplied.current = true;
+    setRoot(status.default_root);
+    void saveRoot(status.default_root).then((ok) => {
+      if (ok) void search({ page: 1 });
+    });
+  }, [status, saveRoot, search]);
 
   useEffect(() => {
     if (!status?.build.running) return;
@@ -102,6 +116,25 @@ export default function NdayPage() {
   const handleSaveRoot = async () => {
     if (await saveRoot(root)) {
       await search({ page: 1 });
+    }
+  };
+
+  const canPick = typeof window !== 'undefined' && Boolean(window.go?.main?.App?.SelectDirectory);
+
+  const handlePickRoot = async () => {
+    const picker = window.go?.main?.App?.SelectDirectory;
+    if (!picker) return;
+    setPicking(true);
+    try {
+      const dir = await picker('选择 Nday 漏洞库根目录', root || status?.default_root || '');
+      if (!dir) return;
+      setRoot(dir);
+      // 选择即生效：保存后立即后台建索引，无需再点一次「保存根目录」。
+      if (await saveRoot(dir)) {
+        await search({ page: 1 });
+      }
+    } finally {
+      setPicking(false);
     }
   };
 
@@ -163,7 +196,10 @@ export default function NdayPage() {
       <NdaySettingsCard
         status={status}
         root={root}
+        canPick={canPick}
+        picking={picking}
         onRootChange={setRoot}
+        onPickRoot={() => void handlePickRoot()}
         onSave={() => void handleSaveRoot()}
         onReindex={() => void reindex()}
         saving={savingRoot}

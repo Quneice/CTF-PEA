@@ -6,3 +6,5 @@ export function BackendAddr():Promise<string>;
 export function BootError():Promise<string>;
 
 export function BootState():Promise<string>;
+
+export function SelectDirectory(arg1:string,arg2:string):Promise<string>;

@@ -3,14 +3,20 @@ import type { NdayStatus } from '@/lib/ndayTypes';
 export default function NdaySettingsCard({
   status,
   root,
+  canPick,
+  picking,
   onRootChange,
+  onPickRoot,
   onSave,
   onReindex,
   saving,
 }: {
   status: NdayStatus | null;
   root: string;
+  canPick: boolean;
+  picking: boolean;
   onRootChange: (value: string) => void;
+  onPickRoot: () => void;
   onSave: () => void;
   onReindex: () => void;
   saving: boolean;
@@ -26,10 +32,21 @@ export default function NdaySettingsCard({
             aria-label="Nday 库根目录"
             className="input"
             value={root}
+            readOnly={canPick}
             onChange={(e) => onRootChange(e.target.value)}
-            placeholder="例如 C:\Users\HP\Desktop\安全方向\漏洞复现案例"
+            placeholder="点击「选择目录」指定本地漏洞库"
           />
         </label>
+        {canPick && (
+          <button
+            type="button"
+            className="rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            onClick={onPickRoot}
+            disabled={picking || saving}
+          >
+            {picking ? '选择中…' : '选择目录'}
+          </button>
+        )}
         <button
           type="button"
           className="rounded-md bg-emerald-600 px-3 py-2 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"

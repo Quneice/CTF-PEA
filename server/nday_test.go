@@ -18,9 +18,9 @@ func writeNdayFixture(t *testing.T, root string) {
 	t.Helper()
 	files := map[string]string{
 		"Z200 内容管理系统 CMS/S1 WordPress/ND001 CVE-2017-5487 用户信息泄漏.md": "# ND001\n\npayload:\n\n```\n/wp-json/wp/v2/users/\n```\n\n![shot](assets/shot.png)\n",
-		"Z200 内容管理系统 CMS/S1 WordPress/assets/shot.png":                    "png-bytes",
-		"Z200 内容管理系统 CMS/S1 WordPress/notes.txt":                          "not an image",
-		"My_template/S12_知识共享WIKI/S2_Confluence/CVE-2022-26134.yaml":        "id: CVE-2022-26134\n\ninfo:\n  name: Confluence - Remote Code Execution\n",
+		"Z200 内容管理系统 CMS/S1 WordPress/assets/shot.png":               "png-bytes",
+		"Z200 内容管理系统 CMS/S1 WordPress/notes.txt":                     "not an image",
+		"My_template/S12_知识共享WIKI/S2_Confluence/CVE-2022-26134.yaml": "id: CVE-2022-26134\n\ninfo:\n  name: Confluence - Remote Code Execution\n",
 	}
 	for rel, body := range files {
 		p := filepath.Join(root, filepath.FromSlash(rel))
@@ -30,6 +30,31 @@ func writeNdayFixture(t *testing.T, root string) {
 		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestNdayStatusOffersDefaultRootOnlyBeforeFirstSave(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("manager unavailable: %v", err)
+	}
+	defer m.Close()
+	dataDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, dataDir, dataDir, dataDir)
+	defer s.Close()
+	defer cancel()
+
+	def := t.TempDir()
+	t.Setenv("CTF_PENTEST_NDAY_ROOT", def)
+	if got := s.ndayStatusSnapshot().DefaultRoot; got != def {
+		t.Fatalf("default_root before save = %q, want %q", got, def)
+	}
+	if err := s.m.pg.SetSetting("nday.root", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ndayStatusSnapshot().DefaultRoot; got != "" {
+		t.Fatalf("default_root after explicit empty save = %q, want empty", got)
 	}
 }
 

@@ -138,6 +138,58 @@ describe('NdayPage', () => {
     expect(await screen.findByText('Confluence fixture')).toBeTruthy();
   });
 
+  it('通过系统目录选择器选择根目录', async () => {
+    const selectDirectory = vi.fn().mockResolvedValue('C:\\new-lib');
+    vi.stubGlobal('go', { main: { App: { SelectDirectory: selectDirectory } } });
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    const input = (await screen.findByLabelText('Nday 库根目录')) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('C:\\lib'));
+    await waitFor(() => expect(input.readOnly).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: '选择目录' }));
+    await waitFor(() => expect(input.value).toBe('C:\\new-lib'));
+    expect(selectDirectory).toHaveBeenCalledWith('选择 Nday 漏洞库根目录', 'C:\\lib');
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).includes('/api/nday/settings') && init?.method === 'PUT',
+      );
+      expect(call).toBeTruthy();
+      expect(String(call?.[1]?.body)).toContain('C:\\\\new-lib');
+    });
+  });
+
+  it('首次打开自动套用检测到的默认根目录', async () => {
+    fetchMock.mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/api/nday/settings') && method === 'PUT') {
+        return Promise.resolve(jsonResponse(200, { ...statusBody, root: 'C:\\default-lib' }));
+      }
+      if (url.includes('/api/nday/status')) {
+        return Promise.resolve(jsonResponse(200, { ...statusBody, root: '', default_root: 'C:\\default-lib' }));
+      }
+      if (url.includes('/api/nday/search')) {
+        return Promise.resolve(jsonResponse(200, { total: 0, items: [] }));
+      }
+      return Promise.resolve(jsonResponse(404, { error: 'not found' }));
+    });
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).includes('/api/nday/settings') && init?.method === 'PUT',
+      );
+      expect(call).toBeTruthy();
+      expect(String(call?.[1]?.body)).toContain('C:\\\\default-lib');
+    });
+  });
+
   it('保存根目录并触发重建索引', async () => {
     render(
       <MemoryRouter>

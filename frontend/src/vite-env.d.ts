@@ -9,6 +9,7 @@ declare global {
           BackendAddr: () => Promise<string>;
           BootState: () => Promise<string>;
           BootError: () => Promise<string>;
+          SelectDirectory: (title: string, defaultDir: string) => Promise<string>;
         };
       };
     };

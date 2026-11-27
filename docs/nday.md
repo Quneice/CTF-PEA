@@ -11,6 +11,8 @@
 ## 2. 索引
 
 - 原库目录只读；索引数据库独立在 `%APPDATA%/CTF-PENTEST/nday/nday.db`（桌面）或 `data/nday/nday.db`。
+- 桌面端点「选择目录」调用系统目录选择器，路径框只读；选中后自动保存并开始建索引，无需手填。
+- 默认根目录：从未保存过时，后端按 `CTF_PENTEST_NDAY_ROOT` → `~/Desktop/安全方向/漏洞复现案例` → `~/Desktop/漏洞复现案例` → `~/漏洞复现案例` → `~/nday` 探测第一个存在的目录，首次打开页面自动套用；主动清空根目录后不再自动覆盖。
 - 只收 `.md`、合法 nuclei `.yaml/.yml`（含顶层 `id:` 与 `info:`）、`.py` 元数据。
 - 跳过 `assets/.git/node_modules/src/target/build/dist/vendor`；单文件上限 2MB；空文档/`Untitled.md` 跳过。
 - 6k+ 文档按 `Z 类目 / S 厂商 / NDxxx 标题` 解析分类、厂商、CVE、标签；同目录 `.py`/`.yaml` 记为关联文件，但**永不执行**。

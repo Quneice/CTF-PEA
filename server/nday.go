@@ -23,11 +23,14 @@ type ndayBuildState struct {
 }
 
 type ndayStatusResponse struct {
-	Root  string         `json:"root"`
-	Docs  int            `json:"docs"`
-	Pocs  int            `json:"pocs"`
-	Build ndayBuildState `json:"build"`
-	Error string         `json:"error,omitempty"`
+	Root string `json:"root"`
+	// DefaultRoot is only populated while no root has ever been saved, so the
+	// GUI can offer a detected library without overriding a deliberate reset.
+	DefaultRoot string         `json:"default_root,omitempty"`
+	Docs        int            `json:"docs"`
+	Pocs        int            `json:"pocs"`
+	Build       ndayBuildState `json:"build"`
+	Error       string         `json:"error,omitempty"`
 }
 
 // initNday reads the saved root and starts a background sync when it exists.
@@ -124,6 +127,11 @@ func (s *Server) ndayStatusSnapshot() ndayStatusResponse {
 	build := s.ndayBuild
 	s.ndayMu.Unlock()
 	resp := ndayStatusResponse{Root: root, Build: build}
+	if s.m != nil && s.m.pg != nil {
+		if _, ok, err := s.m.pg.GetSetting("nday.root"); err == nil && !ok {
+			resp.DefaultRoot = ndaylib.DefaultRoot()
+		}
+	}
 	st := s.ensureNday()
 	if st == nil {
 		resp.Error = "Nday 索引库未初始化"

@@ -13,3 +13,7 @@ export function BootError() {
 export function BootState() {
   return window['go']['main']['App']['BootState']();
 }
+
+export function SelectDirectory(arg1, arg2) {
+  return window['go']['main']['App']['SelectDirectory'](arg1, arg2);
+}
