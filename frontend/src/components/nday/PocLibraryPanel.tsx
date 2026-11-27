@@ -1,5 +1,5 @@
 import PocDetailCard from '@/components/nday/PocDetailCard';
-import type { NdayPoc, NdayValidation } from '@/lib/ndayTypes';
+import type { NdayPoc, NdayPocRun, NdayValidation } from '@/lib/ndayTypes';
 
 const STATUS_LABEL: Record<string, string> = {
   draft: '草稿',
@@ -24,10 +24,16 @@ export default function PocLibraryPanel({
   saving,
   validation,
   pocError,
+  runs,
+  runsLoading,
+  running,
+  runResult,
+  runsError,
   onReload,
   onOpen,
   onSave,
   onValidate,
+  onRun,
   onClose,
 }: {
   pocs: NdayPoc[];
@@ -38,10 +44,16 @@ export default function PocLibraryPanel({
   saving: boolean;
   validation: NdayValidation | null;
   pocError: string | null;
+  runs: NdayPocRun[];
+  runsLoading: boolean;
+  running: boolean;
+  runResult: NdayPocRun | null;
+  runsError: string | null;
   onReload: () => void;
   onOpen: (id: number) => void;
   onSave: (id: number, patch: { name: string; code: string; status: string }) => void;
   onValidate: (id: number) => void;
+  onRun: (id: number, body: { task_id: number; target: string; timeout_ms: number }) => void;
   onClose: () => void;
 }) {
   return (
@@ -115,8 +127,14 @@ export default function PocLibraryPanel({
           saving={saving}
           validation={validation}
           error={pocError}
+          runs={runs}
+          runsLoading={runsLoading}
+          running={running}
+          runResult={runResult}
+          runsError={runsError}
           onSave={onSave}
           onValidate={onValidate}
+          onRun={onRun}
           onClose={onClose}
         />
       )}

@@ -48,6 +48,12 @@ export default function NdayPage() {
   const generatePoc = useNdayStore((s) => s.generatePoc);
   const loadGeneration = useNdayStore((s) => s.loadGeneration);
   const clearGeneration = useNdayStore((s) => s.clearGeneration);
+  const runs = useNdayStore((s) => s.runs);
+  const runsLoading = useNdayStore((s) => s.runsLoading);
+  const runsError = useNdayStore((s) => s.runsError);
+  const running = useNdayStore((s) => s.running);
+  const runResult = useNdayStore((s) => s.runResult);
+  const runPoc = useNdayStore((s) => s.runPoc);
 
   const [tab, setTab] = useState<Tab>('docs');
   const [root, setRoot] = useState('');
@@ -193,10 +199,16 @@ export default function NdayPage() {
           saving={pocSaving}
           validation={validation}
           pocError={pocError}
+          runs={runs}
+          runsLoading={runsLoading}
+          running={running}
+          runResult={runResult}
+          runsError={runsError}
           onReload={() => void loadPocs()}
           onOpen={(id) => void openPoc(id)}
           onSave={(id, patch) => void savePoc(id, patch)}
           onValidate={(id) => void validatePoc(id)}
+          onRun={(id, body) => void runPoc(id, body)}
           onClose={closePoc}
         />
       )}

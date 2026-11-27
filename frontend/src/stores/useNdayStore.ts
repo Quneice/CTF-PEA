@@ -5,6 +5,7 @@ import type {
   NdayDocSummary,
   NdayGeneration,
   NdayPoc,
+  NdayPocRun,
   NdaySearchParams,
   NdayStatus,
   NdayValidation,
@@ -48,6 +49,12 @@ interface NdayState {
   generationError: string | null;
   generating: boolean;
 
+  runs: NdayPocRun[];
+  runsLoading: boolean;
+  runsError: string | null;
+  running: boolean;
+  runResult: NdayPocRun | null;
+
   savingRoot: boolean;
 
   loadStatus: () => Promise<void>;
@@ -65,6 +72,8 @@ interface NdayState {
   generatePoc: (docId: number) => Promise<number | null>;
   loadGeneration: (id: number) => Promise<void>;
   clearGeneration: () => void;
+  loadRuns: (pocId: number) => Promise<void>;
+  runPoc: (id: number, body: { task_id: number; target: string; timeout_ms?: number }) => Promise<boolean>;
 
   reset: () => void;
 }
@@ -80,6 +89,7 @@ export const useNdayStore = create<NdayState>()((set, get) => {
   let pocsSeq = 0;
   let pocSeq = 0;
   let generationSeq = 0;
+  let runsSeq = 0;
 
   return {
     status: null,
@@ -104,6 +114,11 @@ export const useNdayStore = create<NdayState>()((set, get) => {
     generation: null,
     generationError: null,
     generating: false,
+    runs: [],
+    runsLoading: false,
+    runsError: null,
+    running: false,
+    runResult: null,
     savingRoot: false,
 
     loadStatus: async () => {
@@ -220,6 +235,7 @@ export const useNdayStore = create<NdayState>()((set, get) => {
           validation = null;
         }
         set({ poc, pocLoading: false, validation });
+        void get().loadRuns(id);
       } catch (e) {
         if (request !== pocSeq) return;
         set({ poc: null, pocLoading: false, pocError: message(e, 'POC 加载失败') });
@@ -306,6 +322,38 @@ export const useNdayStore = create<NdayState>()((set, get) => {
       set({ generation: null, generationError: null, generating: false });
     },
 
+    loadRuns: async (pocId) => {
+      const request = ++runsSeq;
+      set({ runsLoading: true, runsError: null });
+      try {
+        const result = await api<{ items?: NdayPocRun[] }>(
+          `/api/nday/runs?poc_id=${pocId}&page=1&page_size=20`,
+        );
+        if (request !== runsSeq) return;
+        set({ runs: result.items ?? [], runsLoading: false });
+      } catch (e) {
+        if (request !== runsSeq) return;
+        set({ runs: [], runsLoading: false, runsError: message(e, '运行历史加载失败') });
+      }
+    },
+
+    runPoc: async (id, body) => {
+      set({ running: true, runsError: null, runResult: null });
+      try {
+        const result = await api<NdayPocRun>(`/api/nday/pocs/${id}/run`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        set({ running: false, runResult: result });
+        await get().loadRuns(id);
+        await get().loadPocs();
+        return true;
+      } catch (e) {
+        set({ running: false, runsError: message(e, 'POC 运行失败') });
+        return false;
+      }
+    },
+
     reset: () => {
       statusSeq++;
       searchSeq++;
@@ -313,6 +361,7 @@ export const useNdayStore = create<NdayState>()((set, get) => {
       pocsSeq++;
       pocSeq++;
       generationSeq++;
+      runsSeq++;
       set({
         status: null,
         statusLoading: false,
@@ -336,6 +385,11 @@ export const useNdayStore = create<NdayState>()((set, get) => {
         generation: null,
         generationError: null,
         generating: false,
+        runs: [],
+        runsLoading: false,
+        runsError: null,
+        running: false,
+        runResult: null,
         savingRoot: false,
       });
     },

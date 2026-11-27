@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { NdayPoc, NdayValidation } from '@/lib/ndayTypes';
+import type { NdayPoc, NdayPocRun, NdayValidation } from '@/lib/ndayTypes';
 
 const STATUS_LABEL: Record<string, string> = {
   draft: '草稿',
@@ -15,14 +15,30 @@ const STATUS_CLASS: Record<string, string> = {
   invalid: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
 };
 
+const RUN_STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  ok: '完成',
+  vulnerable: '存在漏洞',
+  not_vulnerable: '未命中',
+  error: '错误',
+  timeout: '超时',
+  denied: '已拒绝',
+};
+
 export default function PocDetailCard({
   poc,
   loading,
   saving,
   validation,
   error,
+  runs,
+  runsLoading,
+  running,
+  runResult,
+  runsError,
   onSave,
   onValidate,
+  onRun,
   onClose,
 }: {
   poc: NdayPoc | null;
@@ -30,13 +46,22 @@ export default function PocDetailCard({
   saving: boolean;
   validation: NdayValidation | null;
   error: string | null;
+  runs: NdayPocRun[];
+  runsLoading: boolean;
+  running: boolean;
+  runResult: NdayPocRun | null;
+  runsError: string | null;
   onSave: (id: number, patch: { name: string; code: string; status: string }) => void;
   onValidate: (id: number) => void;
+  onRun: (id: number, body: { task_id: number; target: string; timeout_ms: number }) => void;
   onClose: () => void;
 }) {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [status, setStatus] = useState('draft');
+  const [taskId, setTaskId] = useState('');
+  const [target, setTarget] = useState('');
+  const [timeoutMs, setTimeoutMs] = useState('30000');
 
   useEffect(() => {
     if (!poc) return;
@@ -47,6 +72,8 @@ export default function PocDetailCard({
 
   if (loading) return <p className="text-sm text-slate-400 dark:text-slate-500">POC 加载中…</p>;
   if (!poc) return null;
+
+  const canRun = status === 'ready' && !running;
 
   return (
     <section className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -137,6 +164,96 @@ export default function PocDetailCard({
           )}
         </div>
       )}
+
+      <section className="border-t border-slate-200 pt-3 dark:border-slate-800">
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
+            任务 ID
+            <input
+              aria-label="任务 ID"
+              className="input w-28"
+              value={taskId}
+              onChange={(e) => setTaskId(e.target.value)}
+              placeholder="123"
+            />
+          </label>
+          <label className="flex min-w-64 flex-1 flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
+            运行目标
+            <input
+              aria-label="运行目标"
+              className="input"
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              placeholder="http://127.0.0.1:8080"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
+            超时(ms)
+            <input
+              aria-label="运行超时"
+              className="input w-28"
+              value={timeoutMs}
+              onChange={(e) => setTimeoutMs(e.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="rounded-md bg-slate-800 px-3 py-2 text-xs text-white hover:bg-slate-700 disabled:opacity-50 dark:bg-slate-700 dark:hover:bg-slate-600"
+            disabled={!canRun}
+            onClick={() =>
+              onRun(poc.id, {
+                task_id: Number(taskId),
+                target,
+                timeout_ms: Number(timeoutMs) || 30000,
+              })
+            }
+          >
+            {running ? '运行中…' : '运行 POC'}
+          </button>
+        </div>
+        {status !== 'ready' && (
+          <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">只有状态为「可用」的 POC 才能运行。</p>
+        )}
+        {runsError && <p className="mt-2 text-xs text-rose-500">{runsError}</p>}
+        {runResult && (
+          <div className="mt-2 rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-800/50">
+            <p>
+              本次运行 #{runResult.id}：{RUN_STATUS_LABEL[runResult.status] ?? runResult.status}
+            </p>
+            {runResult.evidence && <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">{runResult.evidence}</p>}
+            {runResult.stderr && <p className="mt-1 whitespace-pre-wrap text-rose-500">{runResult.stderr}</p>}
+          </div>
+        )}
+        <div className="mt-3">
+          <p className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">运行历史</p>
+          {runsLoading ? (
+            <p className="text-xs text-slate-400 dark:text-slate-500">加载中…</p>
+          ) : runs.length === 0 ? (
+            <p className="text-xs text-slate-400 dark:text-slate-500">暂无运行记录。</p>
+          ) : (
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-400 dark:text-slate-500">
+                  <th className="py-1 font-medium">#</th>
+                  <th className="py-1 font-medium">状态</th>
+                  <th className="py-1 font-medium">目标</th>
+                  <th className="py-1 font-medium">证据/错误</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((run) => (
+                  <tr key={run.id} className="border-t border-slate-100 dark:border-slate-800/60">
+                    <td className="py-1 text-slate-400">{run.id}</td>
+                    <td className="py-1">{RUN_STATUS_LABEL[run.status] ?? run.status}</td>
+                    <td className="max-w-64 truncate py-1 font-mono text-slate-500">{run.target}</td>
+                    <td className="max-w-64 truncate py-1 text-slate-500">{run.evidence || run.stderr || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
     </section>
   );
 }

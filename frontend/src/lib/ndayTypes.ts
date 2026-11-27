@@ -91,6 +91,21 @@ export interface NdayGeneration {
   finished_at?: string;
 }
 
+export interface NdayPocRun {
+  id: number;
+  poc_id: number;
+  task_id?: number;
+  target: string;
+  status: 'running' | 'ok' | 'vulnerable' | 'not_vulnerable' | 'error' | 'timeout' | 'denied';
+  exit_code: number;
+  stdout?: string;
+  stderr?: string;
+  evidence?: string;
+  traffic_hint?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
 export interface NdaySearchParams {
   q: string;
   category: string;
