@@ -128,6 +128,12 @@ FROM `+from+whereSQL+order+` LIMIT ? OFFSET ?`, pageArgs...)
 	return out, rows.Err()
 }
 
+// Stats returns doc and POC counts for the status API.
+func (s *Store) Stats() (docs, pocs int, err error) {
+	err = s.db.QueryRow(`SELECT (SELECT count(*) FROM docs), (SELECT count(*) FROM pocs)`).Scan(&docs, &pocs)
+	return
+}
+
 // GetDoc returns the full indexed document (raw Markdown/YAML body included).
 func (s *Store) GetDoc(id int64) (*Doc, error) {
 	var d Doc

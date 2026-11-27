@@ -25,6 +25,7 @@ import (
 	"github.com/Quneice/CTF-PEA/intercept/jev"
 	"github.com/Quneice/CTF-PEA/llmpool"
 	"github.com/Quneice/CTF-PEA/llmrec"
+	ndaylib "github.com/Quneice/CTF-PEA/nday"
 	"github.com/Quneice/CTF-PEA/report"
 	"github.com/Quneice/CTF-PEA/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -50,6 +51,15 @@ type Server struct {
 	metricsMu  sync.Mutex
 	lastCPUUse uint64
 	lastCPUAt  time.Time
+
+	// Local Nday knowledge index. Files stay in ndayRoot; nday lives under dataDir.
+	ndayMu      sync.Mutex
+	nday        *ndaylib.Store
+	ndayRoot    string
+	ndayBuild   ndayBuildState
+	ndayInitErr string
+	ndayWG      sync.WaitGroup
+	ndayOnce    sync.Once
 
 	skillDir  string // root directory for skill subdirectories
 	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
@@ -188,6 +198,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1)}
 	m.SetTaskControlMutex(&s.concMu)
 	s.initSideQuestions()
+	s.initNday()
 	if m.pg != nil {
 		if err := s.basicAuth.load(m.pg); err != nil {
 			log.Fatalf("[auth] load HTTP Basic Auth: %v", err)
@@ -331,6 +342,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 func (s *Server) Close() {
 	if s != nil {
 		s.proxyPoolWG.Wait()
+		s.ndayWG.Wait()
+		s.ndayOnce.Do(func() {
+			if s.nday != nil {
+				_ = s.nday.Close()
+				s.nday = nil
+			}
+		})
 	}
 }
 
@@ -818,6 +836,13 @@ func (s *Server) Handler() http.Handler {
 	// Local pentest-tools sidecar proxy (JWT-protected by the /api/ wrapper).
 	mux.Handle("/api/pentest-tools/", s.pentestToolsProxy())
 	mux.HandleFunc("GET /api/stats", s.stats)
+	mux.HandleFunc("GET /api/nday/settings", s.ndayGetSettings)
+	mux.HandleFunc("PUT /api/nday/settings", s.ndaySaveSettings)
+	mux.HandleFunc("GET /api/nday/status", s.ndayGetStatus)
+	mux.HandleFunc("POST /api/nday/reindex", s.ndayReindex)
+	mux.HandleFunc("GET /api/nday/search", s.ndaySearch)
+	mux.HandleFunc("GET /api/nday/docs/{id}", s.ndayGetDoc)
+	mux.HandleFunc("GET /api/nday/docs/{id}/asset", s.ndayGetAsset)
 	mux.HandleFunc("GET /api/system/metrics", s.systemMetrics)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
