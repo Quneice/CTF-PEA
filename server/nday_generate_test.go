@@ -160,6 +160,12 @@ func TestNdayGenerationInvalidCodeIsStoredInvalid(t *testing.T) {
 
 func TestNdayGenerationRequiresProvider(t *testing.T) {
 	s, _, docID := ndayGenFixture(t)
+	// The server test DB is shared; a previous test may have installed a global
+	// provider. Clear it explicitly for this isolation check.
+	s.cfgMu.Lock()
+	s.llmProv = nil
+	s.llmOn = false
+	s.cfgMu.Unlock()
 	if _, err := s.startNdayGeneration(docID); err == nil {
 		t.Fatal("generation started without a global LLM")
 	}

@@ -120,6 +120,8 @@ func (s *Server) seedNdayRunAskRule() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
+	ndaySeedMu.Lock()
+	defer ndaySeedMu.Unlock()
 	const flag = "nday_run_ask_rule_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -214,12 +215,16 @@ func nonNilStrings(in []string) []string {
 	return in
 }
 
-// seedNdayTools seeds the read-only Nday tool rows and their default bindings
-// once. Existing user edits to descriptions/bindings are preserved afterwards.
+var ndaySeedMu sync.Mutex
+
+// seedNdayTools seeds the Nday tool rows and their default bindings once.
+// Existing user edits to descriptions/bindings are preserved afterwards.
 func (s *Server) seedNdayTools() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
+	ndaySeedMu.Lock()
+	defer ndaySeedMu.Unlock()
 	const flag = "nday_tools_seed_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
