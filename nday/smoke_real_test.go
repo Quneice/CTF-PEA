@@ -42,4 +42,14 @@ func TestSmokeRealLibrary(t *testing.T) {
 	if res.Total == 0 {
 		t.Fatal("Chinese search returned no results")
 	}
+	facets, err := s.Facets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facets.Total == 0 || len(facets.Categories) == 0 {
+		t.Fatalf("facets are empty: %+v", facets)
+	}
+	t.Logf("facets total=%d categories=%d first=%s/%d vendors=%d",
+		facets.Total, len(facets.Categories), facets.Categories[0].Name,
+		facets.Categories[0].Count, len(facets.Categories[0].Vendors))
 }

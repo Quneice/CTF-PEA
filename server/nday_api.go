@@ -79,6 +79,20 @@ func (s *Server) ndayReindex(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": started})
 }
 
+func (s *Server) ndayFacets(w http.ResponseWriter, _ *http.Request) {
+	st := s.ndayStore()
+	if st == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Nday 索引库未初始化")
+		return
+	}
+	facets, err := st.Facets()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "分类聚合失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, facets)
+}
+
 func (s *Server) ndaySearch(w http.ResponseWriter, r *http.Request) {
 	st := s.ndayStore()
 	if st == nil {

@@ -113,7 +113,29 @@ func TestNdaySettingsIndexSearchDocAndAsset(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	rec := do("GET", "/api/nday/search?q=Confluence&page=1&page_size=20", nil)
+	rec := do("GET", "/api/nday/facets", nil)
+	if rec.Code != 200 {
+		t.Fatalf("facets: %d %s", rec.Code, rec.Body.String())
+	}
+	var facets struct {
+		Total      int `json:"total"`
+		Categories []struct {
+			Name    string `json:"name"`
+			Count   int    `json:"count"`
+			Vendors []struct {
+				Name  string `json:"name"`
+				Count int    `json:"count"`
+			} `json:"vendors"`
+		} `json:"categories"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &facets); err != nil {
+		t.Fatal(err)
+	}
+	if facets.Total != 2 || len(facets.Categories) != 2 || facets.Categories[0].Vendors[0].Count != 1 {
+		t.Fatalf("facets = %+v", facets)
+	}
+
+	rec = do("GET", "/api/nday/search?q=Confluence&page=1&page_size=20", nil)
 	if rec.Code != 200 {
 		t.Fatalf("search: %d %s", rec.Code, rec.Body.String())
 	}

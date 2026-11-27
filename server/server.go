@@ -19,6 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/intercept"
@@ -28,9 +31,6 @@ import (
 	ndaylib "github.com/Quneice/CTF-PEA/nday"
 	"github.com/Quneice/CTF-PEA/report"
 	"github.com/Quneice/CTF-PEA/traffic"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
 )
 
 // BuildVersion is the backend application version, injected at build time
@@ -847,6 +847,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/nday/status", s.ndayGetStatus)
 	mux.HandleFunc("POST /api/nday/reindex", s.ndayReindex)
 	mux.HandleFunc("GET /api/nday/search", s.ndaySearch)
+	mux.HandleFunc("GET /api/nday/facets", s.ndayFacets)
 	mux.HandleFunc("GET /api/nday/docs/{id}", s.ndayGetDoc)
 	mux.HandleFunc("GET /api/nday/docs/{id}/asset", s.ndayGetAsset)
 	mux.HandleFunc("POST /api/nday/docs/{id}/generate-poc", s.ndayGeneratePoc)
