@@ -58,6 +58,7 @@ type Server struct {
 	ndayRoot    string
 	ndayBuild   ndayBuildState
 	ndayInitErr string
+	ndayGenSem  chan struct{}
 	ndayWG      sync.WaitGroup
 	ndayOnce    sync.Once
 
@@ -195,7 +196,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1)}
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1),
+		ndayGenSem: make(chan struct{}, 1)}
 	m.SetTaskControlMutex(&s.concMu)
 	s.initSideQuestions()
 	s.initNday()
@@ -844,6 +846,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/nday/search", s.ndaySearch)
 	mux.HandleFunc("GET /api/nday/docs/{id}", s.ndayGetDoc)
 	mux.HandleFunc("GET /api/nday/docs/{id}/asset", s.ndayGetAsset)
+	mux.HandleFunc("POST /api/nday/docs/{id}/generate-poc", s.ndayGeneratePoc)
+	mux.HandleFunc("GET /api/nday/generations/{id}", s.ndayGetGeneration)
 	mux.HandleFunc("GET /api/system/metrics", s.systemMetrics)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)

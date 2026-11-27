@@ -16,10 +16,10 @@ import (
 
 // POC statuses.
 const (
-	PocDraft    = "draft"
-	PocReady    = "ready"
-	PocDisabled = "disabled"
-	PocInvalid  = "invalid"
+	PocStatusDraft = "draft"
+	PocReady       = "ready"
+	PocDisabled    = "disabled"
+	PocInvalid     = "invalid"
 )
 
 // Poc is one generated/manual POC. Code is populated by GetPoc/CreatePoc/UpdatePoc.
@@ -124,7 +124,7 @@ func (s *Store) GetPoc(id int64) (*Poc, error) {
 // ready: status is forced to invalid.
 func (s *Store) UpdatePoc(id int64, name, code, status string, v ValidationResult) (*Poc, error) {
 	switch status {
-	case PocDraft, PocReady, PocDisabled, PocInvalid:
+	case PocStatusDraft, PocReady, PocDisabled, PocInvalid:
 	default:
 		return nil, fmt.Errorf("nday: invalid poc status %q", status)
 	}

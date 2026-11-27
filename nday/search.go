@@ -134,6 +134,13 @@ func (s *Store) Stats() (docs, pocs int, err error) {
 	return
 }
 
+// CountPocRuns returns the number of recorded POC executions (tests/status).
+func (s *Store) CountPocRuns() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM poc_runs`).Scan(&n)
+	return n, err
+}
+
 // GetDoc returns the full indexed document (raw Markdown/YAML body included).
 func (s *Store) GetDoc(id int64) (*Doc, error) {
 	var d Doc
