@@ -31,6 +31,18 @@ const summary = {
   mtime: 1,
 };
 
+const facetsBody = {
+  total: 1,
+  categories: [
+    {
+      name: '知识共享WIKI',
+      code: 'S12',
+      count: 1,
+      vendors: [{ name: 'Confluence', code: 'S2', count: 1 }],
+    },
+  ],
+};
+
 const doc = {
   id: 1,
   source: 'template',
@@ -62,6 +74,7 @@ beforeEach(() => {
       return Promise.resolve(jsonResponse(200, { ...statusBody, root: 'C:\\new-lib' }));
     }
     if (url.includes('/api/nday/status')) return Promise.resolve(jsonResponse(200, statusBody));
+    if (url.includes('/api/nday/facets')) return Promise.resolve(jsonResponse(200, facetsBody));
     if (url.includes('/api/nday/reindex')) return Promise.resolve(jsonResponse(202, { started: true }));
     if (url.includes('/generate-poc') && method === 'POST') {
       return Promise.resolve(jsonResponse(202, { generation_id: 9 }));
@@ -106,15 +119,23 @@ afterEach(() => {
   setApiToken(null);
 });
 
+/** 分类树：展开分类 → 厂商 → 案例。 */
+async function openDocFromTree() {
+  fireEvent.click(await screen.findByRole('button', { name: /知识共享WIKI/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /Confluence/ }));
+  fireEvent.click(
+    await screen.findByRole('button', { name: /Confluence - Remote Code Execution/ }),
+  );
+}
+
 describe('NdayPage', () => {
-  it('搜索、打开详情并按 token 加载相对图片', async () => {
+  it('按分类树打开详情并按 token 加载相对图片', async () => {
     render(
       <MemoryRouter>
         <NdayPage />
       </MemoryRouter>,
     );
-    const title = await screen.findByRole('button', { name: 'Confluence - Remote Code Execution' });
-    fireEvent.click(title);
+    await openDocFromTree();
     expect(await screen.findByText('body-text')).toBeTruthy();
     const img = await screen.findByRole('img');
     const src = img.getAttribute('src') ?? '';
@@ -124,13 +145,28 @@ describe('NdayPage', () => {
     expect(screen.getByRole('note').textContent).toContain('授权');
   });
 
+  it('搜索时展示扁平结果并打开文档', async () => {
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    const input = screen.getByPlaceholderText('搜索 CVE / 产品 / 漏洞关键词');
+    fireEvent.change(input, { target: { value: 'Confluence' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Confluence - Remote Code Execution/ }),
+    );
+    expect(await screen.findByText('body-text')).toBeTruthy();
+  });
+
   it('AI 生成 POC 后可从文档跳到 POC 库', async () => {
     render(
       <MemoryRouter>
         <NdayPage />
       </MemoryRouter>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Confluence - Remote Code Execution' }));
+    await openDocFromTree();
     expect(await screen.findByText('body-text')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'AI 生成 POC' }));
     expect(await screen.findByText(/已生成 POC 并通过静态校验/)).toBeTruthy();

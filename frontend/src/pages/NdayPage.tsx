@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen } from 'lucide-react';
-import NdayDocDrawer from '@/components/nday/NdayDocDrawer';
-import NdaySearchPanel from '@/components/nday/NdaySearchPanel';
+import NdayBrowseSidebar from '@/components/nday/NdayBrowseSidebar';
+import NdayDocWorkspace from '@/components/nday/NdayDocWorkspace';
 import NdaySettingsCard from '@/components/nday/NdaySettingsCard';
 import PocLibraryPanel from '@/components/nday/PocLibraryPanel';
 import { useNdayStore } from '@/stores/useNdayStore';
@@ -22,6 +22,11 @@ export default function NdayPage() {
   const searchLoading = useNdayStore((s) => s.searchLoading);
   const searchError = useNdayStore((s) => s.searchError);
   const search = useNdayStore((s) => s.search);
+  const facets = useNdayStore((s) => s.facets);
+  const facetsLoading = useNdayStore((s) => s.facetsLoading);
+  const facetsError = useNdayStore((s) => s.facetsError);
+  const loadFacets = useNdayStore((s) => s.loadFacets);
+  const loadVendorDocs = useNdayStore((s) => s.loadVendorDocs);
 
   const doc = useNdayStore((s) => s.doc);
   const docLoading = useNdayStore((s) => s.docLoading);
@@ -60,14 +65,17 @@ export default function NdayPage() {
   const [picking, setPicking] = useState(false);
   const defaultRootApplied = useRef(false);
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState('');
-  const [vendor, setVendor] = useState('');
   const [source, setSource] = useState('');
 
   useEffect(() => {
     void loadStatus();
-    void search({ page: 1 });
-  }, [loadStatus, search]);
+  }, [loadStatus]);
+
+  // 索引构建完成（或根目录变化）后刷新分类树；构建中继续轮询状态。
+  useEffect(() => {
+    if (!status || status.build.running) return;
+    void loadFacets();
+  }, [status?.build.running, status?.docs, loadFacets]);
 
   useEffect(() => {
     if (status?.root != null) setRoot(status.root);
@@ -80,10 +88,8 @@ export default function NdayPage() {
     if (status.root !== '' || !status.default_root) return;
     defaultRootApplied.current = true;
     setRoot(status.default_root);
-    void saveRoot(status.default_root).then((ok) => {
-      if (ok) void search({ page: 1 });
-    });
-  }, [status, saveRoot, search]);
+    void saveRoot(status.default_root);
+  }, [status, saveRoot]);
 
   useEffect(() => {
     if (!status?.build.running) return;
@@ -106,17 +112,18 @@ export default function NdayPage() {
   const submitSearch = (patch?: { page?: number }) => {
     void search({
       q: query,
-      category,
-      vendor,
       source,
       page: patch?.page ?? 1,
     });
   };
 
+  const handleSourceChange = (value: string) => {
+    setSource(value);
+    if (query.trim()) void search({ q: query, source: value, page: 1 });
+  };
+
   const handleSaveRoot = async () => {
-    if (await saveRoot(root)) {
-      await search({ page: 1 });
-    }
+    await saveRoot(root);
   };
 
   const canPick = typeof window !== 'undefined' && Boolean(window.go?.main?.App?.SelectDirectory);
@@ -130,9 +137,7 @@ export default function NdayPage() {
       if (!dir) return;
       setRoot(dir);
       // 选择即生效：保存后立即后台建索引，无需再点一次「保存根目录」。
-      if (await saveRoot(dir)) {
-        await search({ page: 1 });
-      }
+      await saveRoot(dir);
     } finally {
       setPicking(false);
     }
@@ -206,25 +211,39 @@ export default function NdayPage() {
       />
 
       {tab === 'docs' ? (
-        <NdaySearchPanel
-          query={query}
-          onQueryChange={setQuery}
-          onSearch={() => submitSearch()}
-          category={category}
-          vendor={vendor}
-          source={source}
-          onCategoryChange={setCategory}
-          onVendorChange={setVendor}
-          onSourceChange={setSource}
-          results={results}
-          total={total}
-          page={params.page}
-          pageSize={params.page_size}
-          onPage={(page) => submitSearch({ page })}
-          onOpen={openDoc}
-          loading={searchLoading}
-          error={searchError}
-        />
+        <div className="grid items-start gap-4 lg:grid-cols-[21rem_minmax(0,1fr)]">
+          <NdayBrowseSidebar
+            facets={facets}
+            facetsLoading={facetsLoading}
+            facetsError={facetsError}
+            query={query}
+            onQueryChange={setQuery}
+            onSearch={() => submitSearch()}
+            source={source}
+            onSourceChange={handleSourceChange}
+            results={results}
+            total={total}
+            page={params.page}
+            pageSize={params.page_size}
+            onPage={(page) => submitSearch({ page })}
+            onOpen={openDoc}
+            loading={searchLoading}
+            error={searchError}
+            selectedId={doc?.id}
+            onLoadVendor={loadVendorDocs}
+          />
+          <NdayDocWorkspace
+            doc={doc}
+            loading={docLoading}
+            error={docError}
+            generation={generation}
+            generationError={generationError}
+            generating={generating}
+            onGenerate={(docId) => void generatePoc(docId)}
+            onOpenPoc={openGeneratedPoc}
+            onClose={closeDoc}
+          />
+        </div>
       ) : (
         <PocLibraryPanel
           pocs={pocs}
@@ -248,19 +267,6 @@ export default function NdayPage() {
           onClose={closePoc}
         />
       )}
-
-      <NdayDocDrawer
-        doc={doc}
-        open={Boolean(doc) || docLoading || Boolean(docError)}
-        loading={docLoading}
-        error={docError}
-        generation={generation}
-        generationError={generationError}
-        generating={generating}
-        onGenerate={(docId) => void generatePoc(docId)}
-        onOpenPoc={openGeneratedPoc}
-        onClose={closeDoc}
-      />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import type {
   NdayDoc,
   NdayDocSummary,
+  NdayFacets,
   NdayGeneration,
   NdayPoc,
   NdayPocRun,
@@ -32,6 +33,12 @@ interface NdayState {
   total: number;
   searchLoading: boolean;
   searchError: string | null;
+
+  facets: NdayFacets | null;
+  facetsLoading: boolean;
+  facetsError: string | null;
+  loadFacets: () => Promise<void>;
+  loadVendorDocs: (category: string, vendor: string) => Promise<NdayDocSummary[]>;
 
   doc: NdayDoc | null;
   docLoading: boolean;
@@ -84,6 +91,7 @@ function message(e: unknown, fallback: string): string {
 
 export const useNdayStore = create<NdayState>()((set, get) => {
   let statusSeq = 0;
+  let facetsSeq = 0;
   let searchSeq = 0;
   let docSeq = 0;
   let pocsSeq = 0;
@@ -100,6 +108,9 @@ export const useNdayStore = create<NdayState>()((set, get) => {
     total: 0,
     searchLoading: false,
     searchError: null,
+    facets: null,
+    facetsLoading: false,
+    facetsError: null,
     doc: null,
     docLoading: false,
     docError: null,
@@ -132,6 +143,29 @@ export const useNdayStore = create<NdayState>()((set, get) => {
         if (request !== statusSeq) return;
         set({ statusLoading: false, statusError: message(e, 'Nday 状态加载失败') });
       }
+    },
+
+    loadFacets: async () => {
+      const request = ++facetsSeq;
+      set({ facetsLoading: true, facetsError: null });
+      try {
+        const facets = await api<NdayFacets>('/api/nday/facets');
+        if (request !== facetsSeq) return;
+        set({ facets, facetsLoading: false });
+      } catch (e) {
+        if (request !== facetsSeq) return;
+        set({ facetsLoading: false, facetsError: message(e, 'Nday 分类加载失败') });
+      }
+    },
+
+    loadVendorDocs: async (category, vendor) => {
+      const query = new URLSearchParams({ page: '1', page_size: '100' });
+      if (category) query.set('category', category);
+      if (vendor) query.set('vendor', vendor);
+      const result = await api<{ items?: NdayDocSummary[] }>(
+        `/api/nday/search?${query.toString()}`,
+      );
+      return result.items ?? [];
     },
 
     saveRoot: async (root) => {
@@ -356,6 +390,7 @@ export const useNdayStore = create<NdayState>()((set, get) => {
 
     reset: () => {
       statusSeq++;
+      facetsSeq++;
       searchSeq++;
       docSeq++;
       pocsSeq++;
@@ -371,6 +406,9 @@ export const useNdayStore = create<NdayState>()((set, get) => {
         total: 0,
         searchLoading: false,
         searchError: null,
+        facets: null,
+        facetsLoading: false,
+        facetsError: null,
         doc: null,
         docLoading: false,
         docError: null,

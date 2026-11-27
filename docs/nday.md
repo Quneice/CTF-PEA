@@ -19,10 +19,11 @@
 - 「保存根目录」后后台构建；「重建索引」可手动重跑；页面轮询显示进度。
 - 索引库懒加载：没有 Nday 设置/请求时不创建文件。
 
-## 3. 搜索与图片
+## 3. 浏览、搜索与图片
 
-- 3 字及以上走 FTS5 trigram；1–2 字回退 `LIKE`。
-- 支持分类、厂商、来源（复现文档/nuclei 模板）过滤。
+- 文档区为左侧分类树 + 右侧正文工作区：分类（Z）→ 厂商（S）→ 案例三级懒加载，节点显示计数；选中案例在右侧常驻展示，不再用弹窗。
+- 搜索框输入后侧栏切换为扁平结果列表；3 字及以上走 FTS5 trigram，1–2 字回退 `LIKE`；可叠加来源过滤（复现文档/nuclei 模板）。
+- 分类树数据来自 `GET /api/nday/facets`（按 category/vendor 聚合计数）；无厂商信息的散件文档不进入树，仍可用搜索找到。
 - 文档图片通过 `/api/nday/docs/{id}/asset?rel=...&token=<JWT>` 读取；只允许根目录内图片，拒绝路径穿越/符号链接逃逸。
 
 ## 4. Agent 工具
@@ -74,7 +75,7 @@
 ## 8. API 摘要
 
 - `GET/PUT /api/nday/settings`、`GET /api/nday/status`、`POST /api/nday/reindex`
-- `GET /api/nday/search`、`GET /api/nday/docs/{id}`、`GET /api/nday/docs/{id}/asset`
+- `GET /api/nday/facets`、`GET /api/nday/search`、`GET /api/nday/docs/{id}`、`GET /api/nday/docs/{id}/asset`
 - `POST /api/nday/docs/{id}/generate-poc`、`GET /api/nday/generations/{id}`
 - `GET /api/nday/pocs`、`GET/PUT /api/nday/pocs/{id}`、`POST /api/nday/pocs/{id}/validate`
 - `POST /api/nday/pocs/{id}/run`、`GET /api/nday/runs`

@@ -21,6 +21,24 @@ export interface NdayStatus {
   error?: string;
 }
 
+export interface NdayFacetVendor {
+  name: string;
+  code?: string;
+  count: number;
+}
+
+export interface NdayFacetCategory {
+  name: string;
+  code?: string;
+  count: number;
+  vendors: NdayFacetVendor[];
+}
+
+export interface NdayFacets {
+  total: number;
+  categories: NdayFacetCategory[];
+}
+
 export interface NdayDocSummary {
   id: number;
   title: string;
