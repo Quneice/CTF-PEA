@@ -1258,6 +1258,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 被终止(stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
+		e.blockDependentIntents(t, intent.ID)
 		t.Notify()
 		return true
 	}
@@ -1283,6 +1284,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if stateErr := transitionIntentState(t.Store, intent.ID, "running", state); stateErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateErr)
 		}
+	}
+	if state != "done" {
+		e.blockDependentIntents(t, intent.ID)
 	}
 	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
@@ -1385,6 +1389,24 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 		return true
 	case <-time.After(d):
 		return false
+	}
+}
+
+// blockDependentIntents cascades a failed chain step: open intents that depend
+// on a blocked/stopped/exhausted intent are marked blocked so the task does not
+// stay alive waiting for work that can never run.
+func (e *Engine) blockDependentIntents(t *Task, intentID int64) {
+	if t == nil || t.Store == nil {
+		return
+	}
+	n, err := t.Store.BlockDependentIntents()
+	if err != nil {
+		log.Printf("[worker] task %s 阻断依赖意图失败: %v", t.ID, err)
+		return
+	}
+	if n > 0 {
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("意图 #%d 未成功，%d 条依赖意图已中断", intentID, n)})
 	}
 }
 

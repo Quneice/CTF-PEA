@@ -107,6 +107,141 @@ func collectTaskLLMStream(seq iter.Seq2[llm.StreamEvent, error]) ([]llm.StreamEv
 	return events, streamErr
 }
 
+func TestPickTaskLLMProfileSkipsCoolingProfiles(t *testing.T) {
+	chain := []int64{1, 2, 3}
+	usable := func(int64) bool { return true }
+	open := func(ids ...int64) func(int64) bool {
+		set := map[int64]bool{}
+		for _, id := range ids {
+			set[id] = true
+		}
+		return func(id int64) bool { return set[id] }
+	}
+
+	if got := pickTaskLLMProfile(chain, 1, open(), usable); got != 1 {
+		t.Fatalf("healthy active = %d, want 1", got)
+	}
+	if got := pickTaskLLMProfile(chain, 1, open(1), usable); got != 2 {
+		t.Fatalf("cooling active = %d, want first healthy fallback 2", got)
+	}
+	if got := pickTaskLLMProfile(chain, 1, open(1, 2), usable); got != 3 {
+		t.Fatalf("cooling first two = %d, want 3", got)
+	}
+	// All candidates are cooling: probe the active instead of stalling the task.
+	if got := pickTaskLLMProfile(chain, 1, open(1, 2, 3), usable); got != 1 {
+		t.Fatalf("all cooling = %d, want active probe 1", got)
+	}
+	// An unusable profile is skipped even when its breaker is closed.
+	if got := pickTaskLLMProfile(chain, 1, open(), func(id int64) bool { return id != 2 }); got != 1 {
+		t.Fatalf("active usable = %d, want 1", got)
+	}
+	if got := pickTaskLLMProfile(chain, 2, open(2), func(id int64) bool { return id != 3 }); got != 1 {
+		t.Fatalf("fallback unusable = %d, want 1", got)
+	}
+}
+
+// TestStreamTaskLLMFailsOverOnTransientBeforeCommit proves the task chain treats
+// an exhausted 5xx/network retry as a transient fault: cool the current profile
+// and replay the same request on the next healthy profile.
+func TestStreamTaskLLMFailsOverOnTransientBeforeCommit(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	bad := &scriptedLLMProvider{err: errors.New("status 500: upstream boom")}
+	good := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "recovered"}}}
+	current := 0
+	transientCalls, successCalls := 0, 0
+	hooks := taskLLMStreamHooks{
+		current: func() (taskLLMSelection, error) {
+			if current == 0 {
+				return taskLLMSelection{profileID: 1, provider: bad}, nil
+			}
+			return taskLLMSelection{profileID: 2, provider: good}, nil
+		},
+		transient: func(selection taskLLMSelection, _ error) bool {
+			transientCalls++
+			if selection.profileID == 1 {
+				current = 1
+				return true
+			}
+			return false
+		},
+		success: func(taskLLMSelection) { successCalls++ },
+	}
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	if err != nil {
+		t.Fatalf("stream returned error instead of failing over: %v", err)
+	}
+	if len(events) != 1 || events[0].Text != "recovered" {
+		t.Fatalf("events = %+v, want the fallback provider's output", events)
+	}
+	if transientCalls != 1 || successCalls != 1 {
+		t.Fatalf("transient=%d success=%d, want 1/1", transientCalls, successCalls)
+	}
+	if bad.calls != 3 { // initial + two same-provider retries
+		t.Fatalf("bad provider calls = %d, want 3 (retry budget)", bad.calls)
+	}
+}
+
+// TestStreamTaskLLMDoesNotFailOverAfterCommit proves committed output is never
+// replayed on another model: switching would duplicate text/tool calls.
+func TestStreamTaskLLMDoesNotFailOverAfterCommit(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	bad := &scriptedLLMProvider{
+		events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "partial"}},
+		err:    errors.New("status 500: dropped mid-stream"),
+	}
+	good := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "must-not-run"}}}
+	transientCalls := 0
+	hooks := taskLLMStreamHooks{
+		current: func() (taskLLMSelection, error) {
+			return taskLLMSelection{profileID: 1, provider: bad}, nil
+		},
+		transient: func(taskLLMSelection, error) bool { transientCalls++; return true },
+	}
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	if err == nil {
+		t.Fatal("expected the mid-stream error to surface")
+	}
+	if transientCalls != 0 {
+		t.Fatal("must not fail over after output was committed")
+	}
+	if len(events) != 1 || events[0].Text != "partial" {
+		t.Fatalf("events = %+v, want only the committed prefix", events)
+	}
+	_ = good
+}
+
+// TestCompleteTaskLLMFailsOverOnTransient proves the non-streaming path uses the
+// same transient fallback (it is always safe: no partial output exists).
+func TestCompleteTaskLLMFailsOverOnTransient(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	bad := &scriptedLLMProvider{err: errors.New("status 503: overloaded")}
+	good := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "complete-ok"}}}
+	current := 0
+	transientCalls := 0
+	hooks := taskLLMStreamHooks{
+		current: func() (taskLLMSelection, error) {
+			if current == 0 {
+				return taskLLMSelection{profileID: 1, provider: bad}, nil
+			}
+			return taskLLMSelection{profileID: 2, provider: good}, nil
+		},
+		transient: func(selection taskLLMSelection, _ error) bool {
+			transientCalls++
+			if selection.profileID == 1 {
+				current = 1
+				return true
+			}
+			return false
+		},
+	}
+	if _, _, _, err := completeTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks); err != nil {
+		t.Fatalf("complete returned error instead of failing over: %v", err)
+	}
+	if transientCalls != 1 {
+		t.Fatalf("transient calls = %d, want 1", transientCalls)
+	}
+}
+
 func TestIsQuotaExhaustedError(t *testing.T) {
 	t.Parallel()
 	positive := []string{

@@ -1133,7 +1133,37 @@ func (s *ExplorationStore) FindingIntentsTerminal() (map[int64]int64, error) {
 }
 
 // Frontier returns open intents ordered by priority desc then id (FIFO tiebreak).
+// Frontier returns open intents whose declared dependencies are all satisfied.
+// An intent's payload may carry `depends_on: [intent_id, ...]`; it stays out of
+// the frontier until every dependency is `done`. Missing/invalid dependency ids
+// are treated as unmet so a broken chain cannot silently unlock downstream work.
 func (s *ExplorationStore) Frontier(limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes n
+WHERE n.exploration_id=?1 AND n.kind='intent' AND n.state='open'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM json_each(CASE WHEN json_valid(n.payload)
+        THEN COALESCE(json_extract(n.payload,'$.depends_on'),'[]') ELSE '[]' END) dep
+    LEFT JOIN exploration_nodes dn
+      ON dn.id=CAST(dep.value AS INTEGER)
+     AND dn.exploration_id=n.exploration_id AND dn.kind='intent'
+    WHERE dn.id IS NULL OR dn.state<>'done'
+  )
+ORDER BY n.priority DESC, n.id ASC LIMIT ?2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
+// OpenIntents returns all open intents regardless of dependency readiness. Used
+// by the planner overview so waiting chain steps stay visible (dedupe), while
+// Frontier alone decides what workers may claim.
+func (s *ExplorationStore) OpenIntents(limit int) ([]*Node, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -1145,6 +1175,43 @@ ORDER BY priority DESC, id ASC LIMIT ?2`, s.expID, limit)
 	}
 	defer rows.Close()
 	return scanNodes(rows)
+}
+
+// BlockDependentIntents marks open intents whose depends_on chain contains a
+// failed step (blocked/stopped/exhausted/deleted). It repeats until no more rows
+// change so a transitively dependent chain (A failed → B blocked → C blocked)
+// settles in one call. Returns the number of intents newly blocked.
+func (s *ExplorationStore) BlockDependentIntents() (int64, error) {
+	const q = `UPDATE exploration_nodes
+SET state='blocked',
+    blocked_reason='前置意图未成功，串行依赖链已中断',
+    content_version=content_version+1,
+    updated_at=CURRENT_TIMESTAMP
+WHERE exploration_id=?1 AND kind='intent' AND state='open'
+  AND EXISTS (
+    SELECT 1
+    FROM json_each(CASE WHEN json_valid(exploration_nodes.payload)
+        THEN COALESCE(json_extract(exploration_nodes.payload,'$.depends_on'),'[]') ELSE '[]' END) dep
+    JOIN exploration_nodes dn
+      ON dn.id=CAST(dep.value AS INTEGER)
+     AND dn.exploration_id=exploration_nodes.exploration_id AND dn.kind='intent'
+    WHERE dn.state IN ('blocked','stopped','exhausted','deleted')
+  )`
+	var total int64
+	for {
+		res, err := s.db.Exec(q, s.expID)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n == 0 {
+			return total, nil
+		}
+	}
 }
 
 // HasActiveIntent reports whether this exploration has any intent still in play

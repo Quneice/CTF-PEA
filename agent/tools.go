@@ -37,6 +37,9 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		} else if tg, ok := p["target_id"]; ok && tg != nil && tg != "" {
 			m["asset_ids"] = []any{tg}
 		}
+		if deps, ok := p["depends_on"]; ok && deps != nil {
+			m["depends_on"] = deps // 串行链：这些意图都 done 之前本意图不会被领取
+		}
 		if ps := parentsOf[n.ID]; len(ps) > 0 {
 			m["parents"] = ps // 上游：本意图派生自哪些节点（多个事实可共同产生一个意图）
 		}
@@ -413,8 +416,24 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	}
 	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	const openIntentsCap = 30
-	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC —— 优先级最高的前 N 条；真实总数见 frontier_open
+	fr, _ := t.ts.Frontier(openIntentsCap) // 依赖已满足、可被领取的意图
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
+	// Waiting intents are open but their depends_on chain isn't done yet. Keep them
+	// visible so the planner doesn't create duplicate directions while a serial
+	// exploit chain is waiting.
+	ready := make(map[int64]bool, len(fr))
+	for _, n := range fr {
+		ready[n.ID] = true
+	}
+	allOpen, _ := t.ts.OpenIntents(openIntentsCap * 4)
+	waiting := make([]*db.Node, 0)
+	for _, n := range allOpen {
+		if !ready[n.ID] {
+			waiting = append(waiting, n)
+		}
+	}
+	out["waiting_intents"] = compactIntents(waiting, parentsOf, yieldsOf)
+	out["frontier_ready"] = len(fr)
 	all, _ := t.ts.ListByKind(db.KindIntent, 300)
 	var running, recentDone []*db.Node
 	for _, n := range all {
@@ -1026,6 +1045,7 @@ type intentItem struct {
 	Summary   string            `json:"summary"`
 	AssetIDs  []json.RawMessage `json:"asset_ids"`
 	ParentIDs []json.RawMessage `json:"parent_ids"`
+	DependsOn []json.RawMessage `json:"depends_on"`
 	Priority  int               `json:"priority"`
 }
 
@@ -1048,6 +1068,30 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			return 0, fmt.Errorf("parent_id %d 是 %q 节点，不能作为意图锚点：意图只能锚在已确认的【事实(fact)/发现(finding)】上，不能挂在意图/目标/提示上；顶层全新方向请留空 parent_ids", pidv, n.Kind)
 		}
 	}
+	// Dependencies are graph structure, not free text: B depends_on A means the
+	// frontier will not hand B to a worker until A is done. New intents can only
+	// point at already-created intents, so cycles are impossible by construction.
+	dependsOn := pidList(it.DependsOn)
+	seenDeps := map[int64]bool{}
+	uniqueDeps := dependsOn[:0]
+	for _, depID := range dependsOn {
+		if depID <= 0 {
+			return 0, fmt.Errorf("depends_on 必须是本任务已存在的意图 id")
+		}
+		if seenDeps[depID] {
+			continue
+		}
+		seenDeps[depID] = true
+		n, err := t.ts.GetNode(depID)
+		if err != nil || n == nil {
+			return 0, fmt.Errorf("depends_on %d 不存在于本任务；只能依赖已创建的意图", depID)
+		}
+		if n.Kind != db.KindIntent {
+			return 0, fmt.Errorf("depends_on %d 是 %q 节点，只能依赖本任务的意图(intent)", depID, n.Kind)
+		}
+		uniqueDeps = append(uniqueDeps, depID)
+	}
+	dependsOn = uniqueDeps
 	priority := it.Priority
 	if priority == 0 {
 		priority = 5
@@ -1090,6 +1134,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
+	if len(dependsOn) > 0 {
+		payload["depends_on"] = dependsOn
+	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
 		return 0, err
@@ -1112,12 +1159,14 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 
 func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向，不是固定类型——用 summary 一句话自由描述要探索/验证/利用什么。\n"+
-		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。",
+		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。\n"+
+		"★串行利用链用 depends_on 显式声明前置意图 id：前置未 done 时 worker 不会领取本意图；不要只把依赖写在 TodoWrite/自然语言里。",
 		obj(map[string]any{
-			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/depends_on/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
 			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
+			"depends_on": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：必须先完成的前置意图 id（只能引用本任务已存在的 intent）。frontier 会在所有前置 done 后才把本意图交给 worker；用于串行利用链（发现上传点 → 测上传绕过 → 拿 shell）。"},
 			"priority":   intp("优先级 0-10，默认5"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {

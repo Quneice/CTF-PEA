@@ -90,8 +90,13 @@ func isQuotaExhaustedError(err error) bool {
 type taskLLMSelection struct {
 	task      *Task
 	profileID int64
-	revision  int64
-	provider  llm.Provider
+	// healthID is the llm_profiles id this call should be attributed to in the
+	// circuit-breaker registry. It is zero for pinned workers, agent bindings and
+	// the global provider (the latter two are handled by llmpool), and non-zero for
+	// the task's explicit failover chain.
+	healthID int64
+	revision int64
+	provider llm.Provider
 	// retry 是这次选中的配置解析出来的重试参数(profile 覆盖 → 全局策略 → 内置默认)。
 	// 同 provider 安全窗口重试按它走,所以换了 profile 就换一套重试节奏。
 	retry agent.RetryConfig
@@ -101,6 +106,13 @@ type taskLLMStreamHooks struct {
 	current    func() (taskLLMSelection, error)
 	exhaust    func(taskLLMSelection, error) (db.TaskLLMTransition, error)
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
+	// transient is called after the same-provider retry budget is exhausted on a
+	// retryable 5xx/network/429-before-commit failure. Returning true means another
+	// healthy profile exists and the caller may replay the request; the hook is
+	// responsible for cooling the failed profile so current() picks the fallback.
+	transient func(taskLLMSelection, error) bool
+	// success clears the profile's transient failure counter.
+	success func(taskLLMSelection)
 }
 
 // current resolves the provider this role runs on. Pinned workers use only their
@@ -143,11 +155,21 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 		if pt.ActiveLLMProfileID == nil {
 			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
 		}
-		sel.profileID = *pt.ActiveLLMProfileID
-		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
-		if !ok {
-			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
+		active := *pt.ActiveLLMProfileID
+		isOpen := func(int64) bool { return false }
+		if r.s.llmHealth != nil {
+			isOpen = r.s.llmHealth.IsOpen
 		}
+		usable := func(id int64) bool {
+			_, _, ok := r.s.providerForProfile(id)
+			return ok
+		}
+		id := pickTaskLLMProfile(taskLLMChainForSelection(pt), active, isOpen, usable)
+		prov, cfg, ok := r.s.providerForProfile(id)
+		if !ok {
+			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", id)
+		}
+		sel.profileID, sel.healthID = id, id
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
@@ -213,6 +235,102 @@ func parseTaskID(id string) (int64, error) {
 	return n, nil
 }
 
+// taskLLMChainForSelection returns the profiles eligible for runtime fallback.
+// Production tasks carry LLMProfileReadyIDs (quota-exhausted entries excluded);
+// manually constructed tasks in older tests may only have LLMProfileIDs, so nil
+// falls back to the full list for compatibility.
+func taskLLMChainForSelection(pt *db.Task) []int64 {
+	if pt == nil {
+		return nil
+	}
+	if pt.LLMProfileReadyIDs != nil {
+		return pt.LLMProfileReadyIDs
+	}
+	return pt.LLMProfileIDs
+}
+
+// pickTaskLLMProfile returns the profile the task chain should use now: the
+// active profile when its breaker is closed and it is buildable, otherwise the
+// first healthy + buildable fallback in chain order. When every candidate is
+// cooling or unbuildable it returns the active profile anyway — one probe is
+// better than stalling the task forever; the next transient failure simply keeps
+// the error path (model_error intent retry) in charge.
+func pickTaskLLMProfile(chain []int64, active int64, isOpen func(int64) bool, usable func(int64) bool) int64 {
+	if isOpen == nil {
+		isOpen = func(int64) bool { return false }
+	}
+	if usable == nil {
+		usable = func(int64) bool { return true }
+	}
+	seen := make(map[int64]bool, len(chain)+1)
+	candidates := make([]int64, 0, len(chain)+1)
+	add := func(id int64) {
+		if id <= 0 || seen[id] {
+			return
+		}
+		seen[id] = true
+		candidates = append(candidates, id)
+	}
+	add(active)
+	for _, id := range chain {
+		add(id)
+	}
+	if active > 0 && !isOpen(active) && usable(active) {
+		return active
+	}
+	for _, id := range candidates {
+		if id == active || isOpen(id) || !usable(id) {
+			continue
+		}
+		return id
+	}
+	if active > 0 && usable(active) {
+		return active
+	}
+	for _, id := range candidates {
+		if usable(id) {
+			return id
+		}
+	}
+	return active
+}
+
+// transientFailover cools the profile whose same-provider retry budget was
+// exhausted and reports whether a different healthy profile can take over. It is
+// only wired for the task's explicit failover chain; pinned/bound/global
+// providers keep their existing exclusive semantics.
+func (r *taskLLMRuntime) transientFailover(sel taskLLMSelection, cause error) bool {
+	if r.pinProfileID != nil || sel.healthID <= 0 || r.s.llmHealth == nil {
+		return false
+	}
+	if r.s.m == nil || r.s.m.pg == nil {
+		return false
+	}
+	taskNum, err := parseTaskID(r.taskID)
+	if err != nil {
+		return false
+	}
+	pt, err := r.s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil || len(pt.LLMProfileIDs) == 0 {
+		return false
+	}
+	if tripped := r.s.llmHealth.Trip(sel.healthID, preview(cause.Error(), 200), true); tripped {
+		log.Printf("[task-llm] task %s 配置 #%d 连续重试仍失败，熔断冷却: %v", r.taskID, sel.healthID, cause)
+	}
+	next := pickTaskLLMProfile(taskLLMChainForSelection(pt), sel.profileID,
+		r.s.llmHealth.IsOpen,
+		func(id int64) bool { _, _, ok := r.s.providerForProfile(id); return ok })
+	if next <= 0 || next == sel.profileID || r.s.llmHealth.IsOpen(next) {
+		return false
+	}
+	log.Printf("[task-llm] task %s 瞬时故障，临时从配置 #%d 降级到 #%d", r.taskID, sel.profileID, next)
+	if t, ok := r.s.m.Task(r.taskID); ok && r.s.engine != nil {
+		r.s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("LLM 瞬时故障：配置 #%d 冷却，临时切换备用配置 #%d", sel.profileID, next)})
+	}
+	return true
+}
+
 // streamHooks builds the failover/exhaustion callbacks shared by Stream and
 // Complete: how to read the current profile selection, how to mark it quota
 // exhausted, and how to emit a failover transition.
@@ -232,6 +350,12 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 		},
 		transition: func(selection taskLLMSelection, transition db.TaskLLMTransition, cause error) {
 			r.s.emitTaskLLMTransition(selection.task, transition, cause)
+		},
+		transient: r.transientFailover,
+		success: func(selection taskLLMSelection) {
+			if r.s.llmHealth != nil && selection.healthID > 0 {
+				r.s.llmHealth.Pass(selection.healthID)
+			}
 		},
 	}
 }
@@ -281,10 +405,19 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			break
 		}
 		if callErr == nil {
+			if hooks.success != nil {
+				hooks.success(selection)
+			}
 			return msg, sr, usage, nil
 		}
-		// profileID=0: 显式链已被清空;非额度错误:透传。二者都不改任务 failover 状态。
-		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
+		if selection.profileID == 0 {
+			return llm.Message{}, "", llm.Usage{}, callErr
+		}
+		// 非额度错误：5xx/网络/429 在重试预算耗尽后进入瞬时降级；其它确定性错误透传。
+		if !isQuotaExhaustedError(callErr) {
+			if isRetryableStreamError(callErr) && hooks.transient != nil && hooks.transient(selection, callErr) {
+				continue // 冷却当前配置，current() 会选下一个健康配置
+			}
 			return llm.Message{}, "", llm.Usage{}, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
@@ -355,6 +488,9 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				break
 			}
 			if streamErr == nil {
+				if hooks.success != nil {
+					hooks.success(selection)
+				}
 				for _, buffered := range pending {
 					if !yield(buffered, nil) {
 						return
@@ -365,7 +501,22 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			// profileID=0 means the explicit chain was cleared while this stable task
 			// bundle was still in use. Agent/global fallback errors follow the legacy
 			// behavior and never mutate task failover state.
-			if selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
+			if selection.profileID == 0 {
+				for _, buffered := range pending {
+					if !yield(buffered, nil) {
+						return
+					}
+				}
+				yield(llm.StreamEvent{}, streamErr)
+				return
+			}
+			// 非额度错误：提交前（safe window）的 5xx/网络/429 在重试预算耗尽后
+			// 冷却当前配置并重放到下一个健康配置；提交后不能换模型。
+			if !isQuotaExhaustedError(streamErr) {
+				if !committed && isRetryableStreamError(streamErr) && hooks.transient != nil &&
+					hooks.transient(selection, streamErr) {
+					continue
+				}
 				for _, buffered := range pending {
 					if !yield(buffered, nil) {
 						return
