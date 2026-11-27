@@ -29,7 +29,7 @@ export default function SystemSettingsPage() {
   }, []);
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 sm:p-6">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       <div>
         <h1 className="flex items-center gap-2 text-base font-semibold text-slate-800 dark:text-slate-100">
           <SlidersHorizontal className="size-4 text-emerald-600 dark:text-emerald-400" /> 系统设置

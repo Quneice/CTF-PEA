@@ -281,14 +281,8 @@ export default function FindingsPage() {
   );
 
   return (
-    <div className="space-y-4 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold">漏洞发现</h1>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            跨任务全局漏洞台账:列表平铺、按资产定位、case 分组复看。
-          </p>
-        </div>
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
         <div className="flex items-center gap-2">
           {activeRetests.length > 0 && (
             <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-600 dark:text-emerald-400">

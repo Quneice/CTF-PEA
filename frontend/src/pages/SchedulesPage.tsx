@@ -154,16 +154,8 @@ export default function SchedulesPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      {/* 标题行 */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <CalendarClock className="h-5 w-5 text-slate-500 dark:text-slate-400" />
-          <h1 className="text-lg font-semibold">计划任务</h1>
-          <span className="text-xs text-slate-400 dark:text-slate-500">
-            按北京时间或系统时区控制任务的开始、暂停和恢复
-          </span>
-        </div>
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      <div className="flex shrink-0 items-center justify-end gap-4">
         <button
           type="button"
           onClick={startCreate}

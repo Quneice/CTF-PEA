@@ -83,14 +83,7 @@ export default function SyncPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      <div>
-        <h1 className="text-lg font-semibold text-slate-800 dark:text-slate-100">资产同步</h1>
-        <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-          从 ScopeSentry 按项目或任务拉取子域名、服务、Web 应用资产,映射进本机资产库。
-        </p>
-      </div>
-
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       <DataSourceCard
         status={status}
         loading={statusLoading}

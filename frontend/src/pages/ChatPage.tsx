@@ -365,7 +365,7 @@ export default function ChatPage() {
   );
 
   return (
-    <div className="flex h-full min-h-0 gap-3 p-3">
+    <div className="flex h-full min-h-0 gap-2 p-2">
       {/* 左:会话列表 */}
       <aside className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <ConversationList onSelect={selectConversation} />

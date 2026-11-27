@@ -249,14 +249,11 @@ export default function AssetsPage() {
   };
 
   return (
-    <div className="flex h-full min-w-0 flex-col gap-4">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">资产库</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            共 <span className="tabular-nums">{totalAssets}</span> 项资产 · {st.companies.length} 家公司
-          </p>
-        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          共 <span className="tabular-nums">{totalAssets}</span> 项资产 · {st.companies.length} 家公司
+        </p>
         <div className="flex items-center gap-2">
           {!isCompanyTab && st.selected.length > 0 && (
             <button

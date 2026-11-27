@@ -211,16 +211,11 @@ export default function AgentsPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      {/* 标题行 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Bot className="h-5 w-5 text-slate-500 dark:text-slate-400" />
-          <h1 className="text-lg font-semibold">Agent 管理</h1>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-            {items.length}
-          </span>
-        </div>
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          {items.length}
+        </span>
         <div className="flex items-center gap-2">
           <div className="w-56">
             <DebouncedSearch value={query} onChange={setQuery} onSearch={() => {}} placeholder="搜索 key / 名称 / 描述…" />

@@ -98,19 +98,14 @@ export default function LlmRecordsPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       {/* 实时在途调用(1s 轮询,挂载即订阅、离开即停):卡住排查的入口视图 */}
       <InflightCard />
 
-      {/* 标题行:录制开关在右 */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <Radio className="h-5 w-5 text-slate-500 dark:text-slate-400" />
-          <h1 className="text-lg font-semibold">LLM 记录</h1>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-            {total}
-          </span>
-        </div>
+      <div className="flex shrink-0 items-center justify-between gap-4">
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          {total}
+        </span>
         <div className="flex items-center gap-2 rounded-md border border-slate-200 px-3 py-1.5 dark:border-slate-800">
           <Switch checked={recordEnabled} onChange={handleToggleRecording} disabled={recordBusy} />
           <span className={`text-xs font-medium ${recordEnabled ? '' : 'text-slate-500 dark:text-slate-400'}`}>

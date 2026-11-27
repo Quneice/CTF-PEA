@@ -5,7 +5,7 @@ import ApprovalRecords from '@/components/intercept/ApprovalRecords';
 // 无 taskId → 默认待审批视图,筛选(状态/来源/时间/搜索)在 ApprovalRecords 内。
 export default function InterceptApprovalsPage() {
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col p-4 sm:p-6">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       <ApprovalRecords />
     </div>
   );

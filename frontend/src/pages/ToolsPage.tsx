@@ -81,16 +81,9 @@ export default function ToolsPage() {
     );
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      {/* 头部 */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-base font-semibold text-slate-800 dark:text-slate-100">工具</h1>
-          <p className="text-xs text-slate-400 dark:text-slate-500">
-            agent 可调用的工具目录;绑定决定装配范围,启用决定是否注入
-          </p>
-        </div>
-        <div className="w-64">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      <div className="flex shrink-0 items-center justify-end">
+        <div className="w-72">
           <DebouncedSearch value={query} onChange={setQuery} onSearch={setQuery} placeholder="检索 key / 描述 / 绑定 agent" />
         </div>
       </div>

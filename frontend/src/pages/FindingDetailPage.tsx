@@ -345,7 +345,7 @@ export default function FindingDetailPage() {
         />
       </header>
 
-      <div className="min-w-0 flex-1 p-4 lg:p-6">
+      <div className="min-w-0 flex-1 p-2">
         {tab === 'overview' ? (
           <div className="grid min-w-0 gap-4 lg:grid-cols-3">
             {/* 左栏 */}

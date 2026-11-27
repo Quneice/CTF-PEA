@@ -132,20 +132,13 @@ export default function NotifyPage() {
   const kindMeta = meta?.kinds.find((k) => k.kind === currentKind);
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      {/* 头部:标题 + 推送总开关 */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-base font-semibold text-slate-800 dark:text-slate-100">通知</h1>
-          <p className="text-xs text-slate-400 dark:text-slate-500">漏洞事件推送到 IM / Webhook / 邮箱;渠道各自带过滤与限流</p>
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      {meta && (
+        <div className="flex shrink-0 items-center justify-end gap-2 text-sm text-slate-600 dark:text-slate-300">
+          <span>推送总开关</span>
+          <Switch checked={meta.enabled} disabled={globalSaving} onChange={handleToggleGlobal} />
         </div>
-        {meta && (
-          <div className="flex shrink-0 items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-            <span>推送总开关</span>
-            <Switch checked={meta.enabled} disabled={globalSaving} onChange={handleToggleGlobal} />
-          </div>
-        )}
-      </div>
+      )}
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 

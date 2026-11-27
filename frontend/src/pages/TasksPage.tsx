@@ -187,9 +187,8 @@ export default function TasksPage() {
   ];
 
   return (
-    <div className="space-y-4 p-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-lg font-semibold">任务</h1>
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      <div className="flex shrink-0 items-center justify-end">
         <div className="flex items-center gap-2">
           <button
             type="button"

@@ -72,14 +72,8 @@ export default function LogsPage() {
   }, [filtered, paused]);
 
   return (
-    <div className="flex h-full flex-col gap-3 p-4 sm:p-6">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold text-slate-800 dark:text-slate-100">
-            <ScrollText className="size-4 text-emerald-600 dark:text-emerald-400" /> 服务日志
-          </h1>
-          <p className="text-xs text-slate-400 dark:text-slate-500">后端实时日志(SSE tail,内存保留最近 3000 行;更早的从数据库翻页)</p>
-        </div>
+    <div className="flex h-full min-h-0 flex-col gap-2 p-2">
+      <div className="flex shrink-0 items-center justify-end">
         <span className={`flex items-center gap-1.5 text-xs ${live ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`}>
           <span className={`size-1.5 rounded-full ${live ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'}`} />
           {live ? '实时' : '已断开'}

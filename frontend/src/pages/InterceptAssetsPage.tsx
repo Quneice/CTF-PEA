@@ -100,17 +100,8 @@ export default function InterceptAssetsPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      {/* 头部 */}
-      <div className="flex items-center gap-2.5">
-        <Ban className="h-5 w-5 shrink-0 text-slate-400 dark:text-slate-500" />
-        <div>
-          <h1 className="text-base font-semibold text-slate-800 dark:text-slate-100">资产拦截规则</h1>
-          <p className="text-xs text-slate-400 dark:text-slate-500">按域名 / IP / URL / 网段拦截目标资产;与工具维度的拦截规则相互独立</p>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between gap-3">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <p className="text-xs text-slate-400 dark:text-slate-500">内置规则由系统预置(带「内置」标记),与用户规则一样可停用/编辑/删除</p>
         <button
           type="button"

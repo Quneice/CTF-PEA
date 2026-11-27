@@ -112,7 +112,7 @@ export default function WorkspacePage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       {/* 头部:面包屑 + 操作 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm">

@@ -13,7 +13,7 @@ export default function SettingsPage() {
   }, [load]);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4 p-6">
+    <div className="mx-auto w-full max-w-3xl space-y-3 p-4">
       <h1 className="text-lg font-semibold">设置</h1>
 
       {/* 系统设置入口(Phase 2 系统设置挂 /system/settings) */}

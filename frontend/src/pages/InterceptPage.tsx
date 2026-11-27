@@ -82,16 +82,7 @@ export default function InterceptPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      {/* 头部 */}
-      <div className="flex items-center gap-2.5">
-        <ShieldAlert className="h-5 w-5 shrink-0 text-slate-400 dark:text-slate-500" />
-        <div>
-          <h1 className="text-base font-semibold text-slate-800 dark:text-slate-100">拦截规则</h1>
-          <p className="text-xs text-slate-400 dark:text-slate-500">工具调用的规则拦截与 LLM 兜底审批;命中规则的动作优先于模型判定</p>
-        </div>
-      </div>
-
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       {/* 工具范围信息条 */}
       <div
         className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-2.5 ${

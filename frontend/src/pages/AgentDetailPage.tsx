@@ -20,7 +20,7 @@ export default function AgentDetailPage() {
   }, [key]);
 
   return (
-    <div className="flex h-full flex-col gap-4 p-4 sm:p-6">
+    <div className="flex h-full min-h-0 flex-col gap-2 p-2">
       <div className="flex items-center gap-3">
         <Link
           to="/agents"

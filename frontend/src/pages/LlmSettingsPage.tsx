@@ -23,7 +23,7 @@ export default function LlmSettingsPage() {
   }, [load]);
 
   return (
-    <div className="space-y-4 p-6">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       <div className="flex items-center justify-between">
         <h1 className="text-lg font-semibold">LLM 配置</h1>
         <button

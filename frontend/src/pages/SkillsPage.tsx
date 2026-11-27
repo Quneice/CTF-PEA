@@ -146,16 +146,9 @@ export default function SkillsPage() {
   ];
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-7xl flex-col gap-3 p-4 sm:p-6">
-      {/* 头部:标题 + 缺口清单 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-base font-semibold text-slate-800 dark:text-slate-100">技能</h1>
-          <p className="text-xs text-slate-400 dark:text-slate-500">
-            技能目录(后端数据目录 skills/,zip 上传后由服务端解压安装)
-          </p>
-        </div>
-        {missing.length > 0 && (
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+      {missing.length > 0 && (
+        <div className="flex shrink-0 justify-end">
           <Popover trigger={missingTrigger(missing.length)} align="right">
             <div className="w-80 p-3">
               <p className="mb-2 text-xs text-slate-400 dark:text-slate-500">
@@ -174,8 +167,8 @@ export default function SkillsPage() {
               </div>
             </div>
           </Popover>
-        )}
-      </div>
+        </div>
+      )}
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 

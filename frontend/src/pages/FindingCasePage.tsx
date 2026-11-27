@@ -159,7 +159,7 @@ export default function FindingCasePage() {
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-4 p-4 lg:p-6">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 p-2">
       {/* 头部 */}
       <div className="flex flex-wrap items-center gap-3">
         <Link

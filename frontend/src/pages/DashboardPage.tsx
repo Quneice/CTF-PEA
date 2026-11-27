@@ -64,7 +64,7 @@ export default function DashboardPage() {
   const taskCount = tasks.length;
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="flex h-full min-h-0 w-full flex-col gap-3 p-2">
       {/* 统计卡片(Phase 1 基座) */}
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard icon={ListChecks} label="任务总数" value={taskCount} />

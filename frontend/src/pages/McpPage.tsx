@@ -135,15 +135,7 @@ export default function McpPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      {/* 头部 */}
-      <div>
-        <h1 className="text-base font-semibold text-slate-800 dark:text-slate-100">MCP</h1>
-        <p className="text-xs text-slate-400 dark:text-slate-500">
-          agent 可用的外部工具面;可见性决定哪些 agent 能看到该服务器
-        </p>
-      </div>
-
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
       {/* 卡片网格:新建卡 + 服务器卡 */}
