@@ -59,6 +59,8 @@ type Server struct {
 	ndayBuild   ndayBuildState
 	ndayInitErr string
 	ndayGenSem  chan struct{}
+	ndayRunMu   sync.Mutex
+	ndayRunning map[int64]bool
 	ndayWG      sync.WaitGroup
 	ndayOnce    sync.Once
 
@@ -197,7 +199,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1),
-		ndayGenSem: make(chan struct{}, 1)}
+		ndayGenSem: make(chan struct{}, 1), ndayRunning: map[int64]bool{}}
 	m.SetTaskControlMutex(&s.concMu)
 	s.initSideQuestions()
 	s.initNday()
@@ -290,7 +292,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
-		s.seedNdayTools()          // Nday 检索工具 seed + 默认绑定 worker/planner/pentest/auto
+		s.seedNdayTools()          // Nday 检索/运行工具 seed + 默认绑定 worker/planner/pentest/auto
+		s.seedNdayRunAskRule()     // nday_run_poc 默认人工审批(一次性)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -852,6 +855,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/nday/pocs/{id}", s.ndayGetPoc)
 	mux.HandleFunc("PUT /api/nday/pocs/{id}", s.ndayUpdatePoc)
 	mux.HandleFunc("POST /api/nday/pocs/{id}/validate", s.ndayValidatePoc)
+	mux.HandleFunc("POST /api/nday/pocs/{id}/run", s.ndayRunPoc)
+	mux.HandleFunc("GET /api/nday/runs", s.ndayListRuns)
 	mux.HandleFunc("GET /api/system/metrics", s.systemMetrics)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
