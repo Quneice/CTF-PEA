@@ -41,7 +41,7 @@ export default function NdayBrowseSidebar(props: NdayBrowseSidebarProps) {
   const searching = props.query.trim() !== '';
   const totalPages = Math.max(1, Math.ceil(props.total / props.pageSize));
   return (
-    <aside className="flex min-h-[30rem] flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <aside className="flex min-h-[16rem] flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:min-h-0">
       <div className="flex flex-col gap-2 border-b border-slate-200 p-2 dark:border-slate-800">
         <DebouncedSearch
           value={props.query}

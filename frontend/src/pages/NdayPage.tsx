@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen } from 'lucide-react';
 import NdayBrowseSidebar from '@/components/nday/NdayBrowseSidebar';
 import NdayDocWorkspace from '@/components/nday/NdayDocWorkspace';
 import NdaySettingsCard from '@/components/nday/NdaySettingsCard';
@@ -155,17 +154,8 @@ export default function NdayPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold text-slate-800 dark:text-slate-100">
-            <BookOpen className="h-4 w-4" />
-            Nday 漏洞库
-          </h1>
-          <p className="text-xs text-slate-400 dark:text-slate-500">
-            本地复现案例与 nuclei 模板索引；只读原库，不复制图片/源码
-          </p>
-        </div>
+    <div className="flex h-full min-h-0 flex-col gap-2 p-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs dark:border-slate-800 dark:bg-slate-900">
           <button
             type="button"
@@ -182,18 +172,17 @@ export default function NdayPage() {
             POC 库
           </button>
         </div>
-      </div>
-
-      <div
-        role="note"
-        className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
-      >
-        <span className="font-medium">授权提醒：</span>
-        库内 payload 仅供授权目标复现参考；AI 生成的 POC 运行前必须通过任务 scope 与审批。
+        <div
+          role="note"
+          className="min-w-0 flex-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] leading-4 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200 sm:text-right"
+        >
+          <span className="font-medium">授权提醒：</span>
+          库内 payload 仅供授权目标复现参考；AI 生成的 POC 运行前必须通过任务 scope 与审批。
+        </div>
       </div>
 
       {statusError && (
-        <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+        <div className="shrink-0 rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
           {statusError}
         </div>
       )}
@@ -211,7 +200,7 @@ export default function NdayPage() {
       />
 
       {tab === 'docs' ? (
-        <div className="grid items-start gap-4 lg:grid-cols-[21rem_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 gap-2 lg:grid-cols-[20rem_minmax(0,1fr)]">
           <NdayBrowseSidebar
             facets={facets}
             facetsLoading={facetsLoading}
@@ -245,27 +234,29 @@ export default function NdayPage() {
           />
         </div>
       ) : (
-        <PocLibraryPanel
-          pocs={pocs}
-          loading={pocsLoading}
-          error={pocsError}
-          selected={poc}
-          pocLoading={pocLoading}
-          saving={pocSaving}
-          validation={validation}
-          pocError={pocError}
-          runs={runs}
-          runsLoading={runsLoading}
-          running={running}
-          runResult={runResult}
-          runsError={runsError}
-          onReload={() => void loadPocs()}
-          onOpen={(id) => void openPoc(id)}
-          onSave={(id, patch) => void savePoc(id, patch)}
-          onValidate={(id) => void validatePoc(id)}
-          onRun={(id, body) => void runPoc(id, body)}
-          onClose={closePoc}
-        />
+        <div className="min-h-0 flex-1 overflow-auto">
+          <PocLibraryPanel
+            pocs={pocs}
+            loading={pocsLoading}
+            error={pocsError}
+            selected={poc}
+            pocLoading={pocLoading}
+            saving={pocSaving}
+            validation={validation}
+            pocError={pocError}
+            runs={runs}
+            runsLoading={runsLoading}
+            running={running}
+            runResult={runResult}
+            runsError={runsError}
+            onReload={() => void loadPocs()}
+            onOpen={(id) => void openPoc(id)}
+            onSave={(id, patch) => void savePoc(id, patch)}
+            onValidate={(id) => void validatePoc(id)}
+            onRun={(id, body) => void runPoc(id, body)}
+            onClose={closePoc}
+          />
+        </div>
       )}
     </div>
   );
