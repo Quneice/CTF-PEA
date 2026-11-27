@@ -1,0 +1,80 @@
+// lib/ndayTypes.ts — Nday 索引与 POC 的 API 类型（server/nday_api.go）。
+
+export interface NdayBuildState {
+  running: boolean;
+  phase?: string;
+  total: number;
+  done: number;
+  current?: string;
+  error?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface NdayStatus {
+  root: string;
+  docs: number;
+  pocs: number;
+  build: NdayBuildState;
+  error?: string;
+}
+
+export interface NdayDocSummary {
+  id: number;
+  title: string;
+  cve?: string;
+  vendor?: string;
+  category?: string;
+  source: 'writeup' | 'template';
+  excerpt: string;
+  has_related: boolean;
+  mtime: number;
+}
+
+export interface NdaySearchResult {
+  total: number;
+  items: NdayDocSummary[];
+}
+
+export interface NdayDoc {
+  id: number;
+  source: 'writeup' | 'template';
+  category: string;
+  category_code: string;
+  vendor: string;
+  vendor_code: string;
+  title: string;
+  cve: string;
+  tags: string;
+  rel_path: string;
+  body: string;
+  excerpt: string;
+  related_files: string[] | null;
+  size: number;
+  mtime: number;
+}
+
+export interface NdaySearchParams {
+  q: string;
+  category: string;
+  vendor: string;
+  source: string;
+  cve: string;
+  tag: string;
+  page: number;
+  page_size: number;
+}
+
+export function ndayDocID(doc: NdayDoc): number {
+  return doc.id ?? 0;
+}
+
+/** 详情 Markdown 的相对图片 → 受鉴权的资源 URL；浏览器 <img> 用 ?token= 认证。 */
+export function ndayAssetResolver(docId: number, base: string, token: string | null) {
+  return (src: string): string => {
+    const rel = src.replace(/^\.\//, '');
+    const query = new URLSearchParams({ rel });
+    if (token) query.set('token', token);
+    return `${base}/api/nday/docs/${docId}/asset?${query.toString()}`;
+  };
+}

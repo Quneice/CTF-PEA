@@ -17,21 +17,21 @@ const maxIndexFileSize = 2 << 20 // 2 MiB
 
 // Doc is one indexed writeup or nuclei template.
 type Doc struct {
-	ID           int64
-	Source       string
-	Category     string
-	CategoryCode string
-	Vendor       string
-	VendorCode   string
-	Title        string
-	CVE          string
-	Tags         string
-	RelPath      string
-	Body         string
-	Excerpt      string
-	RelatedFiles []string
-	Size         int64
-	MTime        int64
+	ID           int64    `json:"id"`
+	Source       string   `json:"source"`
+	Category     string   `json:"category"`
+	CategoryCode string   `json:"category_code"`
+	Vendor       string   `json:"vendor"`
+	VendorCode   string   `json:"vendor_code"`
+	Title        string   `json:"title"`
+	CVE          string   `json:"cve"`
+	Tags         string   `json:"tags"`
+	RelPath      string   `json:"rel_path"`
+	Body         string   `json:"body"`
+	Excerpt      string   `json:"excerpt"`
+	RelatedFiles []string `json:"related_files"`
+	Size         int64    `json:"size"`
+	MTime        int64    `json:"mtime"`
 }
 
 // Progress is emitted during a sync. Err is per-file and non-fatal.

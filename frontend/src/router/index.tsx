@@ -40,6 +40,7 @@ const InterceptPage = lazy(() => import('@/pages/InterceptPage'));
 const InterceptAssetsPage = lazy(() => import('@/pages/InterceptAssetsPage'));
 const PentestToolsPage = lazy(() => import('@/pages/PentestToolsPage'));
 const PentestToolDetailPage = lazy(() => import('@/pages/PentestToolDetailPage'));
+const NdayPage = lazy(() => import('@/pages/NdayPage'));
 
 /**
  * 路由树(Phase 2 全量):
@@ -99,6 +100,7 @@ export default function AppRoutes() {
         <Route path="/findings/case" element={<FindingCasePage />} />
         <Route path="/pentest-tools" element={<PentestToolsPage />} />
         <Route path="/pentest-tools/:toolId" element={<PentestToolDetailPage />} />
+        <Route path="/nday" element={<NdayPage />} />
         <Route path="/sync" element={<SyncPage />} />
         <Route path="/workspace" element={<WorkspacePage />} />
         {/* 系统组 */}
