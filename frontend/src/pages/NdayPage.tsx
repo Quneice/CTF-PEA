@@ -3,7 +3,10 @@ import { BookOpen } from 'lucide-react';
 import NdayDocDrawer from '@/components/nday/NdayDocDrawer';
 import NdaySearchPanel from '@/components/nday/NdaySearchPanel';
 import NdaySettingsCard from '@/components/nday/NdaySettingsCard';
+import PocLibraryPanel from '@/components/nday/PocLibraryPanel';
 import { useNdayStore } from '@/stores/useNdayStore';
+
+type Tab = 'docs' | 'pocs';
 
 export default function NdayPage() {
   const status = useNdayStore((s) => s.status);
@@ -26,6 +29,27 @@ export default function NdayPage() {
   const loadDoc = useNdayStore((s) => s.loadDoc);
   const closeDoc = useNdayStore((s) => s.closeDoc);
 
+  const pocs = useNdayStore((s) => s.pocs);
+  const pocsLoading = useNdayStore((s) => s.pocsLoading);
+  const pocsError = useNdayStore((s) => s.pocsError);
+  const poc = useNdayStore((s) => s.poc);
+  const pocLoading = useNdayStore((s) => s.pocLoading);
+  const pocSaving = useNdayStore((s) => s.pocSaving);
+  const pocError = useNdayStore((s) => s.pocError);
+  const validation = useNdayStore((s) => s.validation);
+  const generation = useNdayStore((s) => s.generation);
+  const generationError = useNdayStore((s) => s.generationError);
+  const generating = useNdayStore((s) => s.generating);
+  const loadPocs = useNdayStore((s) => s.loadPocs);
+  const openPoc = useNdayStore((s) => s.openPoc);
+  const closePoc = useNdayStore((s) => s.closePoc);
+  const savePoc = useNdayStore((s) => s.savePoc);
+  const validatePoc = useNdayStore((s) => s.validatePoc);
+  const generatePoc = useNdayStore((s) => s.generatePoc);
+  const loadGeneration = useNdayStore((s) => s.loadGeneration);
+  const clearGeneration = useNdayStore((s) => s.clearGeneration);
+
+  const [tab, setTab] = useState<Tab>('docs');
   const [root, setRoot] = useState('');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -47,6 +71,18 @@ export default function NdayPage() {
     return () => window.clearInterval(timer);
   }, [status?.build.running, loadStatus]);
 
+  useEffect(() => {
+    if (tab !== 'pocs') return;
+    void loadPocs();
+  }, [tab, loadPocs]);
+
+  useEffect(() => {
+    if (!generation || (generation.status !== 'queued' && generation.status !== 'running')) return;
+    void loadGeneration(generation.id);
+    const timer = window.setInterval(() => void loadGeneration(generation.id), 1000);
+    return () => window.clearInterval(timer);
+  }, [generation?.id, generation?.status, loadGeneration]);
+
   const submitSearch = (patch?: { page?: number }) => {
     void search({
       q: query,
@@ -63,6 +99,17 @@ export default function NdayPage() {
     }
   };
 
+  const openDoc = (id: number) => {
+    clearGeneration();
+    void loadDoc(id);
+  };
+
+  const openGeneratedPoc = (pocId: number) => {
+    setTab('pocs');
+    void loadPocs();
+    void openPoc(pocId);
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -74,6 +121,22 @@ export default function NdayPage() {
           <p className="text-xs text-slate-400 dark:text-slate-500">
             本地复现案例与 nuclei 模板索引；只读原库，不复制图片/源码
           </p>
+        </div>
+        <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            className={`rounded-md px-3 py-1.5 ${tab === 'docs' ? 'bg-slate-800 text-white dark:bg-slate-700' : 'text-slate-600 dark:text-slate-300'}`}
+            onClick={() => setTab('docs')}
+          >
+            文档
+          </button>
+          <button
+            type="button"
+            className={`rounded-md px-3 py-1.5 ${tab === 'pocs' ? 'bg-slate-800 text-white dark:bg-slate-700' : 'text-slate-600 dark:text-slate-300'}`}
+            onClick={() => setTab('pocs')}
+          >
+            POC 库
+          </button>
         </div>
       </div>
 
@@ -100,31 +163,54 @@ export default function NdayPage() {
         saving={savingRoot}
       />
 
-      <NdaySearchPanel
-        query={query}
-        onQueryChange={setQuery}
-        onSearch={() => submitSearch()}
-        category={category}
-        vendor={vendor}
-        source={source}
-        onCategoryChange={setCategory}
-        onVendorChange={setVendor}
-        onSourceChange={setSource}
-        results={results}
-        total={total}
-        page={params.page}
-        pageSize={params.page_size}
-        onPage={(page) => submitSearch({ page })}
-        onOpen={(id) => void loadDoc(id)}
-        loading={searchLoading}
-        error={searchError}
-      />
+      {tab === 'docs' ? (
+        <NdaySearchPanel
+          query={query}
+          onQueryChange={setQuery}
+          onSearch={() => submitSearch()}
+          category={category}
+          vendor={vendor}
+          source={source}
+          onCategoryChange={setCategory}
+          onVendorChange={setVendor}
+          onSourceChange={setSource}
+          results={results}
+          total={total}
+          page={params.page}
+          pageSize={params.page_size}
+          onPage={(page) => submitSearch({ page })}
+          onOpen={openDoc}
+          loading={searchLoading}
+          error={searchError}
+        />
+      ) : (
+        <PocLibraryPanel
+          pocs={pocs}
+          loading={pocsLoading}
+          error={pocsError}
+          selected={poc}
+          pocLoading={pocLoading}
+          saving={pocSaving}
+          validation={validation}
+          pocError={pocError}
+          onReload={() => void loadPocs()}
+          onOpen={(id) => void openPoc(id)}
+          onSave={(id, patch) => void savePoc(id, patch)}
+          onValidate={(id) => void validatePoc(id)}
+          onClose={closePoc}
+        />
+      )}
 
       <NdayDocDrawer
         doc={doc}
         open={Boolean(doc) || docLoading || Boolean(docError)}
         loading={docLoading}
         error={docError}
+        generation={generation}
+        generationError={generationError}
+        generating={generating}
+        onGenerate={(docId) => void generatePoc(docId)}
+        onOpenPoc={openGeneratedPoc}
         onClose={closeDoc}
       />
     </div>

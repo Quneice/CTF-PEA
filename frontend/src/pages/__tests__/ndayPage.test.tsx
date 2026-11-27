@@ -63,6 +63,34 @@ beforeEach(() => {
     }
     if (url.includes('/api/nday/status')) return Promise.resolve(jsonResponse(200, statusBody));
     if (url.includes('/api/nday/reindex')) return Promise.resolve(jsonResponse(202, { started: true }));
+    if (url.includes('/generate-poc') && method === 'POST') {
+      return Promise.resolve(jsonResponse(202, { generation_id: 9 }));
+    }
+    if (url.includes('/api/nday/generations/9')) {
+      return Promise.resolve(jsonResponse(200, {
+        id: 9, doc_id: 1, status: 'eligible', missing: '[]', reason: 'ok',
+        poc_id: 11, created_at: '',
+      }));
+    }
+    if (url.includes('/api/nday/pocs/11')) {
+      return Promise.resolve(jsonResponse(200, {
+        id: 11, doc_id: 1, name: 'Confluence fixture', language: 'python',
+        code_path: 'a.py', code_hash: 'abcdef012345', status: 'ready',
+        validation: '{"ok":true}', source: 'ai', cve: 'CVE-2022-26134',
+        product: 'Confluence', code: '#!/usr/bin/env python3\n# --target\n',
+        created_at: '', updated_at: '', run_count: 0,
+      }));
+    }
+    if (url.includes('/api/nday/pocs')) {
+      return Promise.resolve(jsonResponse(200, {
+        items: [{
+          id: 11, doc_id: 1, name: 'Confluence fixture', language: 'python',
+          code_path: 'a.py', code_hash: 'abcdef012345', status: 'ready',
+          validation: '{"ok":true}', source: 'ai', cve: 'CVE-2022-26134',
+          product: 'Confluence', created_at: '', updated_at: '', run_count: 0,
+        }],
+      }));
+    }
     if (url.includes('/api/nday/docs/1')) return Promise.resolve(jsonResponse(200, doc));
     if (url.includes('/api/nday/search')) {
       return Promise.resolve(jsonResponse(200, { total: 1, items: [summary] }));
@@ -94,6 +122,20 @@ describe('NdayPage', () => {
     expect(src).toContain('rel=assets%2Fshot.png');
     expect(src).toContain('token=jwt-test');
     expect(screen.getByRole('note').textContent).toContain('授权');
+  });
+
+  it('AI 生成 POC 后可从文档跳到 POC 库', async () => {
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Confluence - Remote Code Execution' }));
+    expect(await screen.findByText('body-text')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'AI 生成 POC' }));
+    expect(await screen.findByText(/已生成 POC 并通过静态校验/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看 POC' }));
+    expect(await screen.findByText('Confluence fixture')).toBeTruthy();
   });
 
   it('保存根目录并触发重建索引', async () => {

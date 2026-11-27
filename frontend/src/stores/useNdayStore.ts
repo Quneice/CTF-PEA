@@ -3,8 +3,11 @@ import { api } from '../lib/api';
 import type {
   NdayDoc,
   NdayDocSummary,
+  NdayGeneration,
+  NdayPoc,
   NdaySearchParams,
   NdayStatus,
+  NdayValidation,
 } from '../lib/ndayTypes';
 
 const DEFAULT_PARAMS: NdaySearchParams = {
@@ -33,6 +36,18 @@ interface NdayState {
   docLoading: boolean;
   docError: string | null;
 
+  pocs: NdayPoc[];
+  pocsLoading: boolean;
+  pocsError: string | null;
+  poc: NdayPoc | null;
+  pocLoading: boolean;
+  pocSaving: boolean;
+  pocError: string | null;
+  validation: NdayValidation | null;
+  generation: NdayGeneration | null;
+  generationError: string | null;
+  generating: boolean;
+
   savingRoot: boolean;
 
   loadStatus: () => Promise<void>;
@@ -41,6 +56,16 @@ interface NdayState {
   search: (patch?: Partial<NdaySearchParams>) => Promise<void>;
   loadDoc: (id: number) => Promise<void>;
   closeDoc: () => void;
+
+  loadPocs: (docId?: number) => Promise<void>;
+  openPoc: (id: number) => Promise<void>;
+  closePoc: () => void;
+  savePoc: (id: number, patch: { name?: string; code?: string; status?: string }) => Promise<boolean>;
+  validatePoc: (id: number) => Promise<NdayValidation | null>;
+  generatePoc: (docId: number) => Promise<number | null>;
+  loadGeneration: (id: number) => Promise<void>;
+  clearGeneration: () => void;
+
   reset: () => void;
 }
 
@@ -52,6 +77,9 @@ export const useNdayStore = create<NdayState>()((set, get) => {
   let statusSeq = 0;
   let searchSeq = 0;
   let docSeq = 0;
+  let pocsSeq = 0;
+  let pocSeq = 0;
+  let generationSeq = 0;
 
   return {
     status: null,
@@ -65,6 +93,17 @@ export const useNdayStore = create<NdayState>()((set, get) => {
     doc: null,
     docLoading: false,
     docError: null,
+    pocs: [],
+    pocsLoading: false,
+    pocsError: null,
+    poc: null,
+    pocLoading: false,
+    pocSaving: false,
+    pocError: null,
+    validation: null,
+    generation: null,
+    generationError: null,
+    generating: false,
     savingRoot: false,
 
     loadStatus: async () => {
@@ -153,10 +192,127 @@ export const useNdayStore = create<NdayState>()((set, get) => {
       set({ doc: null, docLoading: false, docError: null });
     },
 
+    loadPocs: async (docId) => {
+      const request = ++pocsSeq;
+      set({ pocsLoading: true, pocsError: null });
+      const query = new URLSearchParams({ page: '1', page_size: '50' });
+      if (docId) query.set('doc_id', String(docId));
+      try {
+        const result = await api<{ items?: NdayPoc[] }>(`/api/nday/pocs?${query.toString()}`);
+        if (request !== pocsSeq) return;
+        set({ pocs: result.items ?? [], pocsLoading: false });
+      } catch (e) {
+        if (request !== pocsSeq) return;
+        set({ pocs: [], pocsLoading: false, pocsError: message(e, 'POC 列表加载失败') });
+      }
+    },
+
+    openPoc: async (id) => {
+      const request = ++pocSeq;
+      set({ pocLoading: true, pocError: null, validation: null });
+      try {
+        const poc = await api<NdayPoc>(`/api/nday/pocs/${id}`);
+        if (request !== pocSeq) return;
+        let validation: NdayValidation | null = null;
+        try {
+          validation = poc.validation ? (JSON.parse(poc.validation) as NdayValidation) : null;
+        } catch {
+          validation = null;
+        }
+        set({ poc, pocLoading: false, validation });
+      } catch (e) {
+        if (request !== pocSeq) return;
+        set({ poc: null, pocLoading: false, pocError: message(e, 'POC 加载失败') });
+      }
+    },
+
+    closePoc: () => {
+      pocSeq++;
+      set({ poc: null, pocLoading: false, pocError: null, validation: null });
+    },
+
+    savePoc: async (id, patch) => {
+      set({ pocSaving: true, pocError: null });
+      try {
+        const poc = await api<NdayPoc>(`/api/nday/pocs/${id}`, {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        });
+        let validation: NdayValidation | null = null;
+        try {
+          validation = poc.validation ? (JSON.parse(poc.validation) as NdayValidation) : null;
+        } catch {
+          validation = null;
+        }
+        set((state) => ({
+          poc,
+          validation,
+          pocSaving: false,
+          pocs: state.pocs.map((p) => (p.id === poc.id ? { ...p, ...poc, code: undefined } : p)),
+        }));
+        return true;
+      } catch (e) {
+        set({ pocSaving: false, pocError: message(e, 'POC 保存失败') });
+        return false;
+      }
+    },
+
+    validatePoc: async (id) => {
+      try {
+        const validation = await api<NdayValidation>(`/api/nday/pocs/${id}/validate`, { method: 'POST' });
+        set({ validation });
+        return validation;
+      } catch (e) {
+        set({ pocError: message(e, 'POC 校验失败') });
+        return null;
+      }
+    },
+
+    generatePoc: async (docId) => {
+      generationSeq++;
+      set({ generating: true, generationError: null, generation: null });
+      try {
+        const result = await api<{ generation_id?: number }>(
+          `/api/nday/docs/${docId}/generate-poc`,
+          { method: 'POST' },
+        );
+        const id = result.generation_id ?? 0;
+        if (!id) throw new Error('后端未返回 generation_id');
+        set({
+          generating: false,
+          generation: { id, doc_id: docId, status: 'queued', missing: '', reason: '', created_at: '' },
+        });
+        return id;
+      } catch (e) {
+        set({ generating: false, generationError: message(e, 'AI 生成 POC 失败') });
+        return null;
+      }
+    },
+
+    loadGeneration: async (id) => {
+      const request = ++generationSeq;
+      try {
+        const generation = await api<NdayGeneration>(`/api/nday/generations/${id}`);
+        if (request !== generationSeq) return;
+        set({ generation });
+      } catch (e) {
+        if (request !== generationSeq) return;
+        set({ generationError: message(e, '生成状态加载失败') });
+      }
+    },
+
+    clearGeneration: () => {
+      generationSeq++;
+      set({ generation: null, generationError: null, generating: false });
+    },
+
     reset: () => {
       statusSeq++;
       searchSeq++;
       docSeq++;
+      pocsSeq++;
+      pocSeq++;
+      generationSeq++;
       set({
         status: null,
         statusLoading: false,
@@ -169,6 +325,17 @@ export const useNdayStore = create<NdayState>()((set, get) => {
         doc: null,
         docLoading: false,
         docError: null,
+        pocs: [],
+        pocsLoading: false,
+        pocsError: null,
+        poc: null,
+        pocLoading: false,
+        pocSaving: false,
+        pocError: null,
+        validation: null,
+        generation: null,
+        generationError: null,
+        generating: false,
         savingRoot: false,
       });
     },

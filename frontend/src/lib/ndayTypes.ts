@@ -54,6 +54,43 @@ export interface NdayDoc {
   mtime: number;
 }
 
+export interface NdayPoc {
+  id: number;
+  doc_id?: number;
+  name: string;
+  language: string;
+  code_path: string;
+  code_hash: string;
+  status: 'draft' | 'ready' | 'disabled' | 'invalid';
+  validation: string;
+  source: string;
+  cve?: string;
+  product?: string;
+  code?: string;
+  created_at: string;
+  updated_at: string;
+  last_run_at?: string;
+  run_count: number;
+}
+
+export interface NdayValidation {
+  ok: boolean;
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface NdayGeneration {
+  id: number;
+  doc_id: number;
+  status: 'queued' | 'running' | 'eligible' | 'ineligible' | 'invalid' | 'failed';
+  missing: string;
+  reason: string;
+  poc_id?: number;
+  error?: string;
+  created_at: string;
+  finished_at?: string;
+}
+
 export interface NdaySearchParams {
   q: string;
   category: string;
