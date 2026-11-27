@@ -25,6 +25,12 @@ export interface FindingDetailVm {
   vulnClass: string;
   name: string;
   severity: string;
+  /** confirmed | likely | suspected (report-quality grading) */
+  confidence: string;
+  /** output | time | oob | error | other | unknown */
+  evidenceType: string;
+  endpoint: string;
+  parameter: string;
   status: string;
   summary: string;
   evidence: string;
@@ -52,6 +58,10 @@ export interface RawFindingDetail {
   vulnclass?: string;
   name?: string;
   severity?: string;
+  confidence?: string;
+  evidence_type?: string;
+  endpoint?: string;
+  parameter?: string;
   status?: string;
   summary?: string;
   evidence?: string;
@@ -77,6 +87,10 @@ export function mapFindingDetail(r: RawFindingDetail): FindingDetailVm {
     vulnClass: r.vulnclass ?? "",
     name: r.name || r.vulnclass || "未命名漏洞",
     severity: r.severity ?? "low",
+    confidence: r.confidence ?? "",
+    evidenceType: r.evidence_type ?? "",
+    endpoint: r.endpoint ?? "",
+    parameter: r.parameter ?? "",
     status: r.status ?? "pending",
     summary: r.summary ?? "",
     evidence: r.evidence ?? "",

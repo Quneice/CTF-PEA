@@ -1239,8 +1239,13 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 // --- worker write tools ---
 
 func (t *ToolSet) addFinding() actool.CoreTool {
-	return writeTool("report_finding", "记录确认的漏洞，用 evidence 提供命令输出、日志等可验证证据。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
+	return writeTool("report_finding", "记录漏洞。用 evidence 提供命令输出、日志等可验证证据；尽量填写 endpoint/parameter/payload 以便同一缺陷自动去重。confidence 表示证据强度（confirmed=已独立复现，likely=强证据但未独立复现，suspected=仅迹象/报错），evidence_type 表示证据形式。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）；返回 JSON 的 merged=true 表示已合并到既有漏洞。", obj(map[string]any{
 		"vulnclass": str("漏洞类别"), "name": str("漏洞名称"), "severity": str("critical|high|medium|low"), "summary": str("发现摘要"),
+		"confidence": map[string]any{"type": "string", "enum": []string{"confirmed", "likely", "suspected"}, "description": "证据强度：confirmed=已独立复现；likely=强证据但未独立复现；suspected=仅报错/迹象/推断"},
+		"evidence_type": map[string]any{"type": "string", "enum": []string{"output", "time", "oob", "error", "other"}, "description": "证据类型：output=回显/命令输出；time=时间差盲注；oob=带外回调；error=仅报错；other=其他"},
+		"endpoint": str("可选但强烈建议：受影响的接口/URL（用于去重与报告定位）"),
+		"parameter": str("可选但强烈建议：受影响的参数名（用于去重与报告定位）"),
+		"payload": str("可选：触发漏洞的 payload（参与去重；相同接口+参数但不同 payload 视为不同报告）"),
 		"intent_id": idp("当前任务的意图 id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响资产 id"},
 		"evidence":         str("证据/PoC 文本"),
 		"evidence_hint_id": idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
@@ -1249,6 +1254,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
+			Confidence, EvidenceType                     string
+			Endpoint, Parameter, Payload                 string
 			IntentID                                     json.RawMessage   `json:"intent_id"`
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                  []db.TrafficRef   `json:"traffic_refs"`
@@ -1256,6 +1263,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		if strings.TrimSpace(a.Confidence) != "" && !db.ValidFindingConfidence(a.Confidence) {
+			return actool.Errorf("confidence 必须为 confirmed|likely|suspected"), nil
+		}
+		if strings.TrimSpace(a.EvidenceType) != "" && !db.ValidFindingEvidenceType(a.EvidenceType) {
+			return actool.Errorf("evidence_type 必须为 output|time|oob|error|other"), nil
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding 需要任务上下文；平台对话请通过 add_task_hint 向对应任务交接漏洞，并在提示中携带已有的 traffic_refs，由任务 Agent 登记。已登记漏洞可用 bind_finding_traffic 补绑。"), nil
@@ -1275,7 +1288,11 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs)}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID),
+			VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence,
+			Worker: t.worker, AssetIDs: pidList(a.AssetIDs),
+			Endpoint: a.Endpoint, Parameter: a.Parameter, Payload: a.Payload,
+			Confidence: a.Confidence, EvidenceType: a.EvidenceType}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
 			recorded, err = t.findingRecorder.Record(ctx, input, refs)

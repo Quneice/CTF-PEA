@@ -5,6 +5,7 @@ import Drawer from '@/components/common/Drawer';
 import EmptyState from '@/components/common/EmptyState';
 import Select from '@/components/common/Select';
 import Tabs from '@/components/common/Tabs';
+import ConfidenceBadge from '@/components/finding/ConfidenceBadge';
 import FindingAutoChat from '@/components/finding/FindingAutoChat';
 import FindingReproductionPanel, { usesStructuredReproduction } from '@/components/finding/FindingReproductionPanel';
 import SeverityBadge from '@/components/finding/SeverityBadge';
@@ -291,6 +292,7 @@ export default function FindingDetailPage() {
             #{findingId}
           </code>
           <SeverityBadge severity={finding.severity} />
+          <ConfidenceBadge confidence={finding.confidence} evidenceType={finding.evidenceType} />
           <span className={`rounded-full px-2 py-0.5 text-xs ${statusBadgeClass(finding.status)}`}>
             {STATUS_LABEL[finding.status] ?? finding.status}
           </span>
@@ -350,6 +352,20 @@ export default function FindingDetailPage() {
             <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
               <Card title="漏洞摘要">
                 <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.summary || '暂无摘要'}</p>
+                {(finding.endpoint || finding.parameter) && (
+                  <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    {finding.endpoint && (
+                      <span>
+                        接口 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">{finding.endpoint}</code>
+                      </span>
+                    )}
+                    {finding.parameter && (
+                      <span>
+                        参数 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">{finding.parameter}</code>
+                      </span>
+                    )}
+                  </div>
+                )}
               </Card>
               {structured ? (
                 <FindingReproductionPanel finding={finding} />

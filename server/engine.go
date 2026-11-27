@@ -138,6 +138,12 @@ type Engine struct {
 	stamped      sync.Map // taskID -> bool, first_run_at 是否已盖章(本进程内只盖一次)
 	inflight     sync.Map // taskID -> *int64, 在跑的 planner.Plan + worker.Execute 计数(用于 drain)
 	coordStarted sync.Map // taskID -> bool, deadline 协调器是否已启动(Run/reload 去重)
+	// goalMet marks a task whose goals were judged met but which still has
+	// in-flight intentions. New intents stop being claimed; running workers get a
+	// grace window to finish before the task is finalized as done. This prevents a
+	// "one goal proved" signal from cutting off a deep exploit chain mid-run.
+	goalMet      sync.Map // taskID -> struct{}
+	goalMetGrace time.Duration
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -184,6 +190,9 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 // for it (a long worker.Execute would otherwise keep going until it finishes).
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
+	// A pause during the goal-met drain cancels the drain (no forced done); on
+	// resume the planner must be allowed to re-evaluate the task.
+	e.goalMet.Delete(taskID)
 	e.cancelExec(taskID, cause)
 }
 
@@ -198,6 +207,7 @@ func (e *Engine) BeginDelete(taskID string) bool {
 		return false
 	}
 	e.paused.Store(taskID, true)
+	e.goalMet.Delete(taskID)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
 	return true
@@ -285,6 +295,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
+	e.goalMet.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.settling.Delete(taskID)
@@ -405,7 +416,7 @@ func NewEngine(m *Manager) *Engine {
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
-		runtimes: map[string]*taskRuntime{}}
+		runtimes: map[string]*taskRuntime{}, goalMetGrace: defaultGoalMetGrace}
 }
 
 // registerWork records the cancel for the work currently running intentID.
@@ -893,6 +904,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				break drain
 			}
 		}
+		if e.isGoalMet(t.ID) {
+			return // goals already met; in-flight work is draining, do not plan
+		}
 		planner, _ := e.snapshotFor(t)
 		if planner == nil {
 			return // idle until LLM configured
@@ -971,14 +985,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 		case met:
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
-			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
-				log.Printf("[planner] task %s 标记完成落库失败: %v", t.ID, err)
-			}
-			// 任务已判完成 → 立刻取消在跑的 worker：它们手头的意图跑出来也没意义了。
-			// 下一轮 worker 循环撞终态门就不再领新意图;被取消的这批走下方"任务已完成"分支
-			// 归为 stopped(而非 blocked)。
-			e.cancelExec(t.ID, agent.AbortGoalMet)
+			// 不再立刻 cancelExec：深挖型意图（上传绕过、盲注时间验证等）往往正在
+			// 最后一公里。先停止派发新意图，给在跑 worker 一个宽限窗口自然收尾；
+			// 超过宽限才硬取消，然后落 done。见 markGoalMet/waitForGoalMetDrain。
+			e.markGoalMet(t)
 		default:
 			log.Printf("[planner] task %s 规划完成", t.ID)
 		}
@@ -1007,6 +1017,14 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 		case <-ctx.Done():
 			return
 		default:
+		}
+		if e.isGoalMet(t.ID) {
+			// Goals are met: stop claiming new intents. In-flight intents keep
+			// running until they finish (or the drain's hard-cancel fires).
+			if sleepCtx(ctx, 500*time.Millisecond) {
+				return
+			}
+			continue
 		}
 		var worker *agent.Worker
 		var resolveErr error

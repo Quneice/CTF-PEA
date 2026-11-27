@@ -333,12 +333,26 @@ type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	AssetIDs                                             []int64
+	// Endpoint/Parameter/Payload drive semantic dedup and give the reporter a
+	// stable place to name the affected interface. Empty values mean "unknown";
+	// reports without an endpoint or parameter are never auto-merged.
+	Endpoint   string
+	Parameter  string
+	Payload    string
+	PayloadHash string
+	// Confidence (confirmed|likely|suspected) and EvidenceType
+	// (output|time|oob|error|other) are the report-quality grading fields.
+	Confidence   string
+	EvidenceType string
 }
 
 type RecordedFinding struct {
 	FindingID int64           `json:"finding_id,string"`
 	NodeID    int64           `json:"finding_node_id,string"`
 	Traffic   *FindingTraffic `json:"traffic"`
+	// Merged reports that this call folded into an existing finding instead of
+	// creating a new row.
+	Merged bool `json:"merged,omitempty"`
 }
 
 // ctx 由调用方传入本次事务所用的上下文（而非在内部取 context.Background）：
@@ -365,7 +379,43 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, errors.New("intent_id 必须是本任务的意图（关联任务意图只读）")
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
+	// Grade and normalize the report quality fields before any write. Empty means
+	// "not supplied" and gets the conservative default; an unknown non-empty value
+	// is rejected so typos cannot silently weaken the report.
+	in.Endpoint = NormalizeFindingEndpoint(in.Endpoint)
+	in.Parameter = strings.TrimSpace(in.Parameter)
+	if rawConf := strings.TrimSpace(in.Confidence); rawConf == "" {
+		in.Confidence = FindingConfidenceSuspected
+	} else if in.Confidence = NormalizeFindingConfidence(rawConf); in.Confidence == "" {
+		return nil, errors.New("confidence 必须为 confirmed|likely|suspected")
+	}
+	if rawType := strings.TrimSpace(in.EvidenceType); rawType == "" {
+		in.EvidenceType = FindingEvidenceUnknown
+	} else if in.EvidenceType = NormalizeFindingEvidenceType(rawType); in.EvidenceType == "" {
+		return nil, errors.New("evidence_type 必须为 output|time|oob|error|other")
+	}
+
+	// Semantic dedup: fold the same defect reported by another worker / retry into
+	// the existing finding instead of creating a second row.
+	dedupKey := FindingDedupKey(in)
+	if dedupKey != "" {
+		var existingID, existingNode int64
+		err := tx.QueryRow(`SELECT id,node_id FROM findings WHERE task_id=?1 AND dedup_key=?2`,
+			in.TaskID, dedupKey).Scan(&existingID, &existingNode)
+		switch {
+		case err == nil:
+			return mergeFindingTx(tx, in, dedupKey, existingID, existingNode, prepared)
+		case !errors.Is(err, sql.ErrNoRows):
+			return nil, err
+		}
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary,
+		"endpoint": in.Endpoint, "parameter": in.Parameter,
+		"confidence": in.Confidence, "evidence_type": in.EvidenceType,
+		"evidence": map[string]any{"by": in.Worker, "poc": in.Evidence},
+	})
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
 VALUES(?1,'finding',?2,9,'confirmed',?3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
@@ -386,8 +436,11 @@ VALUES(?1,'finding',?2,9,'confirmed',?3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids)
-VALUES(NULLIF(?1,0),?2,?3,?4,?5,?6,?7,?8,?9) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw)).Scan(&out.FindingID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,
+endpoint,parameter,confidence,evidence_type,dedup_key)
+VALUES(NULLIF(?1,0),?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) RETURNING id`,
+		in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw),
+		in.Endpoint, in.Parameter, in.Confidence, in.EvidenceType, dedupKey).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// 在**同一事务**里登记一条推送事件：提交即保证「漏洞落库」与「推送任务存在」
