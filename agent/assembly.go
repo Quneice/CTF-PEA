@@ -18,6 +18,7 @@ import (
 type DeferredInfo struct {
 	IntelligenceGuidance string
 	CaseGuidance         string // independent of optional traffic binding
+	NdayGuidance         string // present only when nday_search/nday_get_doc are bound
 
 	FindingGuidance string            // derived from the final permitted tools, including DB overrides
 	Deferred        []string          // all MCP tool names (schema withheld)
@@ -69,6 +70,7 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	out, def.CaseGuidance = findingCaseWorkflow(agentKey, out)
 	out, def.IntelligenceGuidance = intelligenceWorkflow(ctx, out)
+	def.NdayGuidance = ndayGuidanceFor(out)
 	if agentKey == "reporter" && isFindingCaseReview(ctx) {
 		def.FindingGuidance = ""
 		def.CaseGuidance += historicalFindingReviewGuidance

@@ -17,7 +17,7 @@ import (
 // skill loads. Returns a single plain segment + boundary 0 when there is no global
 // block to add.
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
-	sysText += def.FindingGuidance + def.CaseGuidance + def.IntelligenceGuidance
+	sysText += def.FindingGuidance + def.CaseGuidance + def.IntelligenceGuidance + def.NdayGuidance
 	system = []string{sysText}
 	if block := actool.RenderDeferredToolsBlock(def.GlobalNames); block != "" {
 		system = append(system, block)
