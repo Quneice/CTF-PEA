@@ -64,6 +64,14 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if ToolResolve != nil {
 		out = ToolResolve(ctx, agentKey, out)
 	}
+	// Windows shell parity: keep the SDK's Bash schema/permissions but execute
+	// through Git Bash (or a UTF-8 PowerShell fallback). Applied after resolution
+	// so a DB error path still gets the better shell.
+	for i, t := range out {
+		if t.Name() == "Bash" {
+			out[i] = NewProjectBash(t)
+		}
+	}
 	if agentKey == "reporter" && isFindingCaseReview(ctx) {
 		out = historicalFindingCaseTools(out)
 	}
