@@ -16,8 +16,8 @@ import (
 var skillsFS embed.FS
 
 // skillsVersion 解压版本标记;上游 skills 内容变更时应递增,触发重解压。
-// v0.3.31-ctf: 并入 Claude Code 的 ctf-* / solve-challenge 技能包。
-const skillsVersion = "v0.3.31-ctf"
+// v0.3.32-hack-skills: 并入 yaklang/hack-skills 的 103 个安全技能。
+const skillsVersion = "v0.3.32-hack-skills"
 
 // EnsureSkills 把内嵌 skills 解压到 extractDir(若未解压或版本变化),返回目录。
 // 幂等:已解压且版本一致时不重复写盘。

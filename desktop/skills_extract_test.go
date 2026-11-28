@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestEnsureSkills 验证:内嵌 skills 解压到 extractDir;三个内置技能齐全;
+// TestEnsureSkills 验证:内嵌 skills 解压到 extractDir;内置技能齐全;
 // 重复调用幂等(不重复解压);版本变化时重解压。
 func TestEnsureSkills(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "skills")
@@ -22,6 +22,7 @@ func TestEnsureSkills(t *testing.T) {
 	for _, name := range []string{
 		"api-recon", "scopesentry", "playwright-cli",
 		"ctf-web", "ctf-pwn", "ctf-crypto", "solve-challenge",
+		"hack", "recon-for-sec", "sqli-sql-injection",
 	} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("skill %s missing: %v", name, err)
@@ -29,7 +30,7 @@ func TestEnsureSkills(t *testing.T) {
 	}
 
 	// 幂等:第二次调用不重建(标记文件时间戳不变)
-	marker := filepath.Join(dir, ".extracted-v0.3.31-ctf")
+	marker := filepath.Join(dir, SkillsVersionMarkerName())
 	st1, err := os.Stat(marker)
 	if err != nil {
 		t.Fatalf("marker missing: %v", err)
