@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import ToastHost from '@/components/common/ToastHost';
+import AppTabs from '@/layouts/AppTabs';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useUiStore } from '@/stores/useUiStore';
 
@@ -201,6 +202,7 @@ export default function AppLayout() {
             </button>
           </div>
         </header>
+        <AppTabs />
         <main className="flex-1 overflow-auto">
           <Suspense fallback={<PageFallback />}>
             <Outlet />
