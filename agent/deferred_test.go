@@ -108,8 +108,9 @@ func TestDeferredSystem_PentestToolPolicy(t *testing.T) {
 	}
 	policy := sys[2]
 	for _, want := range []string{
-		"<pentest-tools-policy>", "pentest_dir_enum", "目录枚举",
-		"SearchExtraTools", "ExecuteExtraTool", "Bash/curl",
+		"<pentest-tools-policy>", "CTF", "目录枚举", "不是必做步骤",
+		"独立复现", "SearchExtraTools", "ExecuteExtraTool", "Bash/curl/Python",
+		"Skill(solve-challenge)", "Skill(ctf-web)",
 	} {
 		if !strings.Contains(policy, want) {
 			t.Fatalf("pentest policy missing %q:\n%s", want, policy)

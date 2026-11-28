@@ -51,12 +51,14 @@ func hasGlobalPentestTools(names []string) bool {
 }
 
 const pentestToolsPolicy = `<pentest-tools-policy>
-本会话已接入 CTF-PENTEST 专用渗透工具（available-deferred-tools 中以 pentest_ 开头的工具）。对用户已授权的目标做 Web/服务侦察时，这些工具优先于 Bash/curl；上面通用提示中的“bash/curl for HTTP”不适用于本平台的渗透工具。
-- 目录枚举是 Web 目标侦察的必做步骤：除非用户明确禁止或操作约束不允许，确认目标是 HTTP/Web 后，必须调用 pentest_dir_enum。不要因为首页简单、只有一个功能或初步 curl 没发现链接就跳过。先用 builtin 字典快速扫描，再根据指纹/DOM 线索选择更合适的字典与扩展名，并查看结果中的备注/标签。
-- HTTP 响应头、Web 指纹、JS 接口提取、子域名枚举、端口扫描分别使用 pentest_http_headers、pentest_web_fingerprint、pentest_jsfinder、pentest_subdomain_enum、pentest_port_scan；不要用 Bash/curl 重复这些基础侦察。
-- 这些工具是 deferred：先从 available-deferred-tools 取完整名称，用 SearchExtraTools 查询 schema，再用 ExecuteExtraTool 调用；长任务用 pentest_get_job 轮询，不要用 sleep 空等。
-- Bash/curl 只用于专用工具未覆盖的协议细节、特殊 payload，或专用工具失败后的补充验证；跳过专用工具时必须在回复中说明原因。
-- 即使你的角色是平台操作助手而不亲自渗透：用户要求直接检查某个目标时，也要先用上述工具完成基础侦察，或 spawn_task 交给渗透任务；不要只跑几条 curl 就进入利用或下结论。
+本会话已接入 CTF-PENTEST 专用渗透工具（available-deferred-tools 中以 pentest_ 开头的工具）。工具选择按目标形态决定，没有“必须先扫目录”的固定顺序：
+- 资产面较大的授权目标：先用 pentest_web_fingerprint / pentest_subdomain_enum / pentest_port_scan 建立资产面，再根据线索决定是否目录枚举。
+- CTF、单页 Web、源码泄露、明确业务逻辑：优先直接请求首页、读取源码/JS/响应头、写脚本构造请求；目录枚举和端口扫描是可选的线索，不是必做步骤。
+- 扫描器结果只作线索；漏洞结论和利用必须用原始请求或脚本独立复现。共享 CTF 实例上看到其他选手的载荷、日志或 flag 文件时，可以用于理解思路，但必须独立构造并验证，不能把别人的产物当成自己的结论。
+- Bash/curl/Python 与专用工具同等可用。专用工具失败、超时或返回信息不足时，直接回退到原始请求，不要用更大规模的扫描重试。
+- 这些工具是 deferred：先从 available-deferred-tools 取完整名称，用 SearchExtraTools 查询 schema，再用 ExecuteExtraTool 调用；长任务用 pentest_get_job 轮询。
+- 涉及 CTF 题型时优先加载对应技能：先调用 Skill(solve-challenge) 做题型分流，Web 题加载 Skill(ctf-web)，二进制题加载 Skill(ctf-pwn) 或 Skill(ctf-reverse)，不要只靠通用扫描器。
+- 需要外部资料时优先 WebFetch 官方文档/公开 writeup；本机 DuckDuckGo 可能不可达，可直接抓取 https://www.bing.com/search?q=<关键词> 的 HTML 结果作为搜索入口。外部资料只作参考，结论必须在目标上独立验证。
 </pentest-tools-policy>`
 
 // seedUnlockFromHistory replays prior Skill() invocations in the conversation so
