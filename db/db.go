@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Quneice/CTF-PEA/config"
@@ -27,6 +28,7 @@ var schemaSQL string
 //     'YYYY-MM-DD HH:MM:SS'(UTC)格式,保证两种来源写入的时间戳格式一致
 //   - regexp_like(s, pattern):PG 正则操作符 `~` 的替代(Go RE2 语义,
 //     对 ASCII 简单模式与 PG 兼容)
+//
 // 必须发生在任何连接建立之前(init 早于 Open)。
 func init() {
 	if err := registerNow(); err != nil {
@@ -125,14 +127,30 @@ func coordinateWithSchemaMigration(tx *sql.Tx) error {
 }
 
 // registerNow 把 now() 注册为 SQLite 标量函数(见 init 说明)。
+// lastNowMicros keeps now() strictly increasing. Two admissions in the same
+// microsecond would otherwise share a queued_at value and make FIFO order
+// depend on scan order.
+var lastNowMicros atomic.Int64
+
 func registerNow() error {
 	// 与 CURRENT_TIMESTAMP 同格式,UTC。非确定性函数(每次求值取当前时间),
 	// 故不能用 Deterministic 变体。
 	return sqlite.RegisterScalarFunction("now", 0,
 		func(_ *sqlite.FunctionContext, _ []driver.Value) (driver.Value, error) {
-			// 毫秒精度:queued_at 等排序列在秒精度下会同秒并列,FIFO 断言不稳定
-			// ('...SS.SSS' 与 CURRENT_TIMESTAMP 的秒精度文本可字典序比较)。
-			return time.Now().UTC().Format("2006-01-02 15:04:05.999999"), nil
+			// 微秒精度:queued_at 等排序列在秒精度下会并列,FIFO 断言不稳定
+			// ('...SS.SSSSSS' 与 CURRENT_TIMESTAMP 的秒精度文本可字典序比较)。
+			// 同一微秒内的连续调用递增 1µs,保证严格 FIFO 排序。
+			now := time.Now().UTC().UnixMicro()
+			for {
+				prev := lastNowMicros.Load()
+				if now <= prev {
+					now = prev + 1
+				}
+				if lastNowMicros.CompareAndSwap(prev, now) {
+					break
+				}
+			}
+			return time.UnixMicro(now).UTC().Format("2006-01-02 15:04:05.999999"), nil
 		})
 }
 
@@ -152,7 +170,7 @@ func DSN() (dsn, source string, err error) {
 func sqliteFileDSN(path string) string {
 	return "file:" + path +
 		"?_pragma=journal_mode(WAL)" +
-				"&_pragma=busy_timeout(5000)" +
+		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=foreign_keys(ON)"
 }
 
