@@ -19,14 +19,17 @@ func TestEnsureSkills(t *testing.T) {
 		t.Fatalf("EnsureSkills = %q, want %q", got, dir)
 	}
 
-	for _, name := range []string{"api-recon", "scopesentry", "playwright-cli"} {
+	for _, name := range []string{
+		"api-recon", "scopesentry", "playwright-cli",
+		"ctf-web", "ctf-pwn", "ctf-crypto", "solve-challenge",
+	} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("skill %s missing: %v", name, err)
 		}
 	}
 
 	// 幂等:第二次调用不重建(标记文件时间戳不变)
-	marker := filepath.Join(dir, ".extracted-v0.3.30")
+	marker := filepath.Join(dir, ".extracted-v0.3.31-ctf")
 	st1, err := os.Stat(marker)
 	if err != nil {
 		t.Fatalf("marker missing: %v", err)

@@ -294,6 +294,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		s.seedNdayTools()          // Nday 检索/运行工具 seed + 默认绑定 worker/planner/pentest/auto
 		s.seedNdayRunAskRule()     // nday_run_poc 默认人工审批(一次性)
+		s.seedCtfSkills()          // 内置 CTF 技能默认启用给 auto/worker/planner/pentest/mainagent
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
