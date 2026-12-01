@@ -9,7 +9,7 @@
 // 列:时间/method/host/url/status/类型/长度;可排序 ts/status/resp_len(server sortColumns 白名单)。
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Loader2, RadioTower, RefreshCw, Send, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, RadioTower, RefreshCw, Send, Trash2 } from "lucide-react";
 import { ApiError, api } from "../../lib/api";
 import { formatBytes, formatDate } from "../../lib/formatters";
 import type { TrafficDetail, TrafficExchange } from "../../lib/types";
@@ -43,7 +43,7 @@ function SortHead({ field, label, className = "" }: { field: TrafficSortField; l
   const active = sort.field === field;
   return (
     <th
-      className={`px-3 py-2 ${className}`}
+      className={`px-3 py-1 ${className}`}
       aria-sort={active ? (sort.order === "desc" ? "descending" : "ascending") : "none"}
     >
       <button
@@ -126,7 +126,7 @@ function ExchangeDetail({
           </div>
           {detailError ? (
             <div className="flex flex-col items-start gap-2">
-              <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
+              <p className="rounded-md border border-red-200 bg-red-50 px-3 py-1 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
                 {detailError}
               </p>
               <button
@@ -191,6 +191,8 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
   const [deleteMode, setDeleteMode] = useState<"filter" | "all" | null>(null);
   // 正在发送到 Repeater 的 exchange id(防重复点击)
   const [sending, setSending] = useState<string | null>(null);
+  // 高级筛选行收起态:默认收起,给列表让行数
+  const [advOpen, setAdvOpen] = useState(false);
 
   // 文本筛选的本地输入态:关键词走 DebouncedSearch 自带防抖,其余 300ms 防抖提交
   const [qInput, setQInput] = useState(filters.q);
@@ -288,6 +290,18 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
             placeholder="搜索 URL / 头 / 正文关键词"
           />
         </div>
+        <button
+          type="button"
+          onClick={() => setAdvOpen((v) => !v)}
+          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs ${
+            advOpen
+              ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+              : "border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+          }`}
+        >
+          {advOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          高级筛选
+        </button>
         <Select
           value={String(size)}
           onChange={(v) => setSize(Number(v))}
@@ -330,7 +344,8 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
         </span>
       </div>
 
-      {/* 高级筛选行:响应正文 / 路径 / 状态段 / 响应长度区间(上游 issue #177 语义) */}
+      {/* 高级筛选行:响应正文 / 路径 / 状态段 / 响应长度区间(上游 issue #177 语义);默认收起 */}
+      {advOpen && (
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
         <span className="text-xs font-medium text-slate-500 dark:text-slate-400">高级筛选</span>
         <input
@@ -372,6 +387,7 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
           />
         </label>
       </div>
+      )}
 
       {error && (
         <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
@@ -385,13 +401,13 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
           <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-900 dark:text-slate-400">
             <tr>
               <SortHead field="ts" label="时间" className="w-40 whitespace-nowrap" />
-              <th className="w-20 px-3 py-2">方法</th>
-              <th className="w-44 px-3 py-2">host</th>
-              <th className="px-3 py-2">URL</th>
+              <th className="w-20 px-3 py-1">方法</th>
+              <th className="w-44 px-3 py-1">host</th>
+              <th className="px-3 py-1">URL</th>
               <SortHead field="status" label="状态" className="w-20" />
-              <th className="w-32 px-3 py-2">类型</th>
+              <th className="w-32 px-3 py-1">类型</th>
               <SortHead field="resp_len" label="长度" className="w-24 text-right" />
-              <th className="w-32 px-3 py-2">操作</th>
+              <th className="w-32 px-3 py-1">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -401,37 +417,38 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
                 onClick={() => void selectExchange(e.id)}
                 className="cursor-pointer border-t border-slate-100 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/60"
               >
-                <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500 dark:text-slate-400">{formatDate(e.ts)}</td>
-                <td className="px-3 py-2">
+                <td className="whitespace-nowrap px-3 py-1 text-xs text-slate-500 dark:text-slate-400">{formatDate(e.ts)}</td>
+                <td className="px-3 py-1">
                   <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-800">
                     {e.method}
                   </span>
                 </td>
-                <td className="max-w-44 truncate px-3 py-2 font-mono text-xs" title={e.host}>
+                <td className="max-w-44 truncate px-3 py-1 font-mono text-xs" title={e.host}>
                   {e.host}
                 </td>
-                <td className="max-w-0 px-3 py-2">
+                <td className="max-w-0 px-3 py-1">
                   <span className="block truncate font-mono text-xs" title={e.url}>
                     {e.url}
                   </span>
                 </td>
-                <td className={`px-3 py-2 font-mono text-xs font-semibold ${statusTone(e.status)}`}>{e.status}</td>
-                <td className="max-w-32 truncate px-3 py-2 text-xs text-slate-500 dark:text-slate-400" title={e.contentType}>
+                <td className={`px-3 py-1 font-mono text-xs font-semibold ${statusTone(e.status)}`}>{e.status}</td>
+                <td className="max-w-32 truncate px-3 py-1 text-xs text-slate-500 dark:text-slate-400" title={e.contentType}>
                   {e.contentType || "—"}
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-right text-xs tabular-nums">{formatBytes(e.respLen)}</td>
-                <td className="px-3 py-2">
+                <td className="whitespace-nowrap px-3 py-1 text-right text-xs tabular-nums">{formatBytes(e.respLen)}</td>
+                <td className="px-3 py-1">
                   <button
                     type="button"
+                    aria-label="发送到 Repeater"
+                    title="发送到 Repeater"
                     disabled={sending != null}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       void sendToRepeater(e);
                     }}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    className="inline-flex items-center rounded-md border border-slate-300 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
                     {sending === e.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                    发送到 Repeater
                   </button>
                 </td>
               </tr>
