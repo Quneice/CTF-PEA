@@ -198,19 +198,14 @@ func (sess *fuzzSession) appendResult(res fuzzResult) {
 	sess.notify()
 }
 
-// executeFuzzCombo 替换单个组合并发送;所有失败都进 Error 字段,不 panic。
-func (s *Server) executeFuzzCombo(ctx context.Context, sess *fuzzSession, idx int) fuzzResult {
-	combo := sess.combos[idx]
-	res := fuzzResult{Index: idx, Combo: combo}
-	replaced := ApplyFuzzTemplate(sess.opts.templateRaw, combo)
-	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader([]byte(replaced))))
+// structuredFromRaw 把替换后的 raw 模板还原成结构化请求(保留全部头与体)。
+func structuredFromRaw(raw string) (repeaterSendRequest, error) {
+	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader([]byte(raw))))
 	if err != nil {
-		res.Error = "模板解析失败: " + err.Error()
-		return res
+		return repeaterSendRequest{}, fmt.Errorf("模板解析失败: %v", err)
 	}
 	if req.URL == nil || !req.URL.IsAbs() {
-		res.Error = "请求行必须是绝对 URL(与重放器一致)"
-		return res
+		return repeaterSendRequest{}, fmt.Errorf("请求行必须是绝对 URL(与重放器一致)")
 	}
 	headers := map[string]string{}
 	for k, vs := range req.Header {
@@ -223,21 +218,33 @@ func (s *Server) executeFuzzCombo(ctx context.Context, sess *fuzzSession, idx in
 	}
 	var body strings.Builder
 	if req.Body != nil {
-		data, err := io.ReadAll(io.LimitReader(req.Body, repeaterMaxBody+1))
-		if err == nil {
-			body.Write(data)
-		}
+		// 模板 CL 可能与替换后实际体长不一致:读到的部分就是真实 body,
+		// EOF/unexpected EOF 都是正常的流结束,丢弃它们反而清空请求体。
+		data, _ := io.ReadAll(io.LimitReader(req.Body, repeaterMaxBody+1))
+		body.Write(data)
 		_ = req.Body.Close()
 	}
-	record := sess.opts.recordTraffic
-	in := repeaterSendRequest{
-		Method:            &req.Method,
-		URL:               req.URL.String(),
-		Headers:           headers,
-		Body:              body.String(),
-		TimeoutMs:         fuzzDefaultTimeout,
-		UseRecordingProxy: &record,
+	return repeaterSendRequest{
+		Method:    &req.Method,
+		URL:       req.URL.String(),
+		Headers:   headers,
+		Body:      body.String(),
+		TimeoutMs: fuzzDefaultTimeout,
+	}, nil
+}
+
+// executeFuzzCombo 替换单个组合并发送;所有失败都进 Error 字段,不 panic。
+func (s *Server) executeFuzzCombo(ctx context.Context, sess *fuzzSession, idx int) fuzzResult {
+	combo := sess.combos[idx]
+	res := fuzzResult{Index: idx, Combo: combo}
+	replaced := ApplyFuzzTemplate(sess.opts.templateRaw, combo)
+	in, err := structuredFromRaw(replaced)
+	if err != nil {
+		res.Error = err.Error()
+		return res
 	}
+	record := sess.opts.recordTraffic
+	in.UseRecordingProxy = &record
 	if sess.client != nil {
 		// 逐次 URL 防护在 sendWithClient 内执行(占位符可能改写目标)。
 		resp := s.sendWithClient(ctx, sess.client, in)

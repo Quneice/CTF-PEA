@@ -183,21 +183,23 @@ func dictLens(positions []string, sets map[string][]string) []int {
 	return lens
 }
 
-// ApplyFuzzTemplate 把 combo 中每个位置的全部出现点替换进模板(单趟扫描:
-// 带空白写法 {{ name }} 同样命中;payload 值作为字面量不二次替换,顺序确定)。
-// 若头部含 Content-Length,按替换后 body 长度重算(自动 CL 模式)。
-func ApplyFuzzTemplate(raw string, combo map[string]string) string {
+// substituteFuzz 把 combo 中每个位置的全部出现点替换进模板(单趟扫描,
+// payload 值作为字面量不二次替换)。
+func substituteFuzz(raw string, combo map[string]string) string {
 	if len(combo) == 0 {
 		return raw
 	}
-	out := fuzzPositionRe.ReplaceAllStringFunc(raw, func(m string) string {
+	return fuzzPositionRe.ReplaceAllStringFunc(raw, func(m string) string {
 		name := fuzzPositionRe.FindStringSubmatch(m)[1]
 		if v, ok := combo[name]; ok {
 			return v
 		}
 		return m
 	})
-	// 重算 Content-Length:仅在存在头/体分隔且头部声明了 CL 时。
+}
+
+// recomputeFuzzCL 若头部声明了 Content-Length,按替换后 body 长度重算。
+func recomputeFuzzCL(out string) string {
 	sep := strings.Index(out, "\r\n\r\n")
 	if sep < 0 {
 		return out
@@ -208,6 +210,15 @@ func ApplyFuzzTemplate(raw string, combo map[string]string) string {
 	}
 	head = fuzzCLHeaderRe.ReplaceAllString(head, fmt.Sprintf("Content-Length: %d", len(body)))
 	return head + "\r\n\r\n" + body
+}
+
+// ApplyFuzzTemplate 替换 + CL 重算(带空白写法 {{ name }} 同样命中)。
+func ApplyFuzzTemplate(raw string, combo map[string]string) string {
+	if len(combo) == 0 {
+		return raw
+	}
+	out := substituteFuzz(raw, combo)
+	return recomputeFuzzCL(out)
 }
 
 var (
