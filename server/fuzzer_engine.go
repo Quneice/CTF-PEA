@@ -23,6 +23,10 @@ const (
 
 var fuzzPositionRe = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_-]{1,64})\s*\}\}`)
 
+// fuzzCaptchaRe 验证码占位符(含空白写法);ReplaceAllLiteralString 时 value
+// 作为字面量(不解析 $1 之类引用)。
+var fuzzCaptchaRe = regexp.MustCompile(`\{\{\s*captcha\s*\}\}`)
+
 // ParseFuzzPositions 按出现顺序去重提取模板中的占位符名。
 func ParseFuzzPositions(raw string) []string {
 	seen := map[string]struct{}{}

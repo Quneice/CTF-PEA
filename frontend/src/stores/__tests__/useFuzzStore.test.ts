@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBase, setApiToken } from "../../lib/api";
-import { filterFuzzResults, parseFuzzPositions, useFuzzStore } from "../useFuzzStore";
+import { estimateFuzzTotal, filterFuzzResults, parseFuzzPositions, useFuzzStore } from "../useFuzzStore";
 
 // 契约(server/fuzzer.go):
 // - POST /api/fuzzer/attacks {template_raw, mode, concurrency, record_traffic, payloads} → {attack_id, total}
@@ -271,5 +271,14 @@ describe("useFuzzStore 验证码绕过(终审新增)", () => {
     const s = useFuzzStore.getState();
     expect(s.captchaImage).toBe("data:image/png;base64,aW1n");
     expect(s.captchaCookies).toBe("PHPSESSID=s1");
+  });
+});
+
+describe("estimateFuzzTotal 排除 captcha 保留位置", () => {
+  it("cluster_bomb 下 captcha 不进乘积", () => {
+    // captcha lens=0:此前乘积为 0(与 server 实际组合数不符)
+    expect(estimateFuzzTotal("cluster_bomb", ["pwd", "captcha"], { pwd: ["a", "b"] })).toBe(2);
+    expect(estimateFuzzTotal("pitchfork", ["pwd", "captcha"], { pwd: ["a", "b"] })).toBe(2);
+    expect(estimateFuzzTotal("battering_ram", ["captcha", "pwd"], { pwd: ["a", "b"] })).toBe(2);
   });
 });

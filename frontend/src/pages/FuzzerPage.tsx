@@ -84,7 +84,9 @@ export default function FuzzerPage() {
       <div className="grid min-h-0 grid-cols-1 gap-2 xl:grid-cols-2">
         <div className="flex min-h-0 flex-col gap-2 rounded-md border border-slate-200 p-2 dark:border-slate-800">
           <FuzzTemplateEditor />
-          {positions.length > 0 && <FuzzPositionsPanel positions={positions} />}
+          {positions.filter((p) => p !== "captcha").length > 0 && (
+            <FuzzPositionsPanel positions={positions.filter((p) => p !== "captcha")} />
+          )}
           <FuzzCaptchaPanel positions={positions} />
         </div>
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 p-2 text-xs dark:border-slate-800">

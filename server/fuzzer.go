@@ -155,9 +155,21 @@ func (s *Server) createFuzzAttack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	template := normalizeFuzzTemplate(in.TemplateRaw)
-	positions := ParseFuzzPositions(template)
-	if len(positions) == 0 {
+	allPositions := ParseFuzzPositions(template)
+	// captcha 为保留位置(由验证码策略供给),不计入 payload 位置
+	positions := make([]string, 0, len(allPositions))
+	for _, p := range allPositions {
+		if p == "captcha" {
+			continue
+		}
+		positions = append(positions, p)
+	}
+	if len(allPositions) == 0 {
 		writeErr(w, http.StatusBadRequest, "模板中没有 {{...}} 占位符")
+		return
+	}
+	if _, reserved := in.Payloads["captcha"]; reserved {
+		writeErr(w, http.StatusBadRequest, "captcha 为保留位置名,不能作为 payload 位置")
 		return
 	}
 	if len(in.Payloads) != len(positions) {

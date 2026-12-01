@@ -381,3 +381,64 @@ func TestFuzzStreamDoneOnConnect(t *testing.T) {
 		t.Fatal("cancel 后 SSE 未退出")
 	}
 }
+
+// 终审 Critical:创建端点必须把 captcha 视为保留位置(此前 len(payloads)!=len(positions)
+// 与保留名拒绝构成无解契约,UI 永远 400)。
+func TestCreateFuzzAttackCaptchaReserved(t *testing.T) {
+	srv, hits := newFuzzTarget(t, 0)
+	t.Setenv(repeaterAllowLocalEnv, "1")
+	s := &Server{m: &Manager{}}
+	host := strings.TrimPrefix(srv.URL, "http://")
+	w := httptest.NewRecorder()
+	s.createFuzzAttack(w, fuzzCreateBody(t, map[string]any{
+		"template_raw": "POST http://" + host + "/login HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=admin&pwd={{pwd}}&captcha={{captcha}}",
+		"mode":         "sniper",
+		"concurrency":  1,
+		"payloads":     map[string]any{"pwd": []string{"a", "b"}}, // 无 captcha:前端 resolvePayloads 的形态
+		"captcha": map[string]any{
+			"mode":         "fixed",
+			"value":        "0531",
+			"hit_keywords": []string{"flag{"},
+		},
+	}))
+	if w.Code != 200 {
+		t.Fatalf("captcha 模板创建应 200, got %d %s", w.Code, w.Body.String())
+	}
+	var out struct {
+		AttackID string `json:"attack_id"`
+		Total    int    `json:"total"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if out.Total != 2 {
+		t.Fatalf("total 应为 2(不含 captcha), got %d", out.Total)
+	}
+	waitFuzzDetailDone(t, s, out.AttackID)
+	if hits.Load() != 2 {
+		t.Fatalf("目标应收到 2 次, got %d", hits.Load())
+	}
+}
+
+// 终审 Important:带空白的 {{ captcha }} 应同样被替换(此前只按字面 {{captcha}})。
+func TestFuzzCaptchaWhitespacePlaceholder(t *testing.T) {
+	srv, bodies := newEchoLoginTarget(t, "")
+	t.Setenv(repeaterAllowLocalEnv, "1")
+	s := &Server{m: &Manager{}}
+	host := strings.TrimPrefix(srv.URL, "http://")
+	sess, err := s.newFuzzSession(fuzzOpts{
+		templateRaw: "POST http://" + host + "/login HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=admin&pwd={{pwd}}&captcha={{ captcha }}",
+		mode:        FuzzSniper,
+		sets:        map[string][]string{"pwd": {"v1"}},
+		concurrency: 1,
+		captcha: fuzzCaptchaConfig{Mode: "fixed", Value: "0531"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.runFuzz(sess)
+	waitForFuzzDone(t, sess)
+	for _, b := range *bodies {
+		if !strings.Contains(b, "captcha=0531") || strings.Contains(b, "{{") {
+			t.Fatalf("空白占位符应被替换: %s", b)
+		}
+	}
+}

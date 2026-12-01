@@ -53,7 +53,8 @@ export function estimateFuzzTotal(
   positions: string[],
   sets: Record<string, string[]>,
 ): number {
-  const lens = positions.map((p) => sets[p]?.length ?? 0);
+  // captcha 为保留位置(验证码策略供给),不进组合乘积
+  const lens = positions.filter((p) => p !== "captcha").map((p) => sets[p]?.length ?? 0);
   switch (mode) {
     case "sniper":
       return lens.reduce((a, b) => a + b, 0);

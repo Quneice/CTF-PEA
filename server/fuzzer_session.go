@@ -291,17 +291,18 @@ func (s *Server) executeFuzzCombo(ctx context.Context, sess *fuzzSession, idx in
 	combo := sess.combos[idx]
 	res := fuzzResult{Index: idx, Combo: combo}
 	replaced := ApplyFuzzTemplate(sess.opts.templateRaw, combo)
-	// 验证码策略:解析验证码值并替换 {{captcha}}(识别失败重试 1 次,仍失败
-	// 值置空继续发,结果 Error 标注);OCR 拉图的 Set-Cookie 合并进登录包。
+	// 验证码策略:解析验证码值并替换 {{captcha}}(含 {{ captcha }} 空白写法;
+	// 识别失败重试 1 次,仍失败值置空继续发,结果 Error 标注);OCR 拉图的
+	// Set-Cookie 合并进登录包。
 	cfg := sess.opts.captcha
 	var captchaCookies []string
-	if cfg.Mode != "" && cfg.Mode != "none" && strings.Contains(replaced, "{{captcha}}") {
+	if cfg.Mode != "" && cfg.Mode != "none" && fuzzCaptchaRe.MatchString(replaced) {
 		val, cookies, cerr := s.resolveFuzzCaptcha(ctx, cfg)
 		captchaCookies = cookies
 		if cerr != nil {
 			res.Error = "验证码识别失败: " + cerr.Error()
 		}
-		replaced = strings.ReplaceAll(replaced, "{{captcha}}", val)
+		replaced = fuzzCaptchaRe.ReplaceAllLiteralString(replaced, val)
 		replaced = recomputeFuzzCL(replaced)
 	}
 	in, err := structuredFromRaw(replaced)

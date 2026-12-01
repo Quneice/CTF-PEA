@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -54,10 +55,9 @@ func classifyResponse(body string, captchaKw, pwdKw []string) probeVerdict {
 func probeVariant(tmpl, captchaField string, mode string, value string) string {
 	switch mode {
 	case "omit", "fresh":
-		// 整对删除:name={{captcha}} 及其悬挂的 & / ?mark
-		out := strings.ReplaceAll(tmpl, captchaField+"={{captcha}}&", "")
-		out = strings.ReplaceAll(out, "&"+captchaField+"={{captcha}}", "")
-		out = strings.ReplaceAll(out, captchaField+"={{captcha}}", "")
+		// 整对删除:name={{captcha}}(含空白写法)及其悬挂分隔符
+		pairRe := regexp.MustCompile(`([?&])` + regexp.QuoteMeta(captchaField) + `\s*=\s*\{\{\s*captcha\s*\}\}`)
+		out := pairRe.ReplaceAllString(tmpl, "$1")
 		return recomputeFuzzCL(out)
 	default:
 		return ApplyFuzzTemplate(tmpl, map[string]string{captchaField: value})
@@ -200,7 +200,7 @@ func (s *Server) captchaProbeEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "template_raw 必填")
 		return
 	}
-	if !strings.Contains(normalizeFuzzTemplate(in.TemplateRaw), "{{captcha}}") {
+	if !fuzzCaptchaRe.MatchString(normalizeFuzzTemplate(in.TemplateRaw)) {
 		writeErr(w, http.StatusBadRequest, "模板需包含 {{captcha}} 占位符")
 		return
 	}
