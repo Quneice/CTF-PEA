@@ -21,6 +21,7 @@ const LogsPage = lazy(() => import('@/pages/LogsPage'));
 const SystemSettingsPage = lazy(() => import('@/pages/SystemSettingsPage'));
 const TrafficPage = lazy(() => import('@/pages/TrafficPage'));
 const RepeaterPage = lazy(() => import('@/pages/RepeaterPage'));
+const HttpInterceptPage = lazy(() => import('@/pages/HttpInterceptPage'));
 const InterceptApprovalsPage = lazy(() => import('@/pages/InterceptApprovalsPage'));
 const FindingDetailPage = lazy(() => import('@/pages/FindingDetailPage'));
 const FindingCasePage = lazy(() => import('@/pages/FindingCasePage'));
@@ -91,6 +92,7 @@ export default function AppRoutes() {
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/assets" element={<AssetsPage />} />
         <Route path="/traffic" element={<TrafficPage />} />
+        <Route path="/http-intercept" element={<HttpInterceptPage />} />
         <Route path="/repeater" element={<RepeaterPage />} />
         <Route path="/commands" element={<CommandsPage />} />
         <Route path="/llm-records" element={<LlmRecordsPage />} />

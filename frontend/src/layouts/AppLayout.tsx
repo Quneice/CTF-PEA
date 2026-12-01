@@ -2,6 +2,7 @@ import { Suspense, useEffect } from 'react';
 import { NavLink, Navigate, Outlet } from 'react-router-dom';
 import {
   ArrowLeftRight,
+  CirclePause,
   Ban,
   Bell,
   BookOpen,
@@ -58,6 +59,7 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/tasks', label: '任务', icon: ListChecks, end: false },
       { to: '/assets', label: '资产', icon: Globe, end: true },
       { to: '/traffic', label: '流量', icon: ArrowLeftRight, end: true },
+      { to: '/http-intercept', label: 'HTTP 拦截', icon: CirclePause, end: true },
       { to: '/repeater', label: '重放器', icon: Repeat, end: true },
       { to: '/commands', label: '命令', icon: Terminal, end: true },
       { to: '/llm-records', label: 'LLM 记录', icon: History, end: true },

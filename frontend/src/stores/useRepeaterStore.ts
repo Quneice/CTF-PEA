@@ -305,6 +305,8 @@ interface RepeaterState {
 
   hydrate: () => void;
   setRequestText: (text: string) => void;
+  /** HTTP 拦截页「发送到重放器」入口:语义 = setRequestText(解析结构化,未完成报文保留文本) */
+  importRaw: (raw: string) => void;
   setTargetOrigin: (origin: string) => void;
   toggleRecordingProxy: () => void;
   toggleInsecure: () => void;
@@ -367,6 +369,10 @@ export const useRepeaterStore = create<RepeaterState>()((set, get) => ({
     }
     set({ requestText: text, parsed });
     persistSoon(get());
+  },
+
+  importRaw: (raw) => {
+    get().setRequestText(raw);
   },
 
   setTargetOrigin: (origin) => set({ targetOrigin: origin }),

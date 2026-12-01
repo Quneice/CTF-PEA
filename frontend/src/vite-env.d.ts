@@ -10,6 +10,8 @@ declare global {
           BootState: () => Promise<string>;
           BootError: () => Promise<string>;
           SelectDirectory: (title: string, defaultDir: string) => Promise<string>;
+          BrowserDetect: () => Promise<{ path: string; name: string; source: string }>;
+          BrowserLaunch: (url: string) => Promise<{ browserPath: string; profileDir: string; proxyAddr: string; pid: number }>;
         };
       };
     };
