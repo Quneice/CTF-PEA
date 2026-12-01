@@ -48,6 +48,8 @@ type Server struct {
 	engine     *Engine
 	ctx        context.Context
 	dataDir    string
+	fuzzMu     sync.Mutex
+	fuzz       *fuzzRegistry
 	metricsMu  sync.Mutex
 	lastCPUUse uint64
 	lastCPUAt  time.Time
@@ -997,6 +999,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
 	s.registerFindingTraffic(mux)
 	s.registerRepeater(mux)
+	s.registerFuzzer(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
