@@ -59,9 +59,13 @@ export default function FuzzResultsTable() {
               <tr
                 key={r.index}
                 onClick={() => setSelected(r)}
-                className="cursor-pointer border-t border-slate-100 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/60"
+                className={`cursor-pointer border-t border-slate-100 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/60 ${
+                  r.hit ? "bg-amber-50 dark:bg-amber-900/30" : ""
+                }`}
               >
-                <td className="px-2 py-1 tabular-nums text-slate-400">{r.index + 1}</td>
+                <td className="px-2 py-1 tabular-nums text-slate-400">
+                  {r.hit ? <span title="命中成功关键词">🎯</span> : null} {r.index + 1}
+                </td>
                 <td className="max-w-0 truncate px-2 py-1 font-mono" title={comboText(r)}>
                   {r.error ? <span className="text-rose-500">{r.error}</span> : comboText(r)}
                 </td>

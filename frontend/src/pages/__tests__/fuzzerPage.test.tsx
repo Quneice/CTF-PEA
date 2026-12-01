@@ -84,6 +84,8 @@ describe('FuzzerPage', () => {
     expect(screen.getByRole('button', { name: '启动攻击' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '停止攻击' })).toBeTruthy();
     expect(screen.getByText(/预计总数/)).toBeTruthy();
+    // 模板无 {{captcha}} 时面板显示提示
+    expect(screen.getByText(/标记验证码位置/)).toBeTruthy();
   });
 
   it('输入模板出现位置 chip,粘贴 payload 后预计总数更新', async () => {

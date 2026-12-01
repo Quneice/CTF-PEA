@@ -11,6 +11,7 @@ import {
 import FuzzTemplateEditor from "../components/fuzzer/FuzzTemplateEditor";
 import FuzzPositionsPanel from "../components/fuzzer/FuzzPositionsPanel";
 import FuzzResultsTable from "../components/fuzzer/FuzzResultsTable";
+import FuzzCaptchaPanel from "../components/fuzzer/FuzzCaptchaPanel";
 
 const BTN_PRIMARY =
   "inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50";
@@ -84,6 +85,7 @@ export default function FuzzerPage() {
         <div className="flex min-h-0 flex-col gap-2 rounded-md border border-slate-200 p-2 dark:border-slate-800">
           <FuzzTemplateEditor />
           {positions.length > 0 && <FuzzPositionsPanel positions={positions} />}
+          <FuzzCaptchaPanel positions={positions} />
         </div>
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 p-2 text-xs dark:border-slate-800">
           <label className="flex items-center gap-1">

@@ -113,6 +113,7 @@ describe("useFuzzStore", () => {
         concurrency: 4,
         record_traffic: true,
         payloads: { user: ["a", "b"] },
+        captcha: expect.any(Object),
       });
       return jsonResponse(200, { attack_id: "fz1", total: 2 });
     });
@@ -198,5 +199,77 @@ describe("useFuzzStore 修复回归(终审)", () => {
       expect(s.dropped).toBe(7);
     });
     expect(FakeEventSource.instances).toHaveLength(1);
+  });
+});
+
+describe("useFuzzStore 验证码绕过(终审新增)", () => {
+  beforeEach(() => {
+    useFuzzStore.setState({
+      templateText: "POST http://h/login HTTP/1.1\r\nHost: h\r\n\r\nuser=admin&pwd={{pwd}}&captcha={{captcha}}",
+      payloadSources: { pwd: { kind: "raw", text: "a\nb" } },
+    });
+  });
+
+  it("start 的 body 携带 captcha 段与命中即停", async () => {
+    useFuzzStore.setState({
+      captchaMode: "ocr",
+      captchaValue: "",
+      captchaRaw: "GET http://h/cap.png HTTP/1.1\r\nHost: h\r\n\r\n",
+      ocrBackend: "tesseract",
+      hitKeywords: "flag{",
+      stopOnHit: true,
+    });
+    fetchMock.mockImplementation(async (input, init) => {
+      expect(String(input)).toBe("http://test.local/api/fuzzer/attacks");
+      const body = JSON.parse(String(init?.body));
+      expect(body.captcha).toEqual({
+        mode: "ocr",
+        value: "",
+        captcha_raw: "GET http://h/cap.png HTTP/1.1\r\nHost: h\r\n\r\n",
+        ocr_backend: "tesseract",
+        hit_keywords: ["flag{"],
+        stop_on_hit: true,
+      });
+      return jsonResponse(200, { attack_id: "fzc", total: 2 });
+    });
+    const ok = await useFuzzStore.getState().start();
+    expect(ok).toBe(true);
+  });
+
+  it("probe 提交探测请求并写入结果", async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      expect(String(input)).toBe("http://test.local/api/fuzzer/captcha-probe");
+      const body = JSON.parse(String(init?.body));
+      expect(body.captcha_field).toBe("captcha");
+      expect(body.template_raw).toContain("{{captcha}}");
+      return jsonResponse(200, [
+        { strategy: "omit", verdict: "bypassed", evidence: "服务器未校验" },
+        { strategy: "empty", verdict: "enforced", evidence: "验证码错误" },
+      ]);
+    });
+    await useFuzzStore.getState().probe();
+    const s = useFuzzStore.getState();
+    expect(s.probing).toBe(false);
+    expect(s.probeResults).toHaveLength(2);
+    expect(s.probeResults![0].strategy).toBe("omit");
+  });
+
+  it("loadOcrBackends 拉取后端可用性", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { tesseract: true, ddddocr: false }));
+    await useFuzzStore.getState().loadOcrBackends();
+    expect(useFuzzStore.getState().ocrBackends).toEqual({ tesseract: true, ddddocr: false });
+  });
+
+  it("fetchCaptchaImage 拉验证码图与 Cookie", async () => {
+    useFuzzStore.setState({ captchaRaw: "GET http://h/cap.png HTTP/1.1\r\nHost: h\r\n\r\n" });
+    fetchMock.mockImplementation(async (input, init) => {
+      expect(String(input)).toBe("http://test.local/api/fuzzer/captcha-fetch");
+      expect(JSON.parse(String(init?.body)).captcha_raw).toContain("/cap.png");
+      return jsonResponse(200, { image_base64: "aW1n", content_type: "image/png", cookies: "PHPSESSID=s1" });
+    });
+    await useFuzzStore.getState().fetchCaptchaImage();
+    const s = useFuzzStore.getState();
+    expect(s.captchaImage).toBe("data:image/png;base64,aW1n");
+    expect(s.captchaCookies).toBe("PHPSESSID=s1");
   });
 });

@@ -18,6 +18,7 @@ export interface FuzzResultDto {
   elapsed_ms: number;
   error?: string;
   body: string;
+  hit?: boolean;
 }
 
 export type FuzzPayloadSource =
@@ -94,6 +95,12 @@ export function filterFuzzResults(
   });
 }
 
+export interface FuzzCaptchaProbeResult {
+  strategy: string;
+  verdict: string;
+  evidence: string;
+}
+
 interface FuzzStoreState {
   templateText: string;
   mode: string;
@@ -109,6 +116,27 @@ interface FuzzStoreState {
   sseConnected: boolean;
   error: string | null;
   filters: FuzzFilters;
+  // 验证码绕过
+  captchaMode: string; // none | empty | wildcard | fixed | ocr
+  captchaValue: string;
+  captchaRaw: string;
+  ocrBackend: string;
+  ocrBackends: Record<string, boolean>;
+  hitKeywords: string;
+  stopOnHit: boolean;
+  probeResults: FuzzCaptchaProbeResult[] | null;
+  probing: boolean;
+  captchaImage: string;
+  captchaCookies: string;
+  setCaptchaMode: (m: string) => void;
+  setCaptchaValue: (v: string) => void;
+  setCaptchaRaw: (raw: string) => void;
+  setOcrBackend: (b: string) => void;
+  setHitKeywords: (kw: string) => void;
+  toggleStopOnHit: () => void;
+  loadOcrBackends: () => Promise<void>;
+  probe: () => Promise<void>;
+  fetchCaptchaImage: () => Promise<void>;
   setTemplate: (text: string) => void;
   /** 重放器「发送到 Fuzzer」入口 */
   importTemplate: (raw: string) => void;
@@ -153,6 +181,74 @@ export const useFuzzStore = create<FuzzStoreState>()((set, get) => ({
   sseConnected: false,
   error: null,
   filters: { status: "", minLen: "", maxLen: "", contains: "" },
+  captchaMode: "none",
+  captchaValue: "",
+  captchaRaw: "GET http://target.local/captcha.php HTTP/1.1\r\nHost: target.local\r\n\r\n",
+  ocrBackend: "tesseract",
+  ocrBackends: {},
+  hitKeywords: "",
+  stopOnHit: true,
+  probeResults: null,
+  probing: false,
+  captchaImage: "",
+  captchaCookies: "",
+
+  setCaptchaMode: (m) => set({ captchaMode: m }),
+  setCaptchaValue: (v) => set({ captchaValue: v }),
+  setCaptchaRaw: (raw) => set({ captchaRaw: raw }),
+  setOcrBackend: (b) => set({ ocrBackend: b }),
+  setHitKeywords: (kw) => set({ hitKeywords: kw }),
+  toggleStopOnHit: () => set({ stopOnHit: !get().stopOnHit }),
+  loadOcrBackends: async () => {
+    try {
+      const backends = await api<Record<string, boolean>>("/api/fuzzer/ocr-backends");
+      set({ ocrBackends: backends ?? {} });
+    } catch {
+      set({ ocrBackends: {} });
+    }
+  },
+  probe: async () => {
+    const positions = parseFuzzPositions(get().templateText);
+    if (!positions.includes("captcha")) {
+      set({ error: "模板需包含 {{captcha}} 占位符" });
+      return;
+    }
+    set({ probing: true, probeResults: null });
+    try {
+      const results = await api<FuzzCaptchaProbeResult[]>("/api/fuzzer/captcha-probe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          template_raw: get().templateText,
+          captcha_field: "captcha",
+          captcha_kw: ["验证码错误", "验证码不正确", "captcha"],
+          pwd_kw: ["密码错误", "密码不正确", "用户名或密码"],
+          wildcards: ["0000", "1234", "8888"],
+        }),
+      });
+      set({ probeResults: results ?? [], probing: false });
+    } catch (err) {
+      set({ probing: false, error: err instanceof Error ? err.message : "探测失败" });
+    }
+  },
+  fetchCaptchaImage: async () => {
+    try {
+      const out = await api<{ image_base64: string; content_type: string; cookies: string }>(
+        "/api/fuzzer/captcha-fetch",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ captcha_raw: get().captchaRaw }),
+        },
+      );
+      set({
+        captchaImage: `data:${out.content_type || "image/png"};base64,${out.image_base64}`,
+        captchaCookies: out.cookies ?? "",
+      });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : "拉取验证码失败" });
+    }
+  },
 
   setTemplate: (text) => set({ templateText: text }),
   importTemplate: (raw) => set({ templateText: raw, attackId: null, total: 0, results: [], done: false }),
@@ -205,7 +301,8 @@ export const useFuzzStore = create<FuzzStoreState>()((set, get) => ({
   start: async () => {
     const templateText = get().templateText;
     const payloads = get().resolvePayloads();
-    const missing = parseFuzzPositions(templateText).filter((p) => !payloads[p]);
+    // captcha 为保留位置,由验证码策略供给,不要求 payload
+    const missing = parseFuzzPositions(templateText).filter((p) => p !== "captcha" && !payloads[p]);
     if (missing.length > 0) {
       set({ error: `位置 ${missing.join(", ")} 还没有 payload` });
       return false;
@@ -220,6 +317,14 @@ export const useFuzzStore = create<FuzzStoreState>()((set, get) => ({
           concurrency: get().concurrency,
           record_traffic: get().recordTraffic,
           payloads,
+          captcha: {
+            mode: get().captchaMode,
+            value: get().captchaValue,
+            captcha_raw: get().captchaRaw,
+            ocr_backend: get().ocrBackend,
+            hit_keywords: parseRawList(get().hitKeywords.replace(/[,，]/g, "\n")),
+            stop_on_hit: get().stopOnHit,
+          },
         }),
       });
       set({ attackId: out.attack_id, total: out.total, results: [], done: false, dropped: 0, error: null });
@@ -312,6 +417,16 @@ export const useFuzzStore = create<FuzzStoreState>()((set, get) => ({
       sseConnected: false,
       error: null,
       filters: { status: "", minLen: "", maxLen: "", contains: "" },
+      captchaMode: "none",
+      captchaValue: "",
+      ocrBackend: "tesseract",
+      ocrBackends: {},
+      hitKeywords: "",
+      stopOnHit: true,
+      probeResults: null,
+      probing: false,
+      captchaImage: "",
+      captchaCookies: "",
     });
   },
 }));
