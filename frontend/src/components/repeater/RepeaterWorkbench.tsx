@@ -3,7 +3,8 @@
 // - 挂载时 hydrate() 从 localStorage 恢复工作台(草稿/响应/历史,useRepeaterStore 手动持久化)
 // - 左请求编辑器 / 右响应查看器;历史(封顶 20)点击还原请求与响应
 import { useEffect } from "react";
-import { History, RotateCcw, Trash2 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { History, RotateCcw, Target, Trash2 } from "lucide-react";
 import { formatBytes, formatDate } from "../../lib/formatters";
 import { useRepeaterStore } from "../../stores/useRepeaterStore";
 import EmptyState from "../common/EmptyState";
@@ -11,6 +12,7 @@ import RequestEditor from "./RequestEditor";
 import ResponseViewer from "./ResponseViewer";
 
 export default function RepeaterWorkbench() {
+  const navigate = useNavigate();
   const hydrate = useRepeaterStore((s) => s.hydrate);
   const history = useRepeaterStore((s) => s.history);
   const response = useRepeaterStore((s) => s.response);
@@ -37,6 +39,20 @@ export default function RepeaterWorkbench() {
           </p>
         </div>
         <div className="ml-auto flex items-center gap-2 text-xs">
+          {requestText !== "" && (
+            <button
+              type="button"
+              onClick={() => {
+                useRepeaterStore.getState().sendToFuzzer();
+                navigate("/fuzzer");
+              }}
+              title="把当前报文送入爆破工作台作为请求模板"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <Target className="h-3.5 w-3.5" />
+              发送到 Fuzzer
+            </button>
+          )}
           {hasDraft && (
             <button
               type="button"

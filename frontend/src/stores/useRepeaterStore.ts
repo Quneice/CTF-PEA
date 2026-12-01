@@ -10,6 +10,7 @@
 import { create } from "zustand";
 import { ApiError, api } from "../lib/api";
 import type { TrafficExchange } from "../lib/types";
+import { useFuzzStore } from "./useFuzzStore";
 
 export const REPEATER_STORAGE_KEY = "ctf-pentest:repeater:v1";
 /** 历史封顶(上游 MAX_HISTORY)。 */
@@ -307,6 +308,8 @@ interface RepeaterState {
   setRequestText: (text: string) => void;
   /** HTTP 拦截页「发送到重放器」入口:语义 = setRequestText(解析结构化,未完成报文保留文本) */
   importRaw: (raw: string) => void;
+  /** 「发送到 Fuzzer」:当前报文 → fuzzer 模板草稿(组件随后跳 /fuzzer) */
+  sendToFuzzer: () => void;
   setTargetOrigin: (origin: string) => void;
   toggleRecordingProxy: () => void;
   toggleInsecure: () => void;
@@ -373,6 +376,10 @@ export const useRepeaterStore = create<RepeaterState>()((set, get) => ({
 
   importRaw: (raw) => {
     get().setRequestText(raw);
+  },
+
+  sendToFuzzer: () => {
+    useFuzzStore.getState().importTemplate(get().requestText);
   },
 
   setTargetOrigin: (origin) => set({ targetOrigin: origin }),
