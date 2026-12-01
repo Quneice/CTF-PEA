@@ -123,7 +123,85 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 // sendStructured 执行一次结构化请求:重放器单发与 fuzzer 引擎共用。
 // 入口校验(方法白名单等)由调用方完成;这里对最终 URL 再次执行
 // repeaterCheckURL——fuzzer 的占位符替换可能改写目标,必须逐次防护。
+// 单发模式每次新建 client(用完释放);fuzzer 会话应改用会话级共享
+// client + sendWithClient,避免上万条连接耗尽端口。
 func (s *Server) sendStructured(ctx context.Context, in repeaterSendRequest) repeaterSendResponse {
+	rawURL := strings.TrimSpace(in.URL)
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.Hostname() == "" ||
+		!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return repeaterSendResponse{URL: rawURL, Error: "仅支持绝对 http/https URL"}
+	}
+	if err := repeaterCheckURL(u); err != nil {
+		return repeaterSendResponse{URL: u.String(), Error: err.Error()}
+	}
+	client := s.repeaterClient(clampRepeaterTimeout(in.TimeoutMs), in, u)
+	// Each single send owns its transport. Registered before Body.Close so idle
+	// connections are released after the response body, including on errors.
+	defer client.CloseIdleConnections()
+	return s.sendWithClient(ctx, client, in)
+}
+
+func clampRepeaterTimeout(in int) int {
+	if in <= 0 {
+		return repeaterDefaultTimeout
+	}
+	if in < repeaterMinTimeout {
+		return repeaterMinTimeout
+	}
+	if in > repeaterMaxTimeout {
+		return repeaterMaxTimeout
+	}
+	return in
+}
+
+// repeaterClient 构造带防护策略的 client(transport/重定向/超时)。
+func (s *Server) repeaterClient(timeoutMs int, in repeaterSendRequest, u *url.URL) *http.Client {
+	useRecordingProxy := true
+	if in.UseRecordingProxy != nil {
+		useRecordingProxy = *in.UseRecordingProxy
+	}
+	transport := s.repeaterTransport(useRecordingProxy, in.InsecureSkipVerify)
+	if in.HTTPVersion != "" {
+		tr := transport.(*http.Transport)
+		// Keep TLS ALPN consistent with the explicit protocol, even when an
+		// inherited transport previously advertised h2.
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{}
+		} else {
+			tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+		}
+		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		if in.HTTPVersion == "HTTP/2.0" {
+			tr.TLSClientConfig.NextProtos = []string{"h2"}
+		}
+		tr.ForceAttemptHTTP2 = in.HTTPVersion == "HTTP/2.0"
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(in.HTTPVersion == "HTTP/1.1")
+		tr.Protocols.SetHTTP2(in.HTTPVersion == "HTTP/2.0")
+		tr.Protocols.SetUnencryptedHTTP2(in.HTTPVersion == "HTTP/2.0" && strings.EqualFold(u.Scheme, "http"))
+	}
+	return &http.Client{
+		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
+		Transport: transport,
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("重定向次数过多")
+			}
+			if err := repeaterCheckURL(next.URL); err != nil {
+				return err
+			}
+			if len(via) > 0 && !strings.EqualFold(next.URL.Host, via[0].URL.Host) {
+				return fmt.Errorf("拒绝跨主机重定向（%s → %s）", via[0].URL.Host, next.URL.Host)
+			}
+			return nil
+		},
+	}
+}
+
+// sendWithClient 用既有 client 执行一次结构化请求;URL 防护在此逐次执行
+// (fuzzer 每个组合的 URL 都不同,防护不能只放在 client 构造处)。
+func (s *Server) sendWithClient(ctx context.Context, client *http.Client, in repeaterSendRequest) repeaterSendResponse {
 	rawURL := strings.TrimSpace(in.URL)
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" || u.Hostname() == "" ||
@@ -140,21 +218,7 @@ func (s *Server) sendStructured(ctx context.Context, in repeaterSendRequest) rep
 	if method == "" {
 		method = http.MethodGet
 	}
-
-	timeoutMs := in.TimeoutMs
-	if timeoutMs <= 0 {
-		timeoutMs = repeaterDefaultTimeout
-	}
-	if timeoutMs < repeaterMinTimeout {
-		timeoutMs = repeaterMinTimeout
-	}
-	if timeoutMs > repeaterMaxTimeout {
-		timeoutMs = repeaterMaxTimeout
-	}
-	useRecordingProxy := true
-	if in.UseRecordingProxy != nil {
-		useRecordingProxy = *in.UseRecordingProxy
-	}
+	timeoutMs := clampRepeaterTimeout(in.TimeoutMs)
 
 	var body io.Reader
 	if in.Body != "" && method != http.MethodHead {
@@ -184,47 +248,6 @@ func (s *Server) sendStructured(ctx context.Context, in repeaterSendRequest) rep
 		}
 		req.Header.Set(name, value)
 	}
-
-	transport := s.repeaterTransport(useRecordingProxy, in.InsecureSkipVerify)
-	if in.HTTPVersion != "" {
-		tr := transport.(*http.Transport)
-		// Keep TLS ALPN consistent with the explicit protocol, even when an
-		// inherited transport previously advertised h2.
-		if tr.TLSClientConfig == nil {
-			tr.TLSClientConfig = &tls.Config{}
-		} else {
-			tr.TLSClientConfig = tr.TLSClientConfig.Clone()
-		}
-		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
-		if in.HTTPVersion == "HTTP/2.0" {
-			tr.TLSClientConfig.NextProtos = []string{"h2"}
-		}
-		tr.ForceAttemptHTTP2 = in.HTTPVersion == "HTTP/2.0"
-		tr.Protocols = new(http.Protocols)
-		tr.Protocols.SetHTTP1(in.HTTPVersion == "HTTP/1.1")
-		tr.Protocols.SetHTTP2(in.HTTPVersion == "HTTP/2.0")
-		tr.Protocols.SetUnencryptedHTTP2(in.HTTPVersion == "HTTP/2.0" && strings.EqualFold(u.Scheme, "http"))
-	}
-
-	client := &http.Client{
-		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
-		Transport: transport,
-		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("重定向次数过多")
-			}
-			if err := repeaterCheckURL(next.URL); err != nil {
-				return err
-			}
-			if len(via) > 0 && !strings.EqualFold(next.URL.Host, via[0].URL.Host) {
-				return fmt.Errorf("拒绝跨主机重定向（%s → %s）", via[0].URL.Host, next.URL.Host)
-			}
-			return nil
-		},
-	}
-	// Each send owns its transport. Registered before Body.Close so idle
-	// connections are released after the response body, including on errors.
-	defer client.CloseIdleConnections()
 
 	started := time.Now()
 	resp, err := client.Do(req)

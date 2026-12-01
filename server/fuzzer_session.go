@@ -48,6 +48,9 @@ type fuzzSession struct {
 	combos    []map[string]string
 	total     int
 	createdAt time.Time
+	// 会话级共享 client:keep-alive 让连接数 ≈ 并发数,而不是组合数
+	// (Windows 上逐请求新建 transport 会耗尽临时端口)。
+	client *http.Client
 
 	mu      sync.Mutex
 	results []fuzzResult
@@ -141,6 +144,9 @@ func (sess *fuzzSession) Stop() {
 
 // runFuzz 启动 worker 池并立即返回;完成(或停止耗尽)后关闭 doneCh。
 func (s *Server) runFuzz(sess *fuzzSession) {
+	record := sess.opts.recordTraffic
+	sess.client = s.repeaterClient(clampRepeaterTimeout(fuzzDefaultTimeout),
+		repeaterSendRequest{UseRecordingProxy: &record}, nil)
 	conc := sess.opts.concurrency
 	if conc < 1 {
 		conc = 1
@@ -231,6 +237,16 @@ func (s *Server) executeFuzzCombo(ctx context.Context, sess *fuzzSession, idx in
 		Body:              body.String(),
 		TimeoutMs:         fuzzDefaultTimeout,
 		UseRecordingProxy: &record,
+	}
+	if sess.client != nil {
+		// 逐次 URL 防护在 sendWithClient 内执行(占位符可能改写目标)。
+		resp := s.sendWithClient(ctx, sess.client, in)
+		res.Status = resp.Status
+		res.RespLen = resp.BodyBytes
+		res.ElapsedMs = resp.ElapsedMs
+		res.Error = resp.Error
+		res.Body = fuzzTruncateBody(resp.Body)
+		return res
 	}
 	resp := s.sendStructured(ctx, in)
 	res.Status = resp.Status
