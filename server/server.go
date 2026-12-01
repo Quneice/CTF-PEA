@@ -1029,6 +1029,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/traffic/all", s.deleteAllTraffic)
 	mux.HandleFunc("GET /api/traffic/exchange", s.getTrafficExchange)
 	mux.HandleFunc("GET /api/traffic/blob", s.getTrafficBlob)
+	// HTTP 拦截（Burp 式）：状态/规则、挂起队列、决策、SSE 推送、CA 下载与安装。
+	mux.HandleFunc("GET /api/traffic/intercept", s.httpInterceptState)
+	mux.HandleFunc("PUT /api/traffic/intercept", s.httpInterceptState)
+	mux.HandleFunc("GET /api/traffic/intercept/pending", s.httpInterceptPending)
+	mux.HandleFunc("GET /api/traffic/intercept/pending/stream", s.httpInterceptPendingStream)
+	mux.HandleFunc("POST /api/traffic/intercept/pending/{id}/decide", s.httpInterceptDecide)
+	mux.HandleFunc("GET /api/traffic/ca.pem", s.trafficCADownload)
+	mux.HandleFunc("POST /api/traffic/ca/install", s.trafficCAInstall)
 	mux.HandleFunc("GET /api/commands", s.pgListCommands)
 	mux.HandleFunc("GET /api/commands/stats", s.pgToolStats) // 按工具聚合调用次数
 	mux.HandleFunc("GET /api/llm/records", s.pgListLLMRecords)
