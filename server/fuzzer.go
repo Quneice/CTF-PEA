@@ -105,12 +105,36 @@ func fuzzPathID(r *http.Request) string {
 	return r.URL.Query().Get("id")
 }
 
+type fuzzCaptchaRequest struct {
+	Mode        string   `json:"mode"`
+	Value       string   `json:"value"`
+	CaptchaRaw  string   `json:"captcha_raw"`
+	OcrBackend  string   `json:"ocr_backend"`
+	HitKeywords []string `json:"hit_keywords"`
+	StopOnHit   bool     `json:"stop_on_hit"`
+}
+
+func (c *fuzzCaptchaRequest) toConfig() fuzzCaptchaConfig {
+	if c == nil {
+		return fuzzCaptchaConfig{}
+	}
+	return fuzzCaptchaConfig{
+		Mode:        c.Mode,
+		Value:       c.Value,
+		CaptchaRaw:  c.CaptchaRaw,
+		OcrBackend:  OcrBackend(c.OcrBackend),
+		HitKeywords: c.HitKeywords,
+		StopOnHit:   c.StopOnHit,
+	}
+}
+
 type fuzzCreateRequest struct {
 	TemplateRaw   string              `json:"template_raw"`
 	Mode          FuzzMode            `json:"mode"`
 	Concurrency   int                 `json:"concurrency"`
 	RecordTraffic bool                `json:"record_traffic"`
 	Payloads      map[string][]string `json:"payloads"`
+	Captcha       *fuzzCaptchaRequest `json:"captcha"`
 }
 
 // normalizeFuzzTemplate 统一换行为 \r\n:textarea 常传 \n,引擎 CL 重算按 \r\n\r\n 分隔。
@@ -165,6 +189,7 @@ func (s *Server) createFuzzAttack(w http.ResponseWriter, r *http.Request) {
 		sets:          in.Payloads,
 		concurrency:   in.Concurrency,
 		recordTraffic: in.RecordTraffic,
+		captcha:       in.Captcha.toConfig(),
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

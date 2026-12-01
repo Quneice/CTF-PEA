@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,6 +31,18 @@ type fuzzResult struct {
 	ElapsedMs int64             `json:"elapsed_ms"`
 	Error     string            `json:"error,omitempty"`
 	Body      string            `json:"body"`
+	Hit       bool              `json:"hit,omitempty"`
+}
+
+// fuzzCaptchaConfig 验证码策略:none/empty/wildcard/fixed/ocr。
+// captcha 为保留位置名(模板 {{captcha}}),不进 payloads。
+type fuzzCaptchaConfig struct {
+	Mode        string     `json:"mode"`
+	Value       string     `json:"value"`
+	CaptchaRaw  string     `json:"captcha_raw"`
+	OcrBackend  OcrBackend `json:"ocr_backend"`
+	HitKeywords []string   `json:"hit_keywords"`
+	StopOnHit   bool       `json:"stop_on_hit"`
 }
 
 type fuzzOpts struct {
@@ -40,6 +51,7 @@ type fuzzOpts struct {
 	sets          map[string][]string
 	concurrency   int
 	recordTraffic bool
+	captcha       fuzzCaptchaConfig
 }
 
 type fuzzSession struct {
@@ -63,11 +75,45 @@ type fuzzSession struct {
 	doneCh   chan struct{}
 }
 
+func setsGet(sets map[string][]string, key string) ([]string, bool) {
+	v, ok := sets[key]
+	return v, ok
+}
+
 // newFuzzSession 校验并物化组合(不注册、不启动)。
 func (s *Server) newFuzzSession(opts fuzzOpts) (*fuzzSession, error) {
-	positions := ParseFuzzPositions(opts.templateRaw)
-	if len(positions) == 0 {
+	allPositions := ParseFuzzPositions(opts.templateRaw)
+	hasCaptcha := false
+	positions := make([]string, 0, len(allPositions))
+	for _, p := range allPositions {
+		if p == "captcha" {
+			hasCaptcha = true
+			continue
+		}
+		positions = append(positions, p)
+	}
+	if len(allPositions) == 0 {
 		return nil, fmt.Errorf("模板中没有 {{...}} 占位符")
+	}
+	cfg := opts.captcha
+	if cfg.Mode == "" {
+		cfg.Mode = "none"
+	}
+	if _, ok := setsGet(opts.sets, "captcha"); ok {
+		return nil, fmt.Errorf("captcha 为保留位置名,不能作为 payload 位置")
+	}
+	if hasCaptcha {
+		switch cfg.Mode {
+		case "none":
+			return nil, fmt.Errorf("模板含 {{captcha}},需配置验证码策略(empty/wildcard/fixed/ocr)")
+		case "ocr":
+			if strings.TrimSpace(cfg.CaptchaRaw) == "" {
+				return nil, fmt.Errorf("OCR 模式需要验证码包(captcha_raw)")
+			}
+			if cfg.OcrBackend != OcrTesseract && cfg.OcrBackend != OcrDdddocr {
+				return nil, fmt.Errorf("未知 OCR 后端: %q(可选 tesseract/ddddocr)", cfg.OcrBackend)
+			}
+		}
 	}
 	lens := make([]int, len(positions))
 	for i, p := range positions {
@@ -198,11 +244,26 @@ func (sess *fuzzSession) appendResult(res fuzzResult) {
 	sess.notify()
 }
 
+// splitRawRequest 解析 raw 报文:头经 http.ReadRequest,体不依赖 CL/TE——
+// 取首个 \r\n\r\n 之后的剩余文本(编辑器里的报文就是事实,CL 缺失/错误
+// 不得静默清空 body)。
+func splitRawRequest(raw string) (req *http.Request, body string, err error) {
+	req, err = http.ReadRequest(bufio.NewReader(bytes.NewReader([]byte(raw))))
+	if err != nil {
+		return nil, "", fmt.Errorf("模板解析失败: %v", err)
+	}
+	sep := strings.Index(raw, "\r\n\r\n")
+	if sep >= 0 {
+		body = raw[sep+4:]
+	}
+	return req, body, nil
+}
+
 // structuredFromRaw 把替换后的 raw 模板还原成结构化请求(保留全部头与体)。
 func structuredFromRaw(raw string) (repeaterSendRequest, error) {
-	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader([]byte(raw))))
+	req, body, err := splitRawRequest(raw)
 	if err != nil {
-		return repeaterSendRequest{}, fmt.Errorf("模板解析失败: %v", err)
+		return repeaterSendRequest{}, err
 	}
 	if req.URL == nil || !req.URL.IsAbs() {
 		return repeaterSendRequest{}, fmt.Errorf("请求行必须是绝对 URL(与重放器一致)")
@@ -216,19 +277,11 @@ func structuredFromRaw(raw string) (repeaterSendRequest, error) {
 	if req.Host != "" {
 		headers["Host"] = req.Host
 	}
-	var body strings.Builder
-	if req.Body != nil {
-		// 模板 CL 可能与替换后实际体长不一致:读到的部分就是真实 body,
-		// EOF/unexpected EOF 都是正常的流结束,丢弃它们反而清空请求体。
-		data, _ := io.ReadAll(io.LimitReader(req.Body, repeaterMaxBody+1))
-		body.Write(data)
-		_ = req.Body.Close()
-	}
 	return repeaterSendRequest{
 		Method:    &req.Method,
 		URL:       req.URL.String(),
 		Headers:   headers,
-		Body:      body.String(),
+		Body:      body,
 		TimeoutMs: fuzzDefaultTimeout,
 	}, nil
 }
@@ -238,30 +291,85 @@ func (s *Server) executeFuzzCombo(ctx context.Context, sess *fuzzSession, idx in
 	combo := sess.combos[idx]
 	res := fuzzResult{Index: idx, Combo: combo}
 	replaced := ApplyFuzzTemplate(sess.opts.templateRaw, combo)
+	// 验证码策略:解析验证码值并替换 {{captcha}}(识别失败重试 1 次,仍失败
+	// 值置空继续发,结果 Error 标注);OCR 拉图的 Set-Cookie 合并进登录包。
+	cfg := sess.opts.captcha
+	var captchaCookies []string
+	if cfg.Mode != "" && cfg.Mode != "none" && strings.Contains(replaced, "{{captcha}}") {
+		val, cookies, cerr := s.resolveFuzzCaptcha(ctx, cfg)
+		captchaCookies = cookies
+		if cerr != nil {
+			res.Error = "验证码识别失败: " + cerr.Error()
+		}
+		replaced = strings.ReplaceAll(replaced, "{{captcha}}", val)
+		replaced = recomputeFuzzCL(replaced)
+	}
 	in, err := structuredFromRaw(replaced)
 	if err != nil {
 		res.Error = err.Error()
 		return res
+	}
+	if len(captchaCookies) > 0 {
+		in.Headers["Cookie"] = mergeCookieHeader(in.Headers["Cookie"], captchaCookies)
 	}
 	record := sess.opts.recordTraffic
 	in.UseRecordingProxy = &record
 	if sess.client != nil {
 		// 逐次 URL 防护在 sendWithClient 内执行(占位符可能改写目标)。
 		resp := s.sendWithClient(ctx, sess.client, in)
-		res.Status = resp.Status
-		res.RespLen = resp.BodyBytes
-		res.ElapsedMs = resp.ElapsedMs
-		res.Error = resp.Error
-		res.Body = fuzzTruncateBody(resp.Body)
+		s.applyFuzzResponse(sess, &res, resp)
 		return res
 	}
 	resp := s.sendStructured(ctx, in)
+	s.applyFuzzResponse(sess, &res, resp)
+	return res
+}
+
+// resolveFuzzCaptcha 解析验证码值;ocr 模式返回拉图捕获的 Set-Cookie。
+// fixed 模式验证码包非空时也拉图以捕获 Cookie(会话绑定的复用)。
+func (s *Server) resolveFuzzCaptcha(ctx context.Context, cfg fuzzCaptchaConfig) (string, []string, error) {
+	switch cfg.Mode {
+	case "empty":
+		return "", nil, nil
+	case "wildcard":
+		return cfg.Value, nil, nil
+	case "fixed":
+		if strings.TrimSpace(cfg.CaptchaRaw) != "" {
+			_, _, cookies, err := s.fetchCaptchaPackage(ctx, cfg.CaptchaRaw)
+			return cfg.Value, cookies, err
+		}
+		return cfg.Value, nil, nil
+	case "ocr":
+		img, _, cookies, err := s.fetchCaptchaPackage(ctx, cfg.CaptchaRaw)
+		if err != nil {
+			return "", cookies, err
+		}
+		text, rerr := ocrRecognizeWithRetry(cfg.OcrBackend, img)
+		return text, cookies, rerr
+	}
+	return "", nil, nil
+}
+
+// applyFuzzResponse 回填结果 + hit 关键词标记 + 命中即停。
+// 已有的 res.Error(如验证码识别失败)优先保留——它比「发送成功但值可能错」更有价值。
+func (s *Server) applyFuzzResponse(sess *fuzzSession, res *fuzzResult, resp repeaterSendResponse) {
 	res.Status = resp.Status
 	res.RespLen = resp.BodyBytes
 	res.ElapsedMs = resp.ElapsedMs
-	res.Error = resp.Error
+	if res.Error == "" {
+		res.Error = resp.Error
+	}
 	res.Body = fuzzTruncateBody(resp.Body)
-	return res
+	cfg := sess.opts.captcha
+	for _, kw := range cfg.HitKeywords {
+		if kw != "" && strings.Contains(res.Body, kw) {
+			res.Hit = true
+			break
+		}
+	}
+	if res.Hit && cfg.StopOnHit {
+		sess.Stop()
+	}
 }
 
 // fuzzTruncateBody 结果预览截断到 64KiB(字节切 + 合法化 UTF-8)。

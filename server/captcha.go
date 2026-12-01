@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -148,7 +147,7 @@ func mergeCookieHeader(existing string, setCookies []string) string {
 // 目标过 repeaterCheckURL(与登录包同防护)。
 func (s *Server) fetchCaptchaPackage(ctx context.Context, raw string) ([]byte, string, []string, error) {
 	raw = normalizeFuzzTemplate(raw)
-	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader([]byte(raw))))
+	req, rawBody, err := splitRawRequest(raw)
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("验证码包解析失败: %v", err)
 	}
@@ -169,11 +168,8 @@ func (s *Server) fetchCaptchaPackage(ctx context.Context, raw string) ([]byte, s
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(clampRepeaterTimeout(in.TimeoutMs))*time.Millisecond)
 	defer cancel()
 	var body io.Reader
-	if req.Body != nil {
-		data, rerr := io.ReadAll(io.LimitReader(req.Body, repeaterMaxBody))
-		if rerr == nil && len(data) > 0 && !strings.EqualFold(req.Method, http.MethodHead) {
-			body = bytes.NewReader(data)
-		}
+	if rawBody != "" && !strings.EqualFold(req.Method, http.MethodHead) {
+		body = bytes.NewReader([]byte(rawBody))
 	}
 	hr, err := http.NewRequestWithContext(ctx, req.Method, req.URL.String(), body)
 	if err != nil {
