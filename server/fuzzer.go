@@ -84,6 +84,9 @@ func (s *Server) registerFuzzer(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/fuzzer/attacks/{id}", s.getFuzzAttack)
 	mux.HandleFunc("POST /api/fuzzer/attacks/{id}/stop", s.stopFuzzAttack)
 	mux.HandleFunc("GET /api/fuzzer/attacks/{id}/stream", s.streamFuzzAttack)
+	mux.HandleFunc("GET /api/fuzzer/ocr-backends", s.ocrBackendsEndpoint)
+	mux.HandleFunc("POST /api/fuzzer/captcha-fetch", s.fetchCaptchaEndpoint)
+	mux.HandleFunc("POST /api/fuzzer/captcha-ocr", s.captchaOcrEndpoint)
 }
 
 func fuzzModeValid(m FuzzMode) bool {
