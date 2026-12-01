@@ -117,6 +117,30 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	writeJSON(w, http.StatusOK, s.sendStructured(r.Context(), in))
+}
+
+// sendStructured 执行一次结构化请求:重放器单发与 fuzzer 引擎共用。
+// 入口校验(方法白名单等)由调用方完成;这里对最终 URL 再次执行
+// repeaterCheckURL——fuzzer 的占位符替换可能改写目标,必须逐次防护。
+func (s *Server) sendStructured(ctx context.Context, in repeaterSendRequest) repeaterSendResponse {
+	rawURL := strings.TrimSpace(in.URL)
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.Hostname() == "" ||
+		!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return repeaterSendResponse{URL: rawURL, Error: "仅支持绝对 http/https URL"}
+	}
+	if err := repeaterCheckURL(u); err != nil {
+		return repeaterSendResponse{URL: u.String(), Error: err.Error()}
+	}
+	method := http.MethodGet
+	if in.Method != nil {
+		method = strings.ToUpper(strings.TrimSpace(*in.Method))
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+
 	timeoutMs := in.TimeoutMs
 	if timeoutMs <= 0 {
 		timeoutMs = repeaterDefaultTimeout
@@ -136,12 +160,11 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 	if in.Body != "" && method != http.MethodHead {
 		body = strings.NewReader(in.Body)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutMs)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "构造请求失败")
-		return
+		return repeaterSendResponse{URL: u.String(), Error: "构造请求失败: " + err.Error()}
 	}
 	httpidentity.Apply(req)
 	for key, value := range in.Headers {
@@ -206,11 +229,10 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		writeJSON(w, http.StatusOK, repeaterSendResponse{
+		return repeaterSendResponse{
 			Headers: map[string][]string{}, URL: u.String(),
 			ElapsedMs: time.Since(started).Milliseconds(), Error: repeaterRedactError(err),
-		})
-		return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -233,7 +255,7 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.ElapsedMs = time.Since(started).Milliseconds()
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // repeaterBodyText keeps the response preview as text for the MVP. Invalid
