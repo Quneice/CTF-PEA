@@ -46,6 +46,34 @@ export function parseFuzzPositions(text: string): string[] {
   return out;
 }
 
+/** 预计组合总数(与 server CountFuzzCombos 同义)。 */
+export function estimateFuzzTotal(
+  mode: string,
+  positions: string[],
+  sets: Record<string, string[]>,
+): number {
+  const lens = positions.map((p) => sets[p]?.length ?? 0);
+  switch (mode) {
+    case "sniper":
+      return lens.reduce((a, b) => a + b, 0);
+    case "battering_ram":
+      return lens.length > 0 ? lens[0] : 0;
+    case "pitchfork":
+      return lens.length > 0 ? Math.min(...lens) : 0;
+    case "cluster_bomb": {
+      if (lens.length === 0) return 0;
+      let total = 1;
+      for (const n of lens) {
+        if (n === 0) return 0;
+        total *= n;
+      }
+      return total;
+    }
+    default:
+      return 0;
+  }
+}
+
 /** 结果过滤:状态码(前缀匹配)/长度区间/payload 子串。 */
 export function filterFuzzResults(
   results: FuzzResultDto[],
