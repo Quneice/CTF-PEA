@@ -172,6 +172,9 @@ type Traffic struct {
 	upstream        atomic.Pointer[url.URL]
 	upstreamMu      sync.RWMutex
 	upstreamFailure func(error)
+	// intercept 是 HTTP 拦截 addon（见 intercept.go）。挂在 sink 之后注册，
+	// 决策后的 flow 继续走 sink 的记录链路，历史自动包含被拦截的交换。
+	intercept *HttpIntercept
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -229,6 +232,8 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !tunnel
 	})
 	p.AddAddon(&sink{t: t})
+	t.intercept = newIntercept(60*time.Second, 200)
+	p.AddAddon(t.intercept)
 	t.proxy = p
 	return t, nil
 }
@@ -411,6 +416,9 @@ func (t *Traffic) stopping() bool {
 	}
 }
 func (t *Traffic) DB() *sql.DB { return t.db }
+
+// Intercept 返回 HTTP 拦截控制器（开关/规则/挂起队列/决策）。
+func (t *Traffic) Intercept() *HttpIntercept { return t.intercept }
 
 // sink is the go-mitmproxy addon that records completed exchanges.
 type sink struct {

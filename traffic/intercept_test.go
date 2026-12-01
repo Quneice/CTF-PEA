@@ -311,3 +311,21 @@ func TestStateDefaults(t *testing.T) {
 		t.Fatalf("默认状态不符: %+v", s)
 	}
 }
+
+func TestOpenWiresIntercept(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	ic := tr.Intercept()
+	if ic == nil {
+		t.Fatal("Open 后 Intercept() 不应为 nil")
+	}
+	s := ic.State()
+	if s.Enabled || s.TimeoutSeconds != 60 || s.MaxPending != 200 || s.PendingCount != 0 {
+		t.Fatalf("默认拦截状态不符: %+v", s)
+	}
+}

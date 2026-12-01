@@ -70,14 +70,15 @@ type pendingInternal struct {
 }
 
 type HttpIntercept struct {
-	mu         sync.Mutex
-	enabled    bool
-	rules      []InterceptRule
-	timeout    time.Duration
-	maxPending int
-	pending    map[string]*pendingInternal
-	seq        uint64
-	subs       map[chan struct{}]struct{}
+	mproxy.BaseAddon // 补齐 Addon 接口的默认空实现
+	mu               sync.Mutex
+	enabled          bool
+	rules            []InterceptRule
+	timeout          time.Duration
+	maxPending       int
+	pending          map[string]*pendingInternal
+	seq              uint64
+	subs             map[chan struct{}]struct{}
 }
 
 func newIntercept(timeout time.Duration, maxPending int) *HttpIntercept {
