@@ -169,13 +169,18 @@ export const useFuzzStore = create<FuzzStoreState>()((set, get) => ({
   },
   loadDictEntries: async (pos, dictId) => {
     set({ payloadSources: { ...get().payloadSources, [pos]: { kind: "dict", dictId } } });
-    const dict = await getDictionary(dictId);
-    set({
-      resolvedPayloads: {
-        ...get().resolvedPayloads,
-        [pos]: dict.entries.map((e) => e.path),
-      },
-    });
+    try {
+      const dict = await getDictionary(dictId);
+      set({
+        resolvedPayloads: {
+          ...get().resolvedPayloads,
+          [pos]: dict.entries.map((e) => e.path),
+        },
+        error: null,
+      });
+    } catch (err) {
+      set({ error: `字典 ${dictId} 加载失败:${err instanceof Error ? err.message : "字典服务不可用"}` });
+    }
   },
   setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
 
@@ -249,6 +254,17 @@ export const useFuzzStore = create<FuzzStoreState>()((set, get) => ({
       return;
     }
     sseRefs += 1;
+    // 重连语义(计划约定):先重新 GET 全量恢复 results/done/dropped,
+    // 再订阅 SSE 增量;详情拉取失败由 SSE snapshot 兜底。
+    void api<{ results?: FuzzResultDto[]; done?: boolean; dropped?: number }>(
+      `/api/fuzzer/attacks/${encodeURIComponent(id)}`,
+    )
+      .then((d) => {
+        if (get().attackId === id) {
+          set({ results: d.results ?? [], done: !!d.done, dropped: d.dropped ?? 0 });
+        }
+      })
+      .catch(() => {});
     sseClose = openSSE(
       `/api/fuzzer/attacks/${encodeURIComponent(id)}/stream`,
       (data, event) => {

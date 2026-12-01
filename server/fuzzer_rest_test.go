@@ -304,3 +304,80 @@ func TestFuzzSessionLRU(t *testing.T) {
 		}
 	}
 }
+
+func TestFuzzStreamDoneOnConnect(t *testing.T) {
+	srv, _ := newFuzzTarget(t, 0)
+	t.Setenv(repeaterAllowLocalEnv, "1")
+	s := &Server{m: &Manager{}}
+	host := strings.TrimPrefix(srv.URL, "http://")
+	w := httptest.NewRecorder()
+	s.createFuzzAttack(w, fuzzCreateBody(t, map[string]any{
+		"template_raw": "GET http://" + host + "/?i={{i}} HTTP/1.1\r\nHost: h\r\n\r\n",
+		"mode":         "sniper",
+		"payloads":     map[string]any{"i": []string{"1"}},
+	}))
+	var created struct {
+		AttackID string `json:"attack_id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &created)
+	waitFuzzDetailDone(t, s, created.AttackID)
+
+	// 会话已结束时连接:必须仍能收到 done(此前只靠 notify,已完成会话连接后永远等不到)。
+	sseSrv := httptest.NewServer(http.HandlerFunc(s.streamFuzzAttack))
+	defer sseSrv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sseSrv.URL+"?id="+created.AttackID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := sseSrv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	frames := make(chan string, 64)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		sc := bufio.NewScanner(resp.Body)
+		var buf strings.Builder
+		for sc.Scan() {
+			line := sc.Text()
+			if line == "" {
+				if buf.Len() > 0 {
+					frames <- buf.String()
+					buf.Reset()
+				}
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			buf.WriteString(line)
+			buf.WriteString("\n")
+		}
+	}()
+	seenSnapshot, seenDone := false, false
+	deadline := time.After(5 * time.Second)
+	for !(seenSnapshot && seenDone) {
+		select {
+		case f := <-frames:
+			if strings.Contains(f, "event: snapshot") {
+				seenSnapshot = true
+			}
+			if strings.Contains(f, "event: done") {
+				seenDone = true
+			}
+		case <-deadline:
+			t.Fatalf("5s 内 snapshot=%v done=%v", seenSnapshot, seenDone)
+		}
+	}
+	cancel()
+	select {
+	case <-readDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel 后 SSE 未退出")
+	}
+}

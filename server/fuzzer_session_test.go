@@ -83,12 +83,15 @@ func TestFuzzEngineRunsAllCombos(t *testing.T) {
 }
 
 func TestFuzzSSRFBlocked(t *testing.T) {
+	// 活的 loopback 目标(env 不放行):若 sendWithClient 的逐次防护被移除,
+	// 该目标会真的收到请求——用 hits==0 保证防护不能被静默拿掉。
+	srv, hits := newFuzzTarget(t, 0)
 	s := &Server{m: &Manager{}}
 	template := "GET http://{{h}}/metadata HTTP/1.1\r\nHost: h\r\n\r\n"
 	sess, err := s.newFuzzSession(fuzzOpts{
 		templateRaw: template,
 		mode:        FuzzSniper,
-		sets:        map[string][]string{"h": {"169.254.169.254", "127.0.0.1:1"}},
+		sets:        map[string][]string{"h": {"169.254.169.254", strings.TrimPrefix(srv.URL, "http://")}},
 		concurrency: 2,
 	})
 	if err != nil {
@@ -104,6 +107,9 @@ func TestFuzzSSRFBlocked(t *testing.T) {
 		if r.Error == "" {
 			t.Fatalf("元数据/环回目标应被拒: %+v", r)
 		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("被拒目标不应收到请求, got %d", hits.Load())
 	}
 }
 

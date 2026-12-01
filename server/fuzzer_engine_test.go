@@ -174,3 +174,30 @@ func TestApplyFuzzTemplate(t *testing.T) {
 		}
 	})
 }
+
+func TestCountFuzzCombosOverflowSaturates(t *testing.T) {
+	// 16384^5 溢出 int64 后 ≡ 0:此前会骗过上限校验然后物化天文数字组合。
+	got := CountFuzzCombos(FuzzClusterBomb, []int{16384, 16384, 16384, 16384, 16384})
+	if got <= FuzzMaxCombos {
+		t.Fatalf("溢出组合应返回超限值, got %d", got)
+	}
+	if got != 268435456 { // 1→16384→16384² 即超限,饱和返回 16384²
+		t.Fatalf("饱和值应为 16384², got %d", got)
+	}
+}
+
+func TestApplyFuzzTemplateWhitespaceAndSinglePass(t *testing.T) {
+	t.Run("带空白占位符同样被替换", func(t *testing.T) {
+		raw := "GET /{{ pwd }} HTTP/1.1\r\nHost: h\r\n\r\n"
+		got := ApplyFuzzTemplate(raw, map[string]string{"pwd": "admin"})
+		if !strings.Contains(got, "GET /admin") || strings.Contains(got, "{{") {
+			t.Fatalf("空白占位符应被替换: %q", got)
+		}
+	})
+	t.Run("payload 值不被二次替换", func(t *testing.T) {
+		got := ApplyFuzzTemplate("GET /{{a}} HTTP/1.1\r\nHost: h\r\n\r\n", map[string]string{"a": "{{b}}"})
+		if got != "GET /{{b}} HTTP/1.1\r\nHost: h\r\n\r\n" {
+			t.Fatalf("payload 应作为字面量: %q", got)
+		}
+	})
+}

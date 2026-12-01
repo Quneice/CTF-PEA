@@ -65,15 +65,20 @@ func CountFuzzCombos(mode FuzzMode, lens []int) int {
 		}
 		return min
 	case FuzzClusterBomb:
+		if len(lens) == 0 {
+			return 0
+		}
 		total := 1
 		for _, n := range lens {
 			if n == 0 {
 				return 0
 			}
 			total *= n
-		}
-		if len(lens) == 0 {
-			return 0
+			// 饱和:乘积超过上限即提前返回,防止 int64 溢出绕过上限校验
+			// (如 16384^5 ≡ 0 mod 2^64,会让校验放行天文数字物化)。
+			if total > FuzzMaxCombos {
+				return total
+			}
 		}
 		return total
 	default:
@@ -178,18 +183,20 @@ func dictLens(positions []string, sets map[string][]string) []int {
 	return lens
 }
 
-// ApplyFuzzTemplate 把 combo 中每个位置的全部出现点替换进模板;
+// ApplyFuzzTemplate 把 combo 中每个位置的全部出现点替换进模板(单趟扫描:
+// 带空白写法 {{ name }} 同样命中;payload 值作为字面量不二次替换,顺序确定)。
 // 若头部含 Content-Length,按替换后 body 长度重算(自动 CL 模式)。
 func ApplyFuzzTemplate(raw string, combo map[string]string) string {
 	if len(combo) == 0 {
 		return raw
 	}
-	out := raw
-	for name, value := range combo {
-		out = strings.ReplaceAll(out, "{{"+name+"}}", value)
-		// 宽松兜底:带空白的写法 {{ name }} 在解析层已登记为规范名,
-		// 这里只处理规范形式,避免误伤正文。
-	}
+	out := fuzzPositionRe.ReplaceAllStringFunc(raw, func(m string) string {
+		name := fuzzPositionRe.FindStringSubmatch(m)[1]
+		if v, ok := combo[name]; ok {
+			return v
+		}
+		return m
+	})
 	// 重算 Content-Length:仅在存在头/体分隔且头部声明了 CL 时。
 	sep := strings.Index(out, "\r\n\r\n")
 	if sep < 0 {
@@ -199,11 +206,15 @@ func ApplyFuzzTemplate(raw string, combo map[string]string) string {
 	if !fuzzHasContentLength(head) {
 		return out
 	}
-	clPattern := regexp.MustCompile(`(?im)^content-length:[^\r\n]*`)
-	head = clPattern.ReplaceAllString(head, fmt.Sprintf("Content-Length: %d", len(body)))
+	head = fuzzCLHeaderRe.ReplaceAllString(head, fmt.Sprintf("Content-Length: %d", len(body)))
 	return head + "\r\n\r\n" + body
 }
 
+var (
+	fuzzCLHeaderRe = regexp.MustCompile(`(?im)^content-length:[^\r\n]*`)
+	fuzzHasCLRe    = regexp.MustCompile(`(?im)^content-length:`)
+)
+
 func fuzzHasContentLength(head string) bool {
-	return regexp.MustCompile(`(?im)^content-length:`).MatchString(head)
+	return fuzzHasCLRe.MatchString(head)
 }

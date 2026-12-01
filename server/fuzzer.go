@@ -267,6 +267,11 @@ func (s *Server) streamFuzzAttack(w http.ResponseWriter, r *http.Request) {
 
 	sub, cancel := sess.subscribe()
 	defer cancel()
+	// 连接时已完成的会话不会再有 notify:立即补发 done,否则前端永远显示进行中。
+	if sess.isDone() {
+		_ = sendEvent("done", map[string]any{"sent": len(sess.snapshotResults()), "dropped": sess.droppedLoad()})
+		return
+	}
 	keepalive := time.NewTicker(15 * time.Second)
 	defer keepalive.Stop()
 	for {

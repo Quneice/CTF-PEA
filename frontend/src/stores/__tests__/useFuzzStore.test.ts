@@ -172,3 +172,31 @@ describe("useFuzzStore", () => {
     expect(useFuzzStore.getState().templateText).toContain("GET http://x/");
   });
 });
+
+describe("useFuzzStore 修复回归(终审)", () => {
+  it("字典加载失败写入 error 而非静默", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(404, { error: "no dict" }));
+    await useFuzzStore.getState().loadDictEntries("user", "bad-dict");
+    expect(useFuzzStore.getState().error).toBeTruthy();
+  });
+
+  it("acquire 先拉会话详情恢复 results/done/dropped", async () => {
+    useFuzzStore.setState({ attackId: "fz5" });
+    fetchMock.mockImplementation(async (input) => {
+      expect(String(input)).toBe("http://test.local/api/fuzzer/attacks/fz5");
+      return jsonResponse(200, {
+        done: true,
+        dropped: 7,
+        results: [{ ...RESULT, index: 0, combo: { u: "a" } }],
+      });
+    });
+    useFuzzStore.getState().acquire();
+    await vi.waitFor(() => {
+      const s = useFuzzStore.getState();
+      expect(s.results).toHaveLength(1);
+      expect(s.done).toBe(true);
+      expect(s.dropped).toBe(7);
+    });
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+});
