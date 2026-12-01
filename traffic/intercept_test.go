@@ -329,3 +329,25 @@ func TestOpenWiresIntercept(t *testing.T) {
 		t.Fatalf("默认拦截状态不符: %+v", s)
 	}
 }
+
+func TestRequestForwardModifiedPathEdit(t *testing.T) {
+	ic := newTestIntercept(t, 60*time.Second)
+	f := newReqFlow(t, http.MethodGet, "http://example.com/original?q=1", nil)
+	done := make(chan struct{})
+	go func() {
+		ic.Request(f)
+		close(done)
+	}()
+	entries := waitForPending(t, ic, 1)
+	raw := "GET /edited?q=2 HTTP/1.1\r\nHost: example.com\r\n\r\n"
+	if err := ic.Decide(entries[0].ID, "forward_modified", []byte(raw)); err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	<-done
+	if f.Request.URL.Path != "/edited" || f.Request.URL.RawQuery != "q=2" {
+		t.Fatalf("请求行 path/query 编辑未生效: %v", f.Request.URL)
+	}
+	if f.Request.URL.Host != "example.com" {
+		t.Fatalf("相对 URL 编辑不应改 host: %v", f.Request.URL)
+	}
+}

@@ -402,8 +402,20 @@ func applyDecision(f *mproxy.Flow, dir InterceptDirection, dec decision) {
 			pr := dec.rawReq
 			body, _ := io.ReadAll(pr.Body)
 			f.Request.Method = pr.Method
-			if pr.URL != nil && pr.URL.IsAbs() {
-				f.Request.URL = pr.URL
+			// 请求行编辑语义：raw 的 path/query 覆盖原请求；raw 带绝对 URL 时整体替换
+			// （即改写目标 host/scheme）。仅相对 URL 时保留原 host，只套用路径与查询。
+			if pr.URL != nil {
+				if pr.URL.IsAbs() && pr.URL.Host != "" {
+					f.Request.URL = pr.URL
+				} else {
+					merged := *f.Request.URL
+					if pr.URL.Path != "" {
+						merged.Path = pr.URL.Path
+					}
+					merged.RawPath = pr.URL.RawPath
+					merged.RawQuery = pr.URL.RawQuery
+					f.Request.URL = &merged
+				}
 			}
 			f.Request.Header = pr.Header
 			f.Request.Body = body
