@@ -39,6 +39,10 @@ type BootHandle struct {
 // Addr 返回实际监听地址。
 func (h *BootHandle) Addr() string { return h.addr }
 
+// Manager 暴露进程内 server.Manager（桌面绑定如专用浏览器启动器需要
+// 操作流量捕获开关与代理地址）。
+func (h *BootHandle) Manager() *server.Manager { return h.mgr }
+
 // Stop 优雅停止,顺序照搬上游 main:先取消运行上下文(中止 agent/任务,
 // AbortShutdown 语义由 cancel 无 cause 近似),再 http.Server.Shutdown 排空
 // 在途请求,最后 srv.Close → mgr.Close(关代理/SQLite)。

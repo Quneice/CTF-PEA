@@ -77,6 +77,27 @@ func (a *App) BackendAddr() string {
 	return a.addr
 }
 
+// BrowserDetect 检测可用专用浏览器(便携 Chromium → Edge → Chrome → PATH)。
+// 前端据此展示「一键拉起」按钮或降级提示。
+func (a *App) BrowserDetect() (desktop.BrowserInfo, error) {
+	return desktop.DetectBrowser()
+}
+
+// BrowserLaunch 拉起专用浏览器:流量捕获未开启时自动开启,代理指向本工具
+// MITM,专用 profile 隔离日常浏览器。进程交给 OS,不随应用退出而结束。
+func (a *App) BrowserLaunch(url string) (desktop.BrowserLaunchResult, error) {
+	if a.handle == nil || a.handle.Manager() == nil {
+		return desktop.BrowserLaunchResult{}, fmt.Errorf("服务尚未就绪,无法启动浏览器")
+	}
+	mgr := a.handle.Manager()
+	ctrl := desktop.CaptureControl{
+		Enabled:   mgr.TrafficEnabled,
+		Enable:    func() error { return mgr.SetTrafficEnabled(true) },
+		ProxyAddr: mgr.ProxyAddr,
+	}
+	return desktop.LaunchBrowser(url, ctrl, filepath.Join(desktop.DataDir(), "browser-profile"))
+}
+
 // SelectDirectory 打开系统目录选择器,返回用户选中的目录;取消时返回空串。
 // 前端用它代替手填 Nday 库根目录,避免路径拼写错误。
 func (a *App) SelectDirectory(title, defaultDir string) (string, error) {
