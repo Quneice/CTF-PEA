@@ -199,3 +199,21 @@ describe("useHttpInterceptStore", () => {
     expect(decodePendingRaw("!!!not-base64!!!")).toBe("!!!not-base64!!!");
   });
 });
+
+describe("useHttpInterceptStore decide 草稿回退", () => {
+  it("未编辑时 forward_modified 发送解码后的原始报文", async () => {
+    useHttpInterceptStore.setState({
+      pending: [{ ...ENTRY }], // raw base64 → "GET Http/1.1"
+      drafts: {},
+    });
+    fetchMock.mockImplementation(async (_input, init) => {
+      expect(JSON.parse(String(init?.body))).toEqual({
+        action: "forward_modified",
+        raw: "GET Http/1.1",
+      });
+      return jsonResponse(200, { ok: true });
+    });
+    const ok = await useHttpInterceptStore.getState().decide("p1", "forward_modified");
+    expect(ok).toBe(true);
+  });
+});

@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -243,6 +244,37 @@ func TestBuildArgsContainsCertIgnore(t *testing.T) {
 	for _, flag := range []string{"--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check"} {
 		if !strings.Contains(joined, flag) {
 			t.Fatalf("缺参数 %s: %v", flag, args)
+		}
+	}
+}
+
+// Wails 绑定用 json.Marshal 序列化返回值(无 camelCase 转换),字段名必须
+// 与前端 vite-env.d.ts 手写声明的小驼峰一致,否则前端读到 undefined。
+func TestBindingResultsJSONLowerCamel(t *testing.T) {
+	b, err := json.Marshal(BrowserLaunchResult{BrowserPath: "p", ProfileDir: "d", ProxyAddr: "a", Pid: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"browserPath", "profileDir", "proxyAddr", "pid"} {
+		if _, ok := m[k]; !ok {
+			t.Fatalf("BrowserLaunchResult 缺小驼峰 key %q: %s", k, b)
+		}
+	}
+	bi, err := json.Marshal(BrowserInfo{Path: "x", Name: "n", Source: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mi map[string]any
+	if err := json.Unmarshal(bi, &mi); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"path", "name", "source"} {
+		if _, ok := mi[k]; !ok {
+			t.Fatalf("BrowserInfo 缺小驼峰 key %q: %s", k, bi)
 		}
 	}
 }

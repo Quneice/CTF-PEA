@@ -25,6 +25,8 @@ export default function InterceptControlBar() {
   const [browserHint, setBrowserHint] = useState("");
   const [browserName, setBrowserName] = useState("");
   const [busy, setBusy] = useState(false);
+  /** 流量捕获开关(null=未知:加载失败则不渲染徽标) */
+  const [captureOn, setCaptureOn] = useState<boolean | null>(null);
 
   // 桌面运行时探测浏览器,按钮上给出将拉起的目标;服务端模式无绑定。
   useEffect(() => {
@@ -41,6 +43,29 @@ export default function InterceptControlBar() {
       setTimeoutText(String(state.timeout_seconds));
     }
   }, [state, timeoutText]);
+
+  // 捕获状态徽标(spec §4:关时提示并支持一键开启);加载失败静默隐藏。
+  useEffect(() => {
+    api<{ traffic_capture?: boolean }>("/api/settings")
+      .then((s) => setCaptureOn(!!s.traffic_capture))
+      .catch(() => setCaptureOn(null));
+  }, []);
+
+  async function enableCapture() {
+    await withBusy(async () => {
+      try {
+        await api("/api/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ traffic_capture: true }),
+        });
+        setCaptureOn(true);
+        push("已开启流量捕获,MITM 代理开始记录", "success");
+      } catch (e) {
+        push(e instanceof Error ? e.message : "开启流量捕获失败", "error");
+      }
+    });
+  }
 
   async function withBusy(fn: () => Promise<void>) {
     if (busy) return;
@@ -144,6 +169,17 @@ export default function InterceptControlBar() {
       >
         {state?.enabled ? "停止拦截" : "开启拦截"}
       </button>
+
+      {captureOn === false ? (
+        <>
+          <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+            捕获未开启
+          </span>
+          <button type="button" className={BTN} disabled={busy} onClick={() => void enableCapture()}>
+            一键开启
+          </button>
+        </>
+      ) : null}
 
       <label className="flex items-center gap-1">
         超时(秒)

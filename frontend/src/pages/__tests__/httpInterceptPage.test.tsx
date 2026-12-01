@@ -188,3 +188,30 @@ describe('HttpInterceptPage', () => {
     expect(await screen.findByText(/仅桌面版|未检测到|不可用/)).toBeTruthy();
   });
 });
+
+describe('HttpInterceptPage 捕获状态徽标', () => {
+  it('捕获关闭时显示徽标,一键开启调 settings 端点', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/traffic/intercept')) return jsonResponse(200, STATE);
+      if (url.endsWith('/pending')) return jsonResponse(200, []);
+      if (url === 'http://test.local/api/settings' && !init?.method) return jsonResponse(200, { traffic_capture: false });
+      if (url === 'http://test.local/api/settings' && init?.method === 'PUT') {
+        expect(JSON.parse(String(init.body))).toEqual({ traffic_capture: true });
+        return jsonResponse(200, {});
+      }
+      return jsonResponse(404, { error: 'unexpected ' + url });
+    });
+    renderPage();
+    const badge = await screen.findByText('捕获未开启');
+    expect(badge).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '一键开启' }));
+    await waitFor(() => {
+      const puts = fetchMock.mock.calls.filter(
+        (c) => String(c[0]) === 'http://test.local/api/settings' && (c[1]?.method as string) === 'PUT',
+      );
+      expect(puts).toHaveLength(1);
+      expect(JSON.parse(String(puts[0][1]?.body))).toEqual({ traffic_capture: true });
+    });
+  });
+});

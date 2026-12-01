@@ -22,19 +22,20 @@ type BrowserCandidate struct {
 	Probe  func() bool
 }
 
-// BrowserInfo 检测到的浏览器。
+// BrowserInfo 检测到的浏览器。json tag 为小驼峰:Wails 绑定直接
+// json.Marshal 返回值,字段名须与前端 vite-env.d.ts 的手写声明一致。
 type BrowserInfo struct {
-	Path   string
-	Name   string
-	Source string
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Source string `json:"source"`
 }
 
 // BrowserLaunchResult 一次专用浏览器启动的结果。
 type BrowserLaunchResult struct {
-	BrowserPath string
-	ProfileDir  string
-	ProxyAddr   string
-	Pid         int
+	BrowserPath string `json:"browserPath"`
+	ProfileDir  string `json:"profileDir"`
+	ProxyAddr   string `json:"proxyAddr"`
+	Pid         int    `json:"pid"`
 }
 
 // CaptureControl 抽象流量捕获开关（真实实现转接 server.Manager，测试注入 fake）。

@@ -113,7 +113,10 @@ export const useHttpInterceptStore = create<HttpInterceptState>()((set, get) => 
   },
 
   decide: async (id, action) => {
-    const raw = get().drafts[id] ?? "";
+    // 编辑草稿优先;未编辑则送解码后的原始报文(编辑器展示的内容即决策内容,
+    // 「修改后放行」不编辑 = 原文重发,而非空 raw 被服务端 400 拒绝)。
+    const entry = get().pending.find((e) => e.id === id);
+    const raw = get().drafts[id] ?? (entry ? decodePendingRaw(entry.raw) : "");
     try {
       await api<{ ok: boolean }>(`/api/traffic/intercept/pending/${encodeURIComponent(id)}/decide`, {
         method: "POST",
