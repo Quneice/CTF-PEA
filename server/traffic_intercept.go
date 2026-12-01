@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -137,7 +138,12 @@ func (s *Server) httpInterceptDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := ic.Decide(id, body.Action, []byte(body.Raw)); err != nil {
-		writeInterceptError(w, http.StatusNotFound, err.Error())
+		// 未知 id = 条目已消失(404,客户端刷新队列);其余为请求本身的问题(400)。
+		if errors.Is(err, traffic.ErrUnknownPending) {
+			writeInterceptError(w, http.StatusNotFound, err.Error())
+		} else {
+			writeInterceptError(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})

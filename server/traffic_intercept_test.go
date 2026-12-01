@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -170,43 +171,75 @@ func TestPendingStreamSSE(t *testing.T) {
 	s, ic := newInterceptTestServer(t)
 	ic.SetConfig(true, nil, 60)
 
-	req := httptest.NewRequest("GET", "/api/traffic/intercept/pending/stream", nil)
-	ctx, cancel := context.WithCancel(req.Context())
-	req = req.WithContext(ctx)
-	w := httptest.NewRecorder()
-	handlerDone := make(chan struct{})
+	// 真实 HTTP server + client:httptest.ResponseRecorder 的 Body 不是并发安全的,
+	// handler 写帧与测试轮询同时触碰会构成数据竞态(-race 必挂)。
+	srv := httptest.NewServer(http.HandlerFunc(s.httpInterceptPendingStream))
+	defer srv.Close()
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	// 读 goroutine:SSE 按空行分帧,完整帧推入 channel;连接关闭(EOF)后退出。
+	frames := make(chan string, 16)
+	readDone := make(chan struct{})
 	go func() {
-		s.httpInterceptPendingStream(w, req)
-		close(handlerDone)
+		defer close(readDone)
+		sc := bufio.NewScanner(resp.Body)
+		var buf strings.Builder
+		for sc.Scan() {
+			line := sc.Text()
+			if line == "" {
+				if buf.Len() > 0 {
+					frames <- buf.String()
+					buf.Reset()
+				}
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue // keepalive 注释行
+			}
+			buf.WriteString(line)
+			buf.WriteString("\n")
+		}
 	}()
 
-	// 等首帧快照（空队列）。
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(w.Body.String(), "event:") {
-		time.Sleep(2 * time.Millisecond)
+	waitFrame := func(want string) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case f := <-frames:
+				if strings.Contains(f, want) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("3s 内未收到含 %q 的帧", want)
+			}
+		}
 	}
-	if !strings.Contains(w.Body.String(), "event:") {
-		t.Fatal("SSE 未发出首帧快照")
-	}
+
+	waitFrame("event: pending") // 首帧:连接即发全量快照
 
 	f := newInterceptFlow(t, http.MethodGet, "http://example.com/sse-probe", nil)
 	go ic.Request(f)
 	entry := waitForInterceptPending(t, ic)
-
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(w.Body.String(), entry.ID) {
-		time.Sleep(2 * time.Millisecond)
-	}
-	if !strings.Contains(w.Body.String(), entry.ID) {
-		t.Fatal("SSE 未推送新挂起项")
-	}
+	waitFrame(entry.ID) // 入队推送
 
 	_ = ic.Decide(entry.ID, "forward", nil)
 	cancel()
 	select {
-	case <-handlerDone:
+	case <-readDone:
 	case <-time.After(3 * time.Second):
-		t.Fatal("cancel 后 SSE handler 未退出（订阅泄漏）")
+		t.Fatal("cancel 后 SSE 连接未关闭（订阅泄漏）")
 	}
 }
 
@@ -251,4 +284,24 @@ func jsonQuote(s string) string {
 		panic(err)
 	}
 	return string(b)
+}
+
+func TestDecideErrorMapping(t *testing.T) {
+	s, ic := newInterceptTestServer(t)
+	ic.SetConfig(true, nil, 60)
+
+	// 坏动作 → 400(请求问题,不该被当成「条目消失」)
+	w := httptest.NewRecorder()
+	s.httpInterceptDecide(w, httptest.NewRequest("POST", "/api/traffic/intercept/pending/x/decide?id=x",
+		strings.NewReader(`{"action":"explode"}`)))
+	if w.Code != 400 {
+		t.Fatalf("坏动作应 400, got %d %s", w.Code, w.Body.String())
+	}
+	// 未知 id → 404(条目已消失,客户端应刷新队列)
+	w = httptest.NewRecorder()
+	s.httpInterceptDecide(w, httptest.NewRequest("POST", "/api/traffic/intercept/pending/ghost/decide?id=ghost",
+		strings.NewReader(`{"action":"forward"}`)))
+	if w.Code != 404 {
+		t.Fatalf("未知 id 应 404, got %d %s", w.Code, w.Body.String())
+	}
 }
