@@ -56,6 +56,13 @@ const (
 	actionDrop            = "drop"
 )
 
+// 决策错误的哨兵分类:未知 id(条目已消失,客户端应刷新队列)与
+// 非法决策(动作/raw 问题,客户端应改请求)。HTTP 层据此映射 404/400。
+var (
+	ErrUnknownPending = errors.New("未知挂起 id（可能已超时放行）")
+	ErrBadDecision    = errors.New("非法决策")
+)
+
 type decision struct {
 	action  string
 	rawReq  *http.Request
@@ -151,19 +158,19 @@ func (ic *HttpIntercept) Decide(id, action string, raw []byte) error {
 	switch action {
 	case actionForward, actionForwardModified, actionDrop:
 	default:
-		return fmt.Errorf("未知决策动作: %q", action)
+		return fmt.Errorf("%w: 未知决策动作 %q", ErrBadDecision, action)
 	}
 
 	dec := decision{action: action}
 	if action == actionForwardModified {
 		if len(raw) == 0 {
-			return errors.New("forward_modified 需要 raw 报文")
+			return fmt.Errorf("%w: forward_modified 需要 raw 报文", ErrBadDecision)
 		}
 		// 在 Decide 阶段先按方向校验解析，让编辑错误立刻反馈给 UI。
 		// 方向在 parse 时未知（decision 先于方向存储），故按请求→响应双试，
 		// 由 applyDecision 按方向取用对应解析结果。
 		if err := dec.parse(raw); err != nil {
-			return fmt.Errorf("raw 报文解析失败: %w", err)
+			return fmt.Errorf("%w: raw 报文解析失败: %w", ErrBadDecision, err)
 		}
 	}
 
@@ -171,7 +178,7 @@ func (ic *HttpIntercept) Decide(id, action string, raw []byte) error {
 	p, ok := ic.pending[id]
 	if !ok {
 		ic.mu.Unlock()
-		return errors.New("未知挂起 id（可能已超时放行）")
+		return ErrUnknownPending
 	}
 	delete(ic.pending, id)
 	p.dec = dec
@@ -289,11 +296,15 @@ func (ic *HttpIntercept) interceptFlow(f *mproxy.Flow, dir InterceptDirection) {
 
 	ic.mu.Lock()
 	decided, dec := p.decided, p.dec
+	timedOut := false
 	if !decided {
 		delete(ic.pending, p.entry.ID) // 超时路径：从队列移除，避免幽灵挂起项
+		timedOut = true
 	}
 	ic.mu.Unlock()
-	if !decided {
+	if timedOut {
+		// 队列变了必须广播(notify 自己取锁,须在解锁后调用),否则 SSE 端残留幽灵条目。
+		ic.notify()
 		// 超时：原样放行。若 Decide 恰在其后到来，map 里已无该项，返回未知 id 错误。
 		dec = decision{action: actionForward}
 	}

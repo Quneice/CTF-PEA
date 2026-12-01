@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -350,4 +351,54 @@ func TestRequestForwardModifiedPathEdit(t *testing.T) {
 	if f.Request.URL.Host != "example.com" {
 		t.Fatalf("相对 URL 编辑不应改 host: %v", f.Request.URL)
 	}
+}
+
+func TestTimeoutNotifiesSubscribers(t *testing.T) {
+	ic := newTestIntercept(t, 20*time.Millisecond)
+	ch, cancel := ic.Subscribe()
+	defer cancel()
+	f := newReqFlow(t, http.MethodGet, "http://example.com/timeout-notify", nil)
+	done := make(chan struct{})
+	go func() {
+		ic.Request(f)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("超时后 flow 未放行")
+	}
+	// 超时驱逐把挂起项移出队列,必须通知订阅者刷新(SSE 才能移除幽灵条目)。
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatal("超时驱逐未通知订阅者")
+	}
+}
+
+func TestDecideSentinelErrors(t *testing.T) {
+	ic := newTestIntercept(t, 60*time.Second)
+	if err := ic.Decide("ghost", "forward", nil); !errors.Is(err, ErrUnknownPending) {
+		t.Fatalf("未知 id 应返回 ErrUnknownPending: %v", err)
+	}
+	if err := ic.Decide("ghost", "explode", nil); !errors.Is(err, ErrBadDecision) {
+		t.Fatalf("坏动作应返回 ErrBadDecision: %v", err)
+	}
+	f := newReqFlow(t, http.MethodGet, "http://example.com/sentinel", nil)
+	done := make(chan struct{})
+	go func() {
+		ic.Request(f)
+		close(done)
+	}()
+	entries := waitForPending(t, ic, 1)
+	if err := ic.Decide(entries[0].ID, "forward_modified", nil); !errors.Is(err, ErrBadDecision) {
+		t.Fatalf("forward_modified 缺 raw 应返回 ErrBadDecision: %v", err)
+	}
+	if err := ic.Decide(entries[0].ID, "forward_modified", []byte("not a request line")); !errors.Is(err, ErrBadDecision) {
+		t.Fatalf("raw 解析失败应返回 ErrBadDecision: %v", err)
+	}
+	if err := ic.Decide(entries[0].ID, "forward", nil); err != nil {
+		t.Fatalf("清理 decide: %v", err)
+	}
+	<-done
 }
