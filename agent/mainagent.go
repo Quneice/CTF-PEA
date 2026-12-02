@@ -130,13 +130,17 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
+	var scopeChecker ScopeChecker
 	if as != nil && taskID > 0 {
-		tools = EnforceToolScope(tools, as.ScopeChecker(taskID))
+		scopeChecker = as.ScopeChecker(taskID)
+		tools = EnforceToolScope(tools, scopeChecker)
 	}
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
-	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
+	sysBody := mainAgentSystem(goal, m.workDir, mainDir)
+	sysBody += reconContextBlock(scopeChecker) // 侦察工作台情报(session-fixed,缓存边界内)
+	system, boundary := deferredSystem(sysBody, def)
 	proxyAddr := m.proxyAddr
 	if m.proxyAddrFn != nil {
 		proxyAddr = m.proxyAddrFn()

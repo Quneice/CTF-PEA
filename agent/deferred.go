@@ -52,6 +52,7 @@ func hasGlobalPentestTools(names []string) bool {
 
 const pentestToolsPolicy = `<pentest-tools-policy>
 本会话已接入 CTF-PENTEST 专用渗透工具（available-deferred-tools 中以 pentest_ 开头的工具）。工具选择按目标形态决定，没有“必须先扫目录”的固定顺序：
+- 系统提示词中的 <recon-context> 是侦察工作台沉淀的情报（手动/AI 扫描结果）：优先复用其中的指纹/端口/子域/目录结论，不要对已覆盖目标重复扫描；需要完整明细或历史时用 get_recon_results 查询。
 - 资产面较大的授权目标：先用 pentest_web_fingerprint / pentest_subdomain_enum / pentest_port_scan 建立资产面，再根据线索决定是否目录枚举。
 - CTF、单页 Web、源码泄露、明确业务逻辑：优先直接请求首页、读取源码/JS/响应头、写脚本构造请求；目录枚举和端口扫描是可选的线索，不是必做步骤。
 - 扫描器结果只作线索；漏洞结论和利用必须用原始请求或脚本独立复现。共享 CTF 实例上看到其他选手的载荷、日志或 flag 文件时，可以用于理解思路，但必须独立构造并验证，不能把别人的产物当成自己的结论。

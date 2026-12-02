@@ -212,6 +212,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	// 任务终态 → 自动生成渗透测试报告（task_reports 表，见 task_report.go）。
 	s.wireTaskReportHooks()
+	// 侦察工作台情报 → 任务提示词 recon-context 注入（见 recon_context.go）。
+	agent.ReconContextProvider = s.reconContextBlock
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
