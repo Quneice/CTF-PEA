@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Radar, Trash2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Radar, Rocket, Trash2 } from 'lucide-react';
+import { api } from '@/lib/api';
 import { PENTEST_PANELS } from '@/components/pentest/panelRegistry';
 import { RECON_TOOLS, type ReconRecord } from '@/lib/reconTypes';
 import { usePentestJobEvents } from '@/lib/usePentestJobEvents';
@@ -16,6 +18,7 @@ export default function ReconWorkbenchPage() {
   const [toolId, setToolId] = useState(RECON_TOOLS[0].id);
   const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [launching, setLaunching] = useState(false);
 
   const { targets, records, loadTargets, loadRecords, remove } = useReconStore();
   const { detail, job, running, loadTool, runTool, loadJob, cancelJob } = usePentestToolsStore();
@@ -74,6 +77,43 @@ export default function ReconWorkbenchPage() {
   }
 
   const Panel = PENTEST_PANELS[toolId];
+  const navigate = useNavigate();
+  const selectedRecords = useMemo(
+    () => (selected ? records.filter((r) => r.target === selected) : records),
+    [records, selected],
+  );
+
+  // 一键发起:创建任务(goal 携带侦察摘要)+登记 scope,成功后跳任务页。
+  // scope 登记失败不阻塞跳转(任务仍可用,只是没有自动范围)。
+  async function launchTask() {
+    if (!selected || launching) return;
+    setLaunching(true);
+    try {
+      const goal = goalForTarget(selected, selectedRecords);
+      const created = await api<{ id: string }>('/api/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: `侦察: ${selected}`,
+          description: `对 ${selected} 的渗透测试（侦察工作台发起,情报随 goal 携带）`,
+          goal,
+        }),
+      });
+      const scope = scopeForTarget(selected);
+      if (created?.id && scope) {
+        try {
+          await api(`/api/tasks/${encodeURIComponent(created.id)}/scope`, {
+            method: 'POST',
+            body: JSON.stringify({ kind: scope.kind, value: scope.value, reason: '侦察工作台发起' }),
+          });
+        } catch (scopeErr) {
+          console.warn('scope 登记失败(任务已创建):', scopeErr);
+        }
+      }
+      navigate(`/tasks/${created?.id ?? ''}`);
+    } finally {
+      setLaunching(false);
+    }
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
@@ -162,6 +202,16 @@ export default function ReconWorkbenchPage() {
             <p className="truncate text-xs text-slate-400" title={selected ?? undefined}>
               {selected ?? '未选择目标（显示全部）'}
             </p>
+            <button
+              type="button"
+              aria-label="发起 AI 渗透任务"
+              disabled={!selected || launching}
+              onClick={() => void launchTask()}
+              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-2 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Rocket className="h-3.5 w-3.5" />
+              {launching ? '创建中…' : '发起 AI 渗透任务'}
+            </button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {records.length === 0 && <p className="p-2 text-xs text-slate-400">暂无记录。</p>}
@@ -251,4 +301,39 @@ function summaryPreview(record: ReconRecord): string {
     default:
       return record.tool_id;
   }
+}
+
+/** scopeForTarget 把归一化目标映射为 task_scope 的 {kind,value};解析失败返回 null。 */
+export function scopeForTarget(target: string): { kind: 'root_domain' | 'subdomain' | 'ip' | 'cidr'; value: string } | null {
+  const raw = target.trim();
+  if (!raw) return null;
+  // CIDR(不含协议头才可能含 '/')。
+  if (raw.includes('/') && !raw.includes('://')) return { kind: 'cidr', value: raw };
+  let host = raw;
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      host = new URL(raw).hostname;
+    } catch {
+      return null;
+    }
+  } else if (raw.includes('/') || /\s/.test(raw)) {
+    return null;
+  }
+  host = host.toLowerCase();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return { kind: 'ip', value: host };
+  // 朴素 eTLD+1:取最后两段(内网单标签域原样)。
+  const parts = host.split('.').filter(Boolean);
+  const value = parts.length > 2 ? parts.slice(-2).join('.') : host;
+  if (!value.includes('.')) return null;
+  return { kind: 'root_domain', value };
+}
+
+/** goalForTarget 生成携带侦察摘要的任务 goal(与提示词注入同风格)。 */
+function goalForTarget(target: string, records: ReconRecord[]): string {
+  const head = `对 ${target} 进行渗透测试。已有侦察情报（侦察工作台沉淀，优先复用、不要重复扫描）：`;
+  const lines = records
+    .map((r) => `# ${r.target}（${r.job_created_at.slice(0, 16).replace('T', ' ')}）\n${summaryPreview(r)}`)
+    .join('\n');
+  if (!lines) return `${head}\n（暂无记录）`;
+  return `${head}\n${lines}`;
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ReconWorkbenchPage from '../ReconWorkbenchPage';
 import { setApiBase, setApiToken } from '@/lib/api';
 import { usePentestToolsStore } from '@/stores/usePentestToolsStore';
@@ -49,8 +49,14 @@ const records = [
 ];
 
 function mockApi() {
-  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+  fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (init?.method === 'POST' && url === 'http://test.local/api/tasks') {
+      return Promise.resolve(jsonResponse(201, { id: '42', name: 'x', description: 'x', goal: 'x' }));
+    }
+    if (init?.method === 'POST' && url === 'http://test.local/api/tasks/42/scope') {
+      return Promise.resolve(jsonResponse(200, { task_id: 42 }));
+    }
     if (url === 'http://test.local/api/recon/targets') return Promise.resolve(jsonResponse(200, { targets }));
     if (url.includes('/api/recon/records?target=http%3A%2F%2Fa.example.com'))
       return Promise.resolve(jsonResponse(200, { records }));
@@ -60,6 +66,12 @@ function mockApi() {
     if (url.includes('/api/pentest-tools/tools')) return Promise.resolve(jsonResponse(200, { tools: [dirEnumTool] }));
     return Promise.reject(new TypeError('unexpected ' + url));
   });
+}
+
+function postBodies(): { url: string; body: Record<string, unknown> }[] {
+  return fetchMock.mock.calls
+    .filter(([, init]) => String(init?.method) === 'POST')
+    .map(([url, init]) => ({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> }));
 }
 
 beforeEach(() => {
@@ -111,5 +123,45 @@ describe('ReconWorkbenchPage(侦察工作台)', () => {
       </MemoryRouter>,
     );
     expect(await screen.findByLabelText('目标 URL')).toBeTruthy();
+  });
+
+  it('一键发起:创建任务(情报入 goal)、登记 scope、跳转任务页', async () => {
+    render(
+      <MemoryRouter initialEntries={['/recon']}>
+        <Routes>
+          <Route path="/recon" element={<ReconWorkbenchPage />} />
+          <Route path="/tasks/:id" element={<div>TASK-PAGE-42</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const item = await screen.findByText('http://a.example.com');
+    fireEvent.click(item);
+    const launch = await screen.findByRole('button', { name: '发起 AI 渗透任务' });
+    await new Promise((r) => setTimeout(r, 0)); // records 到位后按钮才可用
+    fireEvent.click(launch);
+    expect(await screen.findByText('TASK-PAGE-42')).toBeTruthy();
+
+    const posts = postBodies();
+    const create = posts.find((p) => p.url === 'http://test.local/api/tasks');
+    expect(create, '应有 POST /api/tasks').toBeTruthy();
+    expect(String(create!.body.goal)).toContain('侦察情报');
+    expect(String(create!.body.goal)).toContain('WordPress');
+    expect(create!.body.name).toBe('侦察: http://a.example.com');
+    const scope = posts.find((p) => p.url === 'http://test.local/api/tasks/42/scope');
+    expect(scope, '应有 POST /api/tasks/{id}/scope').toBeTruthy();
+    expect(scope!.body.kind).toBe('root_domain');
+    expect(scope!.body.value).toBe('example.com');
+    expect(scope!.body.reason).toBe('侦察工作台发起');
+  });
+
+  it('未选择目标时发起按钮禁用', async () => {
+    render(
+      <MemoryRouter>
+        <ReconWorkbenchPage />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('tab', { name: '目录枚举' });
+    const launch = screen.getByRole('button', { name: '发起 AI 渗透任务' });
+    expect((launch as HTMLButtonElement).disabled).toBe(true);
   });
 });

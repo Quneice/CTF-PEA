@@ -6,6 +6,7 @@
 
 ### 新增与改进
 
+- 侦察工作台（`/recon`，侧栏「侦察」）：把目录枚举、端口扫描、Web 指纹、子域名枚举、JS 接口提取、HTTP 响应头 6 个侦察工具集中到一个页面手动执行，结果按目标沉淀进主库 `recon_records`。server 后台每 15 秒从 sidecar 同步成功 job（手动 + AI 跑的都进同一份历史，首次运行回填已有记录）。后续 AI 渗透任务启动时按任务 scope 自动注入匹配目标的 `<recon-context>` 情报摘要（4KB 封顶、session-fixed 不破坏缓存），并新增 agent 工具 `get_recon_results` 供按需查询完整历史；工作台支持「发起 AI 渗透任务」一键建任务（情报随 goal 携带 + 自动登记 scope）。渗透工具目录页 6 张侦察卡片保留并追加「在工作台打开」跳转。设计：`docs/superpowers/specs/2026-12-02-recon-workbench-design.md`。
 - 侧边栏导航重构：核心解题入口保持平铺；渗透工具 14 个分类收进默认展开的可折叠组，子项直达 `/pentest-tools?category=<id>`（工具页按分类过滤并提供一键清除）；Agents/MCP/技能/工具/通知/拦截审批/日志/设置/命令/LLM 记录/同步/计划任务收进默认收起的「平台管理」组。分组展开状态持久化到 localStorage，侧栏图标态下折叠组收敛为组头直达链接。
 
 ### 变更
