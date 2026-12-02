@@ -2154,5 +2154,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
+		// get_recon_results：侦察工作台历史情报（规划时复用手动/AI 侦察结论,避免重复扫描）。
+		t.getReconResults(),
 	}
 }
