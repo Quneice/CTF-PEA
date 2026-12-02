@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import ReconWorkbenchPage from '../ReconWorkbenchPage';
+import { setApiBase, setApiToken } from '@/lib/api';
+import { usePentestToolsStore } from '@/stores/usePentestToolsStore';
+import { useReconStore } from '@/stores/useReconStore';
+
+// 侦察工作台页面契约:
+// - 6 个侦察工具 tab(目录枚举/端口扫描/Web 指纹/子域名枚举/JS 接口提取/HTTP 响应头)
+// - 目标列表来自 GET /api/recon/targets;点选后拉取该目标的 records 做情报汇总
+// - 默认 tab 渲染对应面板(dir-enum → 目标 URL 输入框)
+const fetchMock = vi.fn<typeof fetch>();
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+const dirEnumTool = {
+  id: 'pentest.scan.dir-enum',
+  name: '目录枚举',
+  category: 'pentest.scan',
+  version: '1.1.0',
+  description: '字典枚举网站目录与文件',
+  timeout_seconds: 600,
+  params: [
+    { name: 'target_url', type: 'str', required: true, description: '目标 URL' },
+    { name: 'dict_id', type: 'str', required: false, default: 'builtin', description: '字典 ID' },
+  ],
+};
+
+const targets = [
+  { target: 'http://a.example.com', root_domain: 'example.com', tools: 2, last_seen: '2026-12-02T10:00:00Z' },
+  { target: '192.168.1.0/24', tools: 1, last_seen: '2026-12-01T09:00:00Z' },
+];
+
+const records = [
+  {
+    id: 1,
+    job_id: 'j1',
+    tool_id: 'pentest.scan.web-fingerprint',
+    target: 'http://a.example.com',
+    root_domain: 'example.com',
+    params: {},
+    summary: { detected_cms: [{ cms_id: 'wordpress', name: 'WordPress', confidence: 0.9, source: 'builtin' }] },
+    job_created_at: '2026-12-02T10:00:00Z',
+  },
+];
+
+function mockApi() {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'http://test.local/api/recon/targets') return Promise.resolve(jsonResponse(200, { targets }));
+    if (url.includes('/api/recon/records?target=http%3A%2F%2Fa.example.com'))
+      return Promise.resolve(jsonResponse(200, { records }));
+    if (url.includes('/api/recon/records')) return Promise.resolve(jsonResponse(200, { records: [] }));
+    if (url.includes('/api/pentest-tools/tools/pentest.scan.dir-enum'))
+      return Promise.resolve(jsonResponse(200, dirEnumTool));
+    if (url.includes('/api/pentest-tools/tools')) return Promise.resolve(jsonResponse(200, { tools: [dirEnumTool] }));
+    return Promise.reject(new TypeError('unexpected ' + url));
+  });
+}
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', fetchMock);
+  fetchMock.mockReset();
+  mockApi();
+  setApiBase('http://test.local');
+  setApiToken(null);
+  usePentestToolsStore.getState().reset();
+  useReconStore.getState().reset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  usePentestToolsStore.getState().reset();
+  useReconStore.getState().reset();
+});
+
+describe('ReconWorkbenchPage(侦察工作台)', () => {
+  it('渲染 6 个侦察工具 tab', async () => {
+    render(
+      <MemoryRouter>
+        <ReconWorkbenchPage />
+      </MemoryRouter>,
+    );
+    for (const label of ['目录枚举', '端口扫描', 'Web 指纹', '子域名枚举', 'JS 接口提取', 'HTTP 响应头']) {
+      expect(await screen.findByRole('tab', { name: label }), `tab ${label}`).toBeTruthy();
+    }
+  });
+
+  it('目标列表点选后拉取该目标的情报汇总', async () => {
+    render(
+      <MemoryRouter>
+        <ReconWorkbenchPage />
+      </MemoryRouter>,
+    );
+    const item = await screen.findByText('http://a.example.com');
+    fireEvent.click(item);
+    // 预览行与 JSON 详情都含指纹名,断言至少一处渲染。
+    const hits = await screen.findAllByText(/WordPress/);
+    expect(hits.length).toBeGreaterThan(0);
+  });
+
+  it('默认渲染目录枚举面板的目标输入框', async () => {
+    render(
+      <MemoryRouter>
+        <ReconWorkbenchPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByLabelText('目标 URL')).toBeTruthy();
+  });
+});

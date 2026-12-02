@@ -42,6 +42,7 @@ const InterceptPage = lazy(() => import('@/pages/InterceptPage'));
 const InterceptAssetsPage = lazy(() => import('@/pages/InterceptAssetsPage'));
 const PentestToolsPage = lazy(() => import('@/pages/PentestToolsPage'));
 const PentestToolDetailPage = lazy(() => import('@/pages/PentestToolDetailPage'));
+const ReconWorkbenchPage = lazy(() => import('@/pages/ReconWorkbenchPage'));
 const NdayPage = lazy(() => import('@/pages/NdayPage'));
 
 /**
@@ -92,6 +93,7 @@ export default function AppRoutes() {
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/assets" element={<AssetsPage />} />
+        <Route path="/recon" element={<ReconWorkbenchPage />} />
         <Route path="/traffic" element={<TrafficPage />} />
         <Route path="/http-intercept" element={<HttpInterceptPage />} />
         <Route path="/repeater" element={<RepeaterPage />} />

@@ -11,6 +11,7 @@ const STATIC_TITLES: Record<string, string> = {
   '/chat': '对话',
   '/tasks': '任务',
   '/assets': '资产',
+  '/recon': '侦察工作台',
   '/traffic': '流量',
   '/repeater': '重放器',
   '/commands': '命令',
