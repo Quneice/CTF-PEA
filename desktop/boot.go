@@ -115,6 +115,8 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 				log.Printf("[desktop] 渗透工具 MCP 注册失败: %v", err)
 			}
 			ensureCancel()
+			// 侦察工作台：后台把 sidecar 侦察 job 同步进主库 recon_records。
+			srv.StartReconSync()
 		}
 	}
 
