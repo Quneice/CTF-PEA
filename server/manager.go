@@ -16,13 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Quneice/CTF-PEA/agent"
 	pgdb "github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/enrich"
 	"github.com/Quneice/CTF-PEA/guard"
 	"github.com/Quneice/CTF-PEA/intercept"
 	"github.com/Quneice/CTF-PEA/traffic"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Task is one engagement: a description + goal + its own exploration store,
@@ -277,6 +277,10 @@ type Manager struct {
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
+
+	// OnTaskTerminal 在任务首次写入终态（won=true）时被异步调用；由 Server
+	// 装配（自动生成渗透测试报告）。won=false 的重复终态写入不触发。
+	OnTaskTerminal func(taskID int64, status string)
 
 	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
@@ -1982,6 +1986,11 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	active, started, won, err := m.pg.SetTerminalStatusGuardedReasonRuntime(n, status, reason)
 	if err != nil || !won {
 		return won, err
+	}
+	// 终态首写成功：异步通知装配方（自动生成渗透测试报告等）。回调自身
+	// goroutine 执行，不阻塞终态提交与内存镜像。
+	if m.OnTaskTerminal != nil {
+		go m.OnTaskTerminal(n, status)
 	}
 	// Mirror the committed terminal transition before any optional hydration.
 	// This keeps the in-memory clock stopped even if GetTask later fails.

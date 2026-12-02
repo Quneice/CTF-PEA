@@ -210,6 +210,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Fatalf("[auth] load HTTP Basic Auth: %v", err)
 		}
 	}
+	// 任务终态 → 自动生成渗透测试报告（task_reports 表，见 task_report.go）。
+	s.wireTaskReportHooks()
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
@@ -1088,6 +1090,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/proxy-pool/{id}/activate", s.activateProxyPool)
 	mux.HandleFunc("POST /api/tasks/{id}/proxy/test", s.testTaskProxy)
 	mux.HandleFunc("GET /api/report", s.getReport)
+	mux.HandleFunc("POST /api/tasks/{id}/report/generate", s.postGenerateTaskReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // 方式1 文件上传:落到会话/任务工作目录 uploads/
@@ -4554,8 +4557,50 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 	}
 }
 
+// getReport 任务报告三态：存储 done → 返回内容；generating → JSON 状态；
+// 无记录/failed → 现算模板回退（旧任务/运行中任务保持可用）。
+// download=1 时加 attachment 头（文件名 渗透测试报告-<任务>-<时间>.md）。
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	taskQ := r.URL.Query().Get("task")
+	download := r.URL.Query().Get("download") == "1"
+
+	if n, err := strconv.ParseInt(strings.TrimSpace(taskQ), 10, 64); err == nil {
+		pt, err := s.m.pg.GetTask(n)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if pt == nil {
+			writeErr(w, 404, "task not found")
+			return
+		}
+		filename := report.TaskReportFilename(pt.Name, time.Now())
+		if rep, err := s.m.pg.GetTaskReport(n); err == nil && rep != nil {
+			switch {
+			case rep.Status == "generating":
+				writeJSON(w, 200, map[string]any{"status": "generating"})
+				return
+			case rep.Status == "done" && strings.TrimSpace(rep.Content) != "":
+				s.serveTaskReportMarkdown(w, download, filename, rep.Content)
+				return
+			}
+		}
+		// 回退：现算模板（不含 LLM 摘要），旧任务/failed 重试前保持可用。
+		findings, cov, intel := s.assembleTaskReportFacts(n, pt.ExplorationID)
+		md := report.TaskReportMarkdown(report.TaskReportInput{
+			TaskName: pt.Name, Category: pt.CategoryName, Goal: pt.Goal,
+			Status: pt.Status, CreatedAt: pt.CreatedAt,
+			CompletedAt: unixTime(pt.CompletedAt), FirstRunAt: unixTime(pt.FirstRunAt),
+			RunSeconds: pt.ActiveRunSeconds, StopReason: pt.StopReason,
+			Findings: findings, Coverage: cov, Intelligence: intel,
+			GeneratedAt: time.Now(),
+		})
+		s.serveTaskReportMarkdown(w, download, filename, md)
+		return
+	}
+
+	// 非数字 task 参数（如 active）：沿用旧的内存任务现算路径。
+	t := s.m.ResolveTask(taskQ)
 	if t == nil {
 		writeErr(w, 404, "no active task")
 		return

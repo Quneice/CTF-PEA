@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/intercept"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // Opt-in model regression: sends synthetic review inputs only, never executes

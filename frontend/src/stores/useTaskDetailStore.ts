@@ -30,6 +30,10 @@ export interface MainSession {
 
 export interface TaskFinding {
   id: string;
+  /** 独立 findings 表记录 id(server FindingDTO finding_id);空=无记录,不可编辑处置状态 */
+  findingId: string;
+  /** 继承自关联任务的漏洞组为只读 */
+  inherited: boolean;
   vulnclass: string;
   name: string;
   severity: string;
@@ -56,6 +60,8 @@ interface RawOverview {
 
 interface RawFinding {
   id?: string;
+  finding_id?: string;
+  inherited?: boolean;
   vulnclass?: string;
   name?: string;
   severity?: string;
@@ -74,6 +80,8 @@ interface TaskDetailState {
   error: string | null;
   open: (id: string) => Promise<void>;
   control: (action: "pause" | "resume") => Promise<boolean>;
+  /** 处置状态 PATCH 成功后就地更新对应行(按节点 id),无需重新拉接口 */
+  updateFindingStatus: (nodeId: string, status: string) => void;
   close: () => void;
 }
 
@@ -106,6 +114,8 @@ function mapOverview(t: RawOverview): TaskOverview {
 function mapFinding(f: RawFinding): TaskFinding {
   return {
     id: f.id ?? "",
+    findingId: f.finding_id ?? "",
+    inherited: f.inherited ?? false,
     vulnclass: f.vulnclass ?? "",
     name: f.name || f.vulnclass || "未命名漏洞",
     severity: f.severity ?? "low",
@@ -160,6 +170,12 @@ export const useTaskDetailStore = create<TaskDetailState>()((set, get) => ({
       set({ error: e instanceof ApiError ? e.message : "操作失败" });
       return false;
     }
+  },
+
+  updateFindingStatus: (nodeId, status) => {
+    set((s) => ({
+      findings: s.findings.map((f) => (f.id === nodeId ? { ...f, status } : f)),
+    }));
   },
 
   close: () => set({ taskId: null, overview: null, sessions: [], currentSession: 0, findings: [] }),

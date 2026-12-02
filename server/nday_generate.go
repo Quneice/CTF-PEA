@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Quneice/CTF-PEA/llmrec"
 	ndaylib "github.com/Quneice/CTF-PEA/nday"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // startNdayGeneration queues one async generation. Only one may run at a time;

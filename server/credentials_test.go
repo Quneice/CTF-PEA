@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/llmrec"
-	"github.com/Autumn-27/norma/llm"
 )
 
 type credentialServerProvider struct {

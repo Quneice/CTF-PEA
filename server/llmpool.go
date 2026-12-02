@@ -5,11 +5,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
-	"github.com/Quneice/CTF-PEA/llmrec"
 	"github.com/Quneice/CTF-PEA/llmpool"
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Quneice/CTF-PEA/llmrec"
 )
 
 // LLM 轮询(故障转移)的服务端接线。设计见 docs/LLM轮询设计.md：

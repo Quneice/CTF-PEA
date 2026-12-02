@@ -11,11 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/intercept"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // isFKViolation reports whether err is a foreign-key violation (SQLite 787 /

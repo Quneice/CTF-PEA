@@ -357,8 +357,8 @@ type FindingDTO struct {
 	ID                   string `json:"id"`
 	FindingID            string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass            string `json:"vulnclass"`
-	Name                 string `json:"name,omitempty"` // 漏洞名称;为空时前端回退展示 vulnclass
-	Severity             string `json:"severity"`       // critical | high | medium | low
+	Name                 string `json:"name,omitempty"`          // 漏洞名称;为空时前端回退展示 vulnclass
+	Severity             string `json:"severity"`                // critical | high | medium | low
 	Confidence           string `json:"confidence,omitempty"`    // confirmed | likely | suspected
 	EvidenceType         string `json:"evidence_type,omitempty"` // output | time | oob | error | other
 	Endpoint             string `json:"endpoint,omitempty"`
@@ -420,7 +420,7 @@ func assetLabel(a *db.Asset) string {
 // findingPayload mirrors the JSON written by the worker's report_finding tool
 // (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
 type findingPayload struct {
-	VulnClass string          `json:"vulnclass"`
+	VulnClass    string          `json:"vulnclass"`
 	Name         string          `json:"name"`
 	Severity     string          `json:"severity"`
 	Confidence   string          `json:"confidence"`

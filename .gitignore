@@ -63,3 +63,6 @@ Thumbs.db
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+
+# 外部 sqlmap（用户本机安装，不提交）
+build/bin/sqlmap/

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Quneice/CTF-PEA/agent"
-	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 type scriptedLLMProvider struct {

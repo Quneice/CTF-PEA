@@ -1,7 +1,6 @@
 package server
 
 import (
-	"runtime"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -15,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"

@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/intercept"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 type findingCaseRequest struct {

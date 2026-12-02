@@ -1329,3 +1329,16 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     duration_ms INTEGER NOT NULL DEFAULT 0,
     created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 任务级渗透测试报告:任务进入终态后自动生成(见 server/task_report.go),
+-- 存储完整 Markdown 与生成状态;任务硬删时级联清理。
+CREATE TABLE IF NOT EXISTS task_reports (
+    task_id    INTEGER PRIMARY KEY
+               REFERENCES tasks(id) ON DELETE CASCADE,
+    status     TEXT NOT NULL DEFAULT 'generating',
+    content    TEXT NOT NULL DEFAULT '',
+    generator  TEXT NOT NULL DEFAULT '',
+    error      TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

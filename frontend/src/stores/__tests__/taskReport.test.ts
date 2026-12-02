@@ -51,3 +51,46 @@ describe("useTaskReportStore.load(报告拉取)", () => {
     expect(useTaskReportStore.getState().error).toBeTruthy();
   });
 });
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+describe("报告生成中与手动重新生成", () => {
+  afterEach(() => {
+    useTaskReportStore.getState().reset();
+  });
+
+  it("load 遇 {status:generating} → generating=true 并轮询到 markdown", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { status: "generating" }))
+      .mockResolvedValueOnce(textResponse(200, "# 生成好的报告"));
+    await useTaskReportStore.getState().load("7");
+    expect(useTaskReportStore.getState().generating).toBe(true);
+    await vi.waitFor(() => {
+      expect(useTaskReportStore.getState().generating).toBe(false);
+    });
+    expect(useTaskReportStore.getState().text).toBe("# 生成好的报告");
+  });
+
+  it("generate() POST /api/tasks/{id}/report/generate 并轮询取回结果", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { status: "generating" }))
+      .mockResolvedValueOnce(textResponse(200, "# 重新生成的报告"));
+    await useTaskReportStore.getState().generate("7");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("/api/tasks/7/report/generate");
+    expect((init as RequestInit).method).toBe("POST");
+    await vi.waitFor(() => {
+      expect(useTaskReportStore.getState().text).toBe("# 重新生成的报告");
+    });
+  });
+
+  it("generate() 409 → error 提示且不轮询", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(409, { error: "任务尚未结束；报告将在任务结束后自动生成" }));
+    await useTaskReportStore.getState().generate("7");
+    const s = useTaskReportStore.getState();
+    expect(s.error).toContain("任务尚未结束");
+    expect(fetchMock.mock.calls.length).toBe(1);
+  });
+});

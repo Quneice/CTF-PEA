@@ -14,6 +14,14 @@ export function BootState() {
   return window['go']['main']['App']['BootState']();
 }
 
+export function BrowserDetect() {
+  return window['go']['main']['App']['BrowserDetect']();
+}
+
+export function BrowserLaunch(arg1) {
+  return window['go']['main']['App']['BrowserLaunch'](arg1);
+}
+
 export function SelectDirectory(arg1, arg2) {
   return window['go']['main']['App']['SelectDirectory'](arg1, arg2);
 }

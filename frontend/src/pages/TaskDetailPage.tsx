@@ -116,7 +116,7 @@ export default function TaskDetailPage() {
       {/* 激活面板(lazy 注册,统一 taskId 入参) */}
       <div className="min-h-0 flex-1 overflow-auto p-2">
         <Suspense fallback={<div className="py-16 text-center text-sm text-slate-500">加载中…</div>}>
-          <activeEntry.component taskId={id} />
+          <activeEntry.component taskId={id} terminal={terminal} />
         </Suspense>
       </div>
     </div>

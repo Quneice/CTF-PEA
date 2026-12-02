@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	ndaylib "github.com/Quneice/CTF-PEA/nday"
 	"github.com/Autumn-27/norma/llm"
+	ndaylib "github.com/Quneice/CTF-PEA/nday"
 )
 
 const serverTestPoc = `#!/usr/bin/env python3

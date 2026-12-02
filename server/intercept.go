@@ -14,12 +14,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/guard"
 	"github.com/Quneice/CTF-PEA/intercept"
 	"github.com/Quneice/CTF-PEA/intercept/jev"
 	"github.com/Quneice/CTF-PEA/llmrec"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // judgeWorkerLane is the usage-ledger "worker" label for intercept fallback-judge

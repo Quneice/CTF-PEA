@@ -19,9 +19,10 @@ import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
  * 外壳约定:`?tab=<key>` 双向同步;未知 key 回退 sessions。
  */
 
-/** 每个 tab 组件统一收 taskId(详情页路由参数),自取数据。 */
+/** 每个 tab 组件统一收 taskId(详情页路由参数),自取数据。terminal 仅终态任务为 true(报告 tab 用于启用「重新生成」)。 */
 export interface TaskTabProps {
   taskId: string;
+  terminal?: boolean;
 }
 
 export type TaskTabComponent = LazyExoticComponent<ComponentType<TaskTabProps>>;

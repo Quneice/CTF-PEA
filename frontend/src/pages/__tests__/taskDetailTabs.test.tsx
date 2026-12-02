@@ -126,7 +126,7 @@ describe("TaskDetailPage 外壳(?tab= 同步)", () => {
     expect(screen.getByRole("tab", { name: "会话" }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("?tab=report → 报告 tab:markdown 渲染 + 复制/另存入口,tab 条 13 项齐全", async () => {
+  it("?tab=report → 报告 tab:markdown 渲染 + 复制/下载入口,tab 条 13 项齐全", async () => {
     renderDetail("/tasks/7?tab=report");
     expect(await screen.findByRole("tab", { name: "报告" }).then((el) => el.getAttribute("aria-selected"))).toBe(
       "true",
@@ -134,7 +134,9 @@ describe("TaskDetailPage 外壳(?tab= 同步)", () => {
     expect(screen.getAllByRole("tab")).toHaveLength(13);
     expect(await screen.findByText("渗透测试报告(Markdown)")).toBeTruthy();
     expect(await screen.findByText("复制")).toBeTruthy();
-    expect(screen.getByText("另存")).toBeTruthy();
+    // 终态任务提供「下载 .md」(download=1 attachment);非终态不显示「重新生成」
+    expect(screen.getByRole("button", { name: "下载 .md" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重新生成" })).toBeNull();
     // markdown 原文按标题渲染
     expect(screen.getByText("渗透测试报告")).toBeTruthy();
   });

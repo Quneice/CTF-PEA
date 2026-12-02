@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Quneice/CTF-PEA/intercept"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
 type findingReviewDecision struct {
