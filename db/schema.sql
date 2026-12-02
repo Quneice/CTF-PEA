@@ -1342,3 +1342,21 @@ CREATE TABLE IF NOT EXISTS task_reports (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 侦察工作台情报:主程序后台同步器把 sidecar 已完成的侦察 job(6 工具白名单,
+-- 见 server/recon_normalize.go)归一化后按 job_id 幂等落库(见 server/recon_sync.go),
+-- 供工作台目标视图、任务提示词 recon-context 注入与 get_recon_results 查询。
+CREATE TABLE IF NOT EXISTS recon_records (
+    id             INTEGER PRIMARY KEY,
+    job_id         TEXT NOT NULL UNIQUE,
+    tool_id        TEXT NOT NULL,
+    target         TEXT NOT NULL,
+    root_domain    TEXT NOT NULL DEFAULT '',
+    params_json    TEXT NOT NULL DEFAULT '{}',
+    summary_json   TEXT NOT NULL DEFAULT '{}',
+    stdout_tail    TEXT NOT NULL DEFAULT '',
+    job_created_at TEXT NOT NULL DEFAULT '',
+    ingested_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_recon_target ON recon_records(target);
+CREATE INDEX IF NOT EXISTS idx_recon_tool_time ON recon_records(tool_id, job_created_at);
