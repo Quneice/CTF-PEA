@@ -15,10 +15,13 @@ interface ReconState {
   loadTargets: () => Promise<void>;
   /** 拉取某目标(可空=不过滤)的归一化记录。 */
   loadRecords: (target?: string) => Promise<void>;
-  /** 删除一条记录(job_id)并刷新目标列表。 */
+  /** 删除一条记录(job_id)并刷新目标列表与当前记录列表。 */
   remove: (jobId: string) => Promise<void>;
   reset: () => void;
 }
+
+// 最近一次 loadRecords 的过滤目标,remove 后按它刷新记录列表(模块级,store 单例)。
+let lastTarget: string | undefined;
 
 export const useReconStore = create<ReconState>()((set, get) => ({
   targets: [],
@@ -36,6 +39,7 @@ export const useReconStore = create<ReconState>()((set, get) => ({
   },
 
   loadRecords: async (target) => {
+    lastTarget = target;
     set({ loading: true });
     try {
       const query = target ? `?target=${encodeURIComponent(target)}` : '';
@@ -49,12 +53,15 @@ export const useReconStore = create<ReconState>()((set, get) => ({
   remove: async (jobId) => {
     try {
       await api(`/api/recon/records/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
-      await get().loadTargets();
+      await Promise.all([get().loadTargets(), get().loadRecords(lastTarget)]);
       set({ error: null });
     } catch (error) {
       set({ error: errorMessage(error, '删除失败') });
     }
   },
 
-  reset: () => set({ targets: [], records: [], loading: false, error: null }),
+  reset: () => {
+    lastTarget = undefined;
+    set({ targets: [], records: [], loading: false, error: null });
+  },
 }));

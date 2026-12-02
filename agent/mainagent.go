@@ -139,7 +139,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
 	sysBody := mainAgentSystem(goal, m.workDir, mainDir)
-	sysBody += reconContextBlock(scopeChecker) // 侦察工作台情报(session-fixed,缓存边界内)
+	sysBody += reconContextBlock(scopeChecker, taskID) // 侦察工作台情报(session-fixed,缓存边界内)
 	system, boundary := deferredSystem(sysBody, def)
 	proxyAddr := m.proxyAddr
 	if m.proxyAddrFn != nil {

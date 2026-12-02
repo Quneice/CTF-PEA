@@ -123,6 +123,17 @@ func TestReconStoreUpsertListDelete(t *testing.T) {
 	if len(rows) != 1 || rows[0].JobID != "job-1" {
 		t.Fatalf("Delete 后剩余不符: %+v", rows)
 	}
+
+	// 墓碑：Delete 过的 job 标记为已删除（同步器据此跳过,防止复活）；重复 Delete 幂等。
+	if deleted, err := rs.IsDeleted("job-2"); err != nil || !deleted {
+		t.Fatalf("IsDeleted(job-2)=%v err=%v, want true", deleted, err)
+	}
+	if err := rs.Delete("job-2"); err != nil {
+		t.Fatalf("重复 Delete 应幂等: %v", err)
+	}
+	if deleted, err := rs.IsDeleted("job-1"); err != nil || deleted {
+		t.Fatalf("IsDeleted(job-1)=%v err=%v, want false", deleted, err)
+	}
 }
 
 // TestAssetStoreReconAccessor 保证 agent 侧 t.as.Recon() 可达。

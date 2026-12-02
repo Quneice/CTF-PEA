@@ -61,7 +61,7 @@ describe("useReconStore(侦察情报库)", () => {
     expect(useReconStore.getState().records[0].summary.total).toBe(1);
   });
 
-  it("remove:DELETE /api/recon/records/{job_id} 后刷新列表", async () => {
+  it("remove:DELETE 记录后刷新目标列表与当前记录列表", async () => {
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
       if (url === `${BASE}/api/recon/records/j1` && fetchMock.mock.calls.length === 1) {
@@ -71,8 +71,21 @@ describe("useReconStore(侦察情报库)", () => {
       if (url.startsWith(`${BASE}/api/recon/records`)) return Promise.resolve(jsonResponse(200, { records: [] }));
       return Promise.reject(new TypeError("unexpected " + url));
     });
+    // 先建立当前过滤目标（remove 应按它刷新 records）。
+    await useReconStore.getState().loadRecords("http://a.example.com");
+    fetchMock.mockClear();
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${BASE}/api/recon/records/j1`) return Promise.resolve(jsonResponse(200, { deleted: true }));
+      if (url === `${BASE}/api/recon/targets`) return Promise.resolve(jsonResponse(200, { targets: [] }));
+      if (url.startsWith(`${BASE}/api/recon/records`)) return Promise.resolve(jsonResponse(200, { records: [] }));
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
     await useReconStore.getState().remove("j1");
-    expect(calls()[0]).toBe(`${BASE}/api/recon/records/j1`);
+    expect(calls().some((u) => u === `${BASE}/api/recon/records/j1`)).toBe(true);
     expect(calls().some((u) => u === `${BASE}/api/recon/targets`)).toBe(true);
+    expect(
+      calls().some((u) => u === `${BASE}/api/recon/records?target=${encodeURIComponent("http://a.example.com")}`),
+    ).toBe(true);
   });
 });

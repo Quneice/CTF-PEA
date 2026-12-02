@@ -105,6 +105,13 @@ func (s *Server) reconSyncOnce() error {
 		if exists {
 			continue
 		}
+		deleted, err := rs.IsDeleted(j.ID)
+		if err != nil {
+			return err
+		}
+		if deleted {
+			continue // 用户删过的记录不复活
+		}
 		target, root, summary, ok := normalizeRecon(j.ToolID, j.Params, j.Data)
 		if !ok {
 			continue

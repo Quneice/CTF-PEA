@@ -107,6 +107,18 @@ func TestReconSyncOnce(t *testing.T) {
 	if len(recs2) != 2 {
 		t.Fatalf("二次同步后 want 仍 2 条, got %d", len(recs2))
 	}
+
+	// 用户删除 j1（写墓碑）→ 下一拍同步不得复活。
+	if err := rs.Delete("j1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconSyncOnce(); err != nil {
+		t.Fatalf("删除后 reconSyncOnce: %v", err)
+	}
+	recs3, _ := rs.List("", "", 100)
+	if len(recs3) != 1 || recs3[0].JobID != "j2" {
+		t.Fatalf("墓碑未生效, j1 复活: %+v", recs3)
+	}
 }
 
 func TestReconSyncOnceServerError(t *testing.T) {

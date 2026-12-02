@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import ReconWorkbenchPage from '../ReconWorkbenchPage';
+import ReconWorkbenchPage, { scopeForTarget } from '../ReconWorkbenchPage';
 import { setApiBase, setApiToken } from '@/lib/api';
 import { usePentestToolsStore } from '@/stores/usePentestToolsStore';
 import { useReconStore } from '@/stores/useReconStore';
@@ -125,6 +125,22 @@ describe('ReconWorkbenchPage(侦察工作台)', () => {
     expect(await screen.findByLabelText('目标 URL')).toBeTruthy();
   });
 
+  it('选中目标后面板预填该目标', async () => {
+    render(
+      <MemoryRouter>
+        <ReconWorkbenchPage />
+      </MemoryRouter>,
+    );
+    const input = await screen.findByLabelText('目标 URL');
+    expect((input as HTMLInputElement).value).toBe('');
+    const item = await screen.findByText('http://a.example.com');
+    fireEvent.click(item);
+    // key 重挂载后 initialTarget 生效。
+    expect(await screen.findByLabelText('目标 URL')).toBeTruthy();
+    const prefilled = screen.getByLabelText('目标 URL') as HTMLInputElement;
+    expect(prefilled.value).toBe('http://a.example.com');
+  });
+
   it('一键发起:创建任务(情报入 goal)、登记 scope、跳转任务页', async () => {
     render(
       <MemoryRouter initialEntries={['/recon']}>
@@ -149,8 +165,9 @@ describe('ReconWorkbenchPage(侦察工作台)', () => {
     expect(create!.body.name).toBe('侦察: http://a.example.com');
     const scope = posts.find((p) => p.url === 'http://test.local/api/tasks/42/scope');
     expect(scope, '应有 POST /api/tasks/{id}/scope').toBeTruthy();
-    expect(scope!.body.kind).toBe('root_domain');
-    expect(scope!.body.value).toBe('example.com');
+    // a.example.com 三段域名 → subdomain(精确主机,宁窄勿宽)。
+    expect(scope!.body.kind).toBe('subdomain');
+    expect(scope!.body.value).toBe('a.example.com');
     expect(scope!.body.reason).toBe('侦察工作台发起');
   });
 
@@ -163,5 +180,22 @@ describe('ReconWorkbenchPage(侦察工作台)', () => {
     await screen.findByRole('tab', { name: '目录枚举' });
     const launch = screen.getByRole('button', { name: '发起 AI 渗透任务' });
     expect((launch as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('scopeForTarget(授权边界映射)', () => {
+  it('两段域名 → root_domain；三段以上 → subdomain(精确主机,防 eTLD+1 误扩)', () => {
+    expect(scopeForTarget('example.com')).toEqual({ kind: 'root_domain', value: 'example.com' });
+    expect(scopeForTarget('app.example.com')).toEqual({ kind: 'subdomain', value: 'app.example.com' });
+    // 朴素 last-two-labels 会把 site.co.uk 映射成 root_domain co.uk——绝不允许。
+    expect(scopeForTarget('http://site.co.uk')).toEqual({ kind: 'subdomain', value: 'site.co.uk' });
+  });
+
+  it('IP/CIDR/URL/IP-URL 各归其类;单标签返回 null', () => {
+    expect(scopeForTarget('192.168.1.10')).toEqual({ kind: 'ip', value: '192.168.1.10' });
+    expect(scopeForTarget('10.0.0.0/24')).toEqual({ kind: 'cidr', value: '10.0.0.0/24' });
+    expect(scopeForTarget('http://1.2.3.4:8080/x')).toEqual({ kind: 'ip', value: '1.2.3.4' });
+    expect(scopeForTarget('localhost')).toBeNull();
+    expect(scopeForTarget('')).toBeNull();
   });
 });

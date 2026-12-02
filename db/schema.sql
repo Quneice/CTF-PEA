@@ -1360,3 +1360,9 @@ CREATE TABLE IF NOT EXISTS recon_records (
 );
 CREATE INDEX IF NOT EXISTS idx_recon_target ON recon_records(target);
 CREATE INDEX IF NOT EXISTS idx_recon_tool_time ON recon_records(tool_id, job_created_at);
+
+-- 删除墓碑:用户删掉的侦察记录,后台同步器据此跳过同 job 的重复入库(防复活)。
+CREATE TABLE IF NOT EXISTS recon_tombstones (
+    job_id     TEXT PRIMARY KEY,
+    deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

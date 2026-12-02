@@ -23,12 +23,15 @@ export default function ReconWorkbenchPage() {
   const { targets, records, loadTargets, loadRecords, remove } = useReconStore();
   const { detail, job, running, loadTool, runTool, loadJob, cancelJob } = usePentestToolsStore();
 
-  // 目标列表轮询(10s);选中目标变化时拉取对应记录。
+  // 目标列表+当前记录轮询(10s,覆盖后台同步器的入库延迟)。
   useEffect(() => {
     void loadTargets();
-    const timer = setInterval(() => void loadTargets(), 10_000);
+    const timer = setInterval(() => {
+      void loadTargets();
+      void loadRecords(selected ?? undefined);
+    }, 10_000);
     return () => clearInterval(timer);
-  }, [loadTargets]);
+  }, [loadTargets, loadRecords, selected]);
 
   useEffect(() => {
     void loadRecords(selected ?? undefined);
@@ -110,6 +113,9 @@ export default function ReconWorkbenchPage() {
         }
       }
       navigate(`/tasks/${created?.id ?? ''}`);
+    } catch (launchErr) {
+      console.error('发起任务失败:', launchErr);
+      alert(launchErr instanceof Error && launchErr.message ? `发起任务失败：${launchErr.message}` : '发起任务失败，请稍后重试');
     } finally {
       setLaunching(false);
     }
@@ -321,11 +327,12 @@ export function scopeForTarget(target: string): { kind: 'root_domain' | 'subdoma
   }
   host = host.toLowerCase();
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return { kind: 'ip', value: host };
-  // 朴素 eTLD+1:取最后两段(内网单标签域原样)。
+  // 域名映射：两段 → root_domain；三段以上 → subdomain(精确主机)。前端没有
+  // publicsuffix,朴素取后两段会把 site.co.uk 误扩成 root_domain co.uk——宁窄勿宽。
   const parts = host.split('.').filter(Boolean);
-  const value = parts.length > 2 ? parts.slice(-2).join('.') : host;
-  if (!value.includes('.')) return null;
-  return { kind: 'root_domain', value };
+  if (parts.length === 2) return { kind: 'root_domain', value: host };
+  if (parts.length > 2) return { kind: 'subdomain', value: host };
+  return null;
 }
 
 /** goalForTarget 生成携带侦察摘要的任务 goal(与提示词注入同风格)。 */

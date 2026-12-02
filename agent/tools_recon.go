@@ -46,9 +46,26 @@ func (t *ToolSet) getReconResults() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("查询失败: " + err.Error()), nil
 			}
+			// 投影：不返回 stdout_tail(原始响应头含 Cookie 等凭据,红线)、id/ingested_at(无模型价值)。
+			type reconRow struct {
+				JobID        string         `json:"job_id"`
+				ToolID       string         `json:"tool_id"`
+				Target       string         `json:"target"`
+				RootDomain   string         `json:"root_domain,omitempty"`
+				Params       map[string]any `json:"params,omitempty"`
+				Summary      map[string]any `json:"summary"`
+				JobCreatedAt string         `json:"job_created_at"`
+			}
+			rows := make([]reconRow, 0, len(records))
+			for _, r := range records {
+				rows = append(rows, reconRow{
+					JobID: r.JobID, ToolID: r.ToolID, Target: r.Target, RootDomain: r.RootDomain,
+					Params: r.Params, Summary: r.Summary, JobCreatedAt: r.JobCreatedAt,
+				})
+			}
 			return jsonResult(map[string]any{
-				"count":   len(records),
-				"records": records,
+				"count":   len(rows),
+				"records": rows,
 			})
 		},
 	)

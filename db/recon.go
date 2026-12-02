@@ -164,8 +164,25 @@ ORDER BY MAX(job_created_at) DESC`)
 	return out, rows.Err()
 }
 
-// Delete 按 job_id 删除一条记录；目标不存在不算错误。
+// Delete 按 job_id 删除记录并写入墓碑：后台同步器据此跳过同一 sidecar job 的
+// 重复入库（否则用户删掉的记录会在下一拍被 job 列表复活）。重复删除幂等。
 func (s *ReconStore) Delete(jobID string) error {
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO recon_tombstones (job_id) VALUES (?1)`, jobID); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM recon_records WHERE job_id = ?1`, jobID)
 	return err
+}
+
+// IsDeleted 报告该 job 是否被用户显式删除过（同步器入库前的跳过检查）。
+func (s *ReconStore) IsDeleted(jobID string) (bool, error) {
+	var one int
+	err := s.db.QueryRow(`SELECT 1 FROM recon_tombstones WHERE job_id = ?1`, jobID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }

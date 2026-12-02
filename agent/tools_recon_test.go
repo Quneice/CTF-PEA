@@ -88,6 +88,31 @@ func TestGetReconResultsQueries(t *testing.T) {
 	if out["count"] != 1.0 {
 		t.Fatalf("limit 失效: %v", out["count"])
 	}
+
+	// 红线:stdout_tail 含原始响应头(Cookie 等凭据),不得进入返回值。
+	if err := rs.Upsert(&db.ReconRecord{
+		JobID: "j4", ToolID: "web.http_headers", Target: "http://c.example.com",
+		Summary:      map[string]any{"status_code": 200.0},
+		StdoutTail:   "Set-Cookie: session=secret123\r\nServer: nginx",
+		JobCreatedAt: "2026-12-02T13:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = callReconTool(t, ts, map[string]any{"target": "http://c.example.com"})
+	recs, ok := out["records"].([]any)
+	if !ok {
+		t.Fatalf("records 缺失: %+v", out)
+	}
+	if len(recs) != 1 {
+		t.Fatalf("target 过滤 want 1, got %d", len(recs))
+	}
+	row := recs[0].(map[string]any)
+	if _, has := row["stdout_tail"]; has {
+		t.Fatalf("stdout_tail 含原始凭据,不得返回: %+v", row)
+	}
+	if _, has := row["summary"]; !has {
+		t.Fatalf("summary 应保留: %+v", row)
+	}
 }
 
 func TestGetReconResultsUnavailableWithoutStore(t *testing.T) {
