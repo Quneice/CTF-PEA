@@ -975,6 +975,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
 	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
 
+	// recon workbench（侦察工作台情报库）
+	mux.HandleFunc("GET /api/recon/targets", s.reconTargets)
+	mux.HandleFunc("GET /api/recon/records", s.reconRecords)
+	mux.HandleFunc("DELETE /api/recon/records/{job_id}", s.reconRecordDelete)
+
 	// company system
 	mux.HandleFunc("GET /api/companies", s.listCompanies)
 	mux.HandleFunc("POST /api/companies", s.createCompany)
