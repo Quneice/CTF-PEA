@@ -22,7 +22,7 @@ func (fOfa) Name() string { return "fofa" }
 
 const fofaFields = "host,ip,port,protocol,domain,link,title,server,icp,os,country_name,city,asn,org,banner,cert,favicon,lastupdatetime"
 
-func (fOfa) Search(ctx context.Context, base string, cred Credentials, query string, page, size int) (SearchResult, error) {
+func (fOfa) Search(ctx context.Context, base string, cred Credentials, query string, page, size int, hc *http.Client) (SearchResult, error) {
 	if cred.Email == "" || cred.Key == "" {
 		return SearchResult{}, fmt.Errorf("fofa 需要 email 与 key(设置页配置)")
 	}
@@ -43,9 +43,9 @@ func (fOfa) Search(ctx context.Context, base string, cred Credentials, query str
 	if err != nil {
 		return SearchResult{}, err
 	}
-	resp, err := client().Do(req)
+	resp, err := clientOrDefault(hc).Do(req)
 	if err != nil {
-		return SearchResult{}, fmt.Errorf("fofa 请求失败: %w", err)
+		return SearchResult{}, fmt.Errorf("fofa 请求失败: %w", wrapTransportErr(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))

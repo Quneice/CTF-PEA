@@ -26,44 +26,45 @@ type DetectedFormat struct {
 }
 
 // ParseFile 探测并解析平台导出文件;识别失败返回 error(调用方可让用户手选
-// 引擎格式后走 ParseFileAs)。
-func ParseFile(data []byte) ([]EngineRecord, DetectedFormat, error) {
+// 引擎格式后走 ParseFileAs)。truncated=true 表示记录数超上限被裁剪(终审
+// Important#6:静默截断会让用户误以为导入完整)。
+func ParseFile(data []byte) ([]EngineRecord, DetectedFormat, bool, error) {
 	if len(data) > maxParseBytes {
-		return nil, DetectedFormat{}, fmt.Errorf("文件超过 %dMB 上限", maxParseBytes>>20)
+		return nil, DetectedFormat{}, false, fmt.Errorf("文件超过 %dMB 上限", maxParseBytes>>20)
 	}
 	container, err := sniffContainer(data)
 	if err != nil {
-		return nil, DetectedFormat{}, err
+		return nil, DetectedFormat{}, false, err
 	}
 	switch container {
 	case "xlsx":
 		engine, err := detectXlsxEngine(data)
 		if err != nil {
-			return nil, DetectedFormat{}, err
+			return nil, DetectedFormat{}, false, err
 		}
-		records, err := parseXlsxAs(data, engine)
-		return records, DetectedFormat{Engine: engine, Container: "xlsx"}, err
+		records, truncated, err := parseXlsxAs(data, engine)
+		return records, DetectedFormat{Engine: engine, Container: "xlsx"}, truncated, err
 	case "json":
 		engine, err := detectJSONEngine(data)
 		if err != nil {
-			return nil, DetectedFormat{}, err
+			return nil, DetectedFormat{}, false, err
 		}
-		records, err := parseJSONAs(data, engine)
-		return records, DetectedFormat{Engine: engine, Container: "json"}, err
+		records, truncated, err := parseJSONAs(data, engine)
+		return records, DetectedFormat{Engine: engine, Container: "json"}, truncated, err
 	default: // csv
-		records, engine, err := parseCSV(data)
+		records, engine, truncated, err := parseCSV(data)
 		if err != nil {
-			return nil, DetectedFormat{}, err
+			return nil, DetectedFormat{}, false, err
 		}
-		return records, DetectedFormat{Engine: engine, Container: "csv"}, nil
+		return records, DetectedFormat{Engine: engine, Container: "csv"}, truncated, nil
 	}
 }
 
 // ParseFileAs 按用户手选格式解析(自动探测失败时的兜底)。CSV 的引擎由列头
 // 决定,手选 engine 与列头识别结果不符时报错。
-func ParseFileAs(data []byte, f DetectedFormat) ([]EngineRecord, error) {
+func ParseFileAs(data []byte, f DetectedFormat) ([]EngineRecord, bool, error) {
 	if len(data) > maxParseBytes {
-		return nil, fmt.Errorf("文件超过 %dMB 上限", maxParseBytes>>20)
+		return nil, false, fmt.Errorf("文件超过 %dMB 上限", maxParseBytes>>20)
 	}
 	switch f.Container {
 	case "xlsx":
@@ -71,16 +72,16 @@ func ParseFileAs(data []byte, f DetectedFormat) ([]EngineRecord, error) {
 	case "json":
 		return parseJSONAs(data, f.Engine)
 	case "csv":
-		records, engine, err := parseCSV(data)
+		records, engine, truncated, err := parseCSV(data)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if f.Engine != "" && engine != f.Engine {
-			return nil, fmt.Errorf("列头是 %s 格式,与手选 %s 不符", engine, f.Engine)
+			return nil, false, fmt.Errorf("列头是 %s 格式,与手选 %s 不符", engine, f.Engine)
 		}
-		return records, nil
+		return records, truncated, nil
 	default:
-		return nil, fmt.Errorf("不支持的容器: %s", f.Container)
+		return nil, false, fmt.Errorf("不支持的容器: %s", f.Container)
 	}
 }
 
@@ -214,15 +215,15 @@ func detectXlsxEngine(data []byte) (string, error) {
 	return engine, nil
 }
 
-func parseXlsxAs(data []byte, engine string) ([]EngineRecord, error) {
+func parseXlsxAs(data []byte, engine string) ([]EngineRecord, bool, error) {
 	f, err := excelize.OpenReader(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("xlsx 读取失败: %w", err)
+		return nil, false, fmt.Errorf("xlsx 读取失败: %w", err)
 	}
 	defer f.Close()
 	rows, err := f.GetRows(f.GetSheetName(0))
 	if err != nil || len(rows) < 2 {
-		return nil, errors.New("xlsx 无数据行")
+		return nil, false, errors.New("xlsx 无数据行")
 	}
 	colSpec := rowSpecs(rows[0], engine)
 	engineOf := engine
@@ -230,11 +231,13 @@ func parseXlsxAs(data []byte, engine string) ([]EngineRecord, error) {
 		engineOf, _ = bestEngine(headerScore(rows[0]))
 	}
 	if engineOf == "" || len(colSpec) == 0 {
-		return nil, errors.New("无法从列头识别引擎格式,请手选引擎")
+		return nil, false, errors.New("无法从列头识别引擎格式,请手选引擎")
 	}
 	records := make([]EngineRecord, 0, len(rows)-1)
+	truncated := false
 	for _, row := range rows[1:] {
 		if len(records) >= maxParseRecords {
+			truncated = true
 			break
 		}
 		r := EngineRecord{Engine: engineOf, Extra: map[string]any{}}
@@ -253,7 +256,7 @@ func parseXlsxAs(data []byte, engine string) ([]EngineRecord, error) {
 			records = append(records, r)
 		}
 	}
-	return records, nil
+	return records, truncated, nil
 }
 
 // ---- CSV(FOFA 导出为 GB18030 口径) ----
@@ -282,24 +285,26 @@ func splitCSVLine(line string) []string {
 	return out
 }
 
-func parseCSV(data []byte) ([]EngineRecord, string, error) {
+func parseCSV(data []byte) ([]EngineRecord, string, bool, error) {
 	trimmed := strings.TrimSpace(string(decodeCSVBytes(data)))
 	if trimmed == "" {
-		return nil, "", errors.New("CSV 为空")
+		return nil, "", false, errors.New("CSV 为空")
 	}
 	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
 	headers := splitCSVLine(lines[0])
 	engine, ok := bestEngine(headerScore(headers))
 	if !ok {
-		return nil, "", fmt.Errorf("无法从列头识别引擎格式(首行: %v),请手选引擎", headers)
+		return nil, "", false, fmt.Errorf("无法从列头识别引擎格式(首行: %v),请手选引擎", headers)
 	}
 	colSpec := rowSpecs(headers, engine)
 	records := make([]EngineRecord, 0, len(lines)-1)
+	truncated := false
 	for _, line := range lines[1:] {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		if len(records) >= maxParseRecords {
+			truncated = true
 			break
 		}
 		row := splitCSVLine(line)
@@ -315,7 +320,7 @@ func parseCSV(data []byte) ([]EngineRecord, string, error) {
 			records = append(records, r)
 		}
 	}
-	return records, engine, nil
+	return records, engine, truncated, nil
 }
 
 // ---- JSON(Quake 数组 / Shodan matches) ----
@@ -368,21 +373,22 @@ func detectJSONEngine(data []byte) (string, error) {
 	return "", errors.New("无法识别 JSON 引擎格式,请手选引擎")
 }
 
-func parseJSONAs(data []byte, engine string) ([]EngineRecord, error) {
+func parseJSONAs(data []byte, engine string) ([]EngineRecord, bool, error) {
 	if engine != "quake" && engine != "shodan" && engine != "hunter" {
-		return nil, fmt.Errorf("JSON 容器只支持 quake/shodan/hunter,收到 %s", engine)
+		return nil, false, fmt.Errorf("JSON 容器只支持 quake/shodan/hunter,收到 %s", engine)
 	}
 	detected, err := detectJSONEngine(data)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if detected != engine {
-		return nil, fmt.Errorf("内容是 %s 格式,与手选 %s 不符", detected, engine)
+		return nil, false, fmt.Errorf("内容是 %s 格式,与手选 %s 不符", detected, engine)
 	}
 	// 走 adapter 的行映射:item→record 逻辑与在线查询共用
 	var probe any
 	_ = json.Unmarshal(data, &probe)
 	var items []map[string]any
+	truncated := false
 	switch v := probe.(type) {
 	case []any:
 		for _, it := range v {
@@ -422,10 +428,11 @@ func parseJSONAs(data []byte, engine string) ([]EngineRecord, error) {
 			records = append(records, r)
 		}
 		if len(records) >= maxParseRecords {
+			truncated = true
 			break
 		}
 	}
-	return records, nil
+	return records, truncated, nil
 }
 
 // ---- 列头字段落位 ----

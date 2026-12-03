@@ -56,7 +56,7 @@ var searchEngineDefaultBases = map[string]string{
 
 func maskSecret(v string) string {
 	if v == "" {
-		return ""
+		return "****" // 未配置也回掩码形态(设计 §10 约定;configured=false 表达未配置)
 	}
 	if len(v) <= 4 {
 		return "****"
@@ -231,14 +231,11 @@ func (s *Server) testSearchEngine(w http.ResponseWriter, r *http.Request) {
 		fail("%v", err)
 		return
 	}
-	prev := assetimport.HTTPClient()
-	assetimport.SetHTTPClient(client)
-	defer assetimport.SetHTTPClient(prev)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	adapter, _ := assetimport.Get(engine)
-	res, err := adapter.Search(ctx, s.engineBase(engine), cred, query, 1, 1)
+	res, err := adapter.Search(ctx, s.engineBase(engine), cred, query, 1, 1, client)
 	if err != nil {
 		fail("%v", err)
 		return

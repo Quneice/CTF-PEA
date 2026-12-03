@@ -24,7 +24,7 @@ func searchWithStatus(t *testing.T, engine string, status int, body string, cred
 	if !ok {
 		t.Fatalf("%s adapter missing", engine)
 	}
-	return a.Search(context.Background(), srv.URL, cred, `domain="example.com"`, 1, 100)
+	return a.Search(context.Background(), srv.URL, cred, `domain="example.com"`, 1, 100, nil)
 }
 
 func TestHunterSearch(t *testing.T) {
@@ -141,5 +141,43 @@ func TestShodanAuthError(t *testing.T) {
 		Credentials{APIKey: "sd-secret9"})
 	if err == nil || !strings.Contains(err.Error(), "Invalid API key") || strings.Contains(err.Error(), "sd-secret9") {
 		t.Fatalf("shodan error contract broken: %v", err)
+	}
+}
+
+// TestTransportErrorNoKeyLeak 复现终审 Critical#2:client().Do 的传输错误
+// (*url.Error)内嵌完整请求 URL,而 FOFA/Hunter/Shodan 把凭据放在查询串里。
+// 包装后的错误必须剥离 URL,只留底层原因。
+func TestTransportErrorNoKeyLeak(t *testing.T) {
+	cases := []struct {
+		engine string
+		cred   Credentials
+	}{
+		{"fofa", Credentials{Email: "x@y.com", Key: "leakme-fofa"}},
+		{"hunter", Credentials{Username: "leakme-user", APIKey: "leakme-hunter"}},
+		{"shodan", Credentials{APIKey: "leakme-shodan"}},
+		{"quake", Credentials{Token: "leakme-quake"}},
+	}
+	for _, tc := range cases {
+		dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		deadURL := dead.URL
+		dead.Close() // 立即关闭 → 连接拒绝(传输层错误)
+
+		a, ok := Get(tc.engine)
+		if !ok {
+			t.Fatalf("%s missing", tc.engine)
+		}
+		_, err := a.Search(context.Background(), deadURL, tc.cred, `q`, 1, 10, nil)
+		if err == nil {
+			t.Fatalf("%s: expected transport error", tc.engine)
+		}
+		msg := err.Error()
+		for _, secret := range []string{tc.cred.Email, tc.cred.Key, tc.cred.APIKey, tc.cred.Token, tc.cred.Username} {
+			if secret != "" && strings.Contains(msg, secret) {
+				t.Fatalf("%s: key material leaked in transport error: %v", tc.engine, err)
+			}
+		}
+		if !strings.Contains(msg, "无法连接") && !strings.Contains(msg, "请求失败") {
+			t.Logf("%s error (no key, ok): %v", tc.engine, err)
+		}
 	}
 }

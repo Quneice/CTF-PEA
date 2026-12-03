@@ -18,7 +18,7 @@ type shodan struct{}
 
 func (shodan) Name() string { return "shodan" }
 
-func (shodan) Search(ctx context.Context, base string, cred Credentials, query string, page, size int) (SearchResult, error) {
+func (shodan) Search(ctx context.Context, base string, cred Credentials, query string, page, size int, hc *http.Client) (SearchResult, error) {
 	if cred.APIKey == "" {
 		return SearchResult{}, fmt.Errorf("shodan 需要 api key(设置页配置)")
 	}
@@ -35,9 +35,9 @@ func (shodan) Search(ctx context.Context, base string, cred Credentials, query s
 	if err != nil {
 		return SearchResult{}, err
 	}
-	resp, err := client().Do(req)
+	resp, err := clientOrDefault(hc).Do(req)
 	if err != nil {
-		return SearchResult{}, fmt.Errorf("shodan 请求失败: %w", err)
+		return SearchResult{}, fmt.Errorf("shodan 请求失败: %w", wrapTransportErr(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))

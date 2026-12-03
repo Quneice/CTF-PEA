@@ -3,6 +3,8 @@ package assetimport
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -86,4 +88,15 @@ func trimLimit(query string, size, page int) (string, error) {
 // truncateErrBody 把错误响应体截到 200 字符供错误信息携带(不含凭据)。
 func truncateErrBody(b []byte) string {
 	return truncateRunes(strings.TrimSpace(string(b)), 200)
+}
+
+// wrapTransportErr 包装 client().Do 的传输层错误。Go 的 *url.Error 会把完整
+// 请求 URL(FOFA/Hunter/Shodan 的查询串里带凭据)嵌进错误文本——这里剥离
+// URL 只留底层原因,满足「key 不进任何错误信息」红线(终审 Critical#2)。
+func wrapTransportErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("无法连接目标(%s): %v", ue.Op, ue.Err)
+	}
+	return err
 }

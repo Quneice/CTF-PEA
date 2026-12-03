@@ -429,6 +429,9 @@ func (s *AssetStore) UpdateAssetAnnotation(id int64, ann AssetAnnotation) error 
 		set = append(set, "asset_status = ?")
 		args = append(args, *ann.AssetStatus)
 	}
+	if len(set) == 0 {
+		return fmt.Errorf("无可更新的标注字段(至少提供 note/tags/importance/asset_status 之一)")
+	}
 	args = append(args, id)
 	_, err := s.db.Exec(`UPDATE assets SET `+strings.Join(set, ", ")+` WHERE id = ?`, args...)
 	return err

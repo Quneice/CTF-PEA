@@ -100,10 +100,9 @@ CREATE INDEX IF NOT EXISTS idx_av2_root_domain  ON assets(root_domain) WHERE roo
 CREATE INDEX IF NOT EXISTS idx_av2_ip           ON assets(ip)          WHERE ip IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_av2_last_seen    ON assets(last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_av2_type_seen    ON assets(type, last_seen DESC);
-CREATE INDEX IF NOT EXISTS idx_assets_country   ON assets(country) WHERE country IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_assets_asn       ON assets(asn)     WHERE asn IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_assets_batch     ON assets(created_by_batch) WHERE created_by_batch != '';
-CREATE INDEX IF NOT EXISTS idx_assets_status    ON assets(asset_status) WHERE asset_status != '';
+-- 增强列的条件索引(idx_assets_country/asn/batch/status)只由
+-- ensureAssetImportColumns 建:老库在本脚本执行时还没有这些列,
+-- 这里建索引会让 applySchema 直接报 no such column、启动失败。
 DROP TRIGGER IF EXISTS trg_av2_upd;
 CREATE TRIGGER trg_av2_upd BEFORE UPDATE ON assets
     FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at

@@ -1,9 +1,12 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -920,7 +923,9 @@ func TestAssetPaginationUsesStableIDTieBreaker(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	defer func() { _, _ = d.Exec(`DELETE FROM assets WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))`, ids) }()
+	defer func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))`, ids)
+	}()
 
 	want := slices.Clone(ids)
 	slices.Reverse(want)
@@ -1871,5 +1876,51 @@ func TestDSLArrayExactExecutesOnSQLite(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("unknown extra key must match nothing: %+v", got)
+	}
+}
+
+// TestOpenOnOldSchemaAppliesImportMigration 复现终审 Critical#1:旧库(基线版本
+// schema,无增强列)在启动迁移时,当前 schema.sql 若包含针对新列的条件索引,
+// applySchema 阶段就会因 "no such column" 直接失败 —— 条件索引必须只活在
+// ensureAssetImportColumns 里(与 ensureFindingQualityColumns 同一规则)。
+func TestOpenOnOldSchemaAppliesImportMigration(t *testing.T) {
+	oldSchema, err := os.ReadFile("testdata/old_schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "old.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(string(oldSchema)); err != nil {
+		t.Fatalf("seed old schema: %v", err)
+	}
+	// 造一行旧库数据,验证迁移后数据存活
+	if _, err := raw.Exec(`INSERT INTO assets(type, domain, task_ids) VALUES ('root_domain','legacy.io','[]')`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	// 以当前 db.Open 的同序迁移流程打开旧库
+	dsn := dbPath + "?_pragma=busy_timeout(5000)"
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open on old-schema DB failed: %v", err)
+	}
+	defer d.Close()
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE domain='legacy.io'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("legacy row must survive migration: %d %v", n, err)
+	}
+	for _, col := range assetImportNewColumns {
+		var c int
+		if err := d.QueryRow(`SELECT count(*) FROM pragma_table_info('assets') WHERE name=?1`, col).Scan(&c); err != nil || c != 1 {
+			t.Fatalf("column %s missing after migration: %d %v", col, c, err)
+		}
+	}
+	var idx int
+	if err := d.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_assets_country'`).Scan(&idx); err != nil || idx != 1 {
+		t.Fatalf("conditional index missing after migration: %d %v", idx, err)
 	}
 }

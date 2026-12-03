@@ -44,6 +44,19 @@ func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sou
 		domain = "" // hostname 位置放的是 IP,不当作子域
 	}
 	isHTTP := r.Protocol == "http" || r.Protocol == "https"
+	// Shodan 等平台的 protocol 字段是 transport(tcp),但记录携带 HTTP 探测数据
+	// (状态码/标题/Server 头)——按探测事实识别为 HTTP(终审 Important#7),
+	// 端口 443 假定 https,其余假定为 http。
+	if !isHTTP && (r.StatusCode > 0 || (r.Server != "" && r.URL != "") || (r.Title != "" && r.URL != "")) {
+		isHTTP = true
+		if r.Protocol == "" || r.Protocol == "tcp" || r.Protocol == "udp" {
+			if r.Port == 443 {
+				r.Protocol = "https"
+			} else {
+				r.Protocol = "http"
+			}
+		}
+	}
 
 	var ws []AssetWrite
 

@@ -18,7 +18,7 @@ type quake struct{}
 
 func (quake) Name() string { return "quake" }
 
-func (quake) Search(ctx context.Context, base string, cred Credentials, query string, page, size int) (SearchResult, error) {
+func (quake) Search(ctx context.Context, base string, cred Credentials, query string, page, size int, hc *http.Client) (SearchResult, error) {
 	if cred.Token == "" {
 		return SearchResult{}, fmt.Errorf("quake 需要 token(设置页配置)")
 	}
@@ -37,9 +37,9 @@ func (quake) Search(ctx context.Context, base string, cred Credentials, query st
 	}
 	req.Header.Set("X-QuakeToken", cred.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client().Do(req)
+	resp, err := clientOrDefault(hc).Do(req)
 	if err != nil {
-		return SearchResult{}, fmt.Errorf("quake 请求失败: %w", err)
+		return SearchResult{}, fmt.Errorf("quake 请求失败: %w", wrapTransportErr(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))

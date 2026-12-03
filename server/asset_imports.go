@@ -94,11 +94,8 @@ func (s *Server) importEngineSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	prev := assetimport.HTTPClient()
-	assetimport.SetHTTPClient(client)
-	defer assetimport.SetHTTPClient(prev)
 
-	res, err := adapter.Search(r.Context(), s.engineBase(engine), cred, query, page, size)
+	res, err := adapter.Search(r.Context(), s.engineBase(engine), cred, query, page, size, client)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -134,6 +131,15 @@ func (s *Server) markPreexisting(records []assetimport.EngineRecord) {
 	urlSet, _ := as.ExistingURLs(urls)
 	domSet, _ := as.ExistingDomains(domains)
 	ipSet, _ := as.ExistingIPs(ips)
+	// 非 HTTP 记录(ip,port,service)按服务唯一键比对(终审 Important#7)
+	var svcKeys [][4]string
+	for _, r := range records {
+		if isHTTPRecord(&r) || r.Port == 0 {
+			continue
+		}
+		svcKeys = append(svcKeys, [4]string{strings.ToLower(r.Domain), r.IP, strconv.Itoa(r.Port), serviceNameOf(&r)})
+	}
+	svcSet, _ := as.ExistingServiceKeys(svcKeys)
 	for i := range records {
 		r := &records[i]
 		if r.URL != "" && urlSet[normalizeURLKey(r.URL)] {
@@ -146,8 +152,28 @@ func (s *Server) markPreexisting(records []assetimport.EngineRecord) {
 		}
 		if r.IP != "" && ipSet[r.IP] {
 			r.Preexisting = true
+			continue
+		}
+		if !isHTTPRecord(r) && r.Port > 0 && svcSet[[4]string{strings.ToLower(r.Domain), r.IP, strconv.Itoa(r.Port), serviceNameOf(r)}] {
+			r.Preexisting = true
 		}
 	}
+}
+
+// isHTTPRecord 判定预览记录是否为 HTTP 服务(与 ExpandRecord 的探测事实规则一致)。
+func isHTTPRecord(r *assetimport.EngineRecord) bool {
+	if r.Protocol == "http" || r.Protocol == "https" {
+		return true
+	}
+	return r.StatusCode > 0 || (r.Server != "" && r.URL != "") || (r.Title != "" && r.URL != "")
+}
+
+// serviceNameOf 与 ExpandRecord 的 other 行命名一致:protocol,空则 "tcp"。
+func serviceNameOf(r *assetimport.EngineRecord) string {
+	if r.Protocol != "" {
+		return r.Protocol
+	}
+	return "tcp"
 }
 
 // normalizeURLKey 与 UpsertHTTPService 的 normalizeURL 同规则(小写 scheme/host,
@@ -177,9 +203,17 @@ func (s *Server) importFileParse(w http.ResponseWriter, r *http.Request) {
 	}
 	var data []byte
 	var engineFormat, container string
+	r.Body = http.MaxBytesReader(w, r.Body, assetImportBodyLimit)
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
+		// 终审 Important#5:multipart 分支同样要 body cap,否则超大上传会先
+		// 落满临时文件才被后面的 LimitReader 拦住
+		var tooLarge *http.MaxBytesError
 		if err := r.ParseMultipartForm(assetImportMaxParse); err != nil {
+			if errors.As(err, &tooLarge) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "请求正文过大(上限 32MB)")
+				return
+			}
 			writeErr(w, 400, "multipart 解析失败: "+err.Error())
 			return
 		}
@@ -220,28 +254,31 @@ func (s *Server) importFileParse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		records []assetimport.EngineRecord
-		format  assetimport.DetectedFormat
-		err     error
+		records   []assetimport.EngineRecord
+		format    assetimport.DetectedFormat
+		truncated bool
+		err       error
 	)
 	if engineFormat != "" && container != "" {
 		format = assetimport.DetectedFormat{Engine: engineFormat, Container: container}
-		records, err = assetimport.ParseFileAs(data, format)
+		records, truncated, err = assetimport.ParseFileAs(data, format)
 	} else {
-		records, format, err = assetimport.ParseFile(data)
+		records, format, truncated, err = assetimport.ParseFile(data)
 	}
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
+	// 终审 Important#6:解析层超 1000 条的裁剪必须如实上报,不得硬编码 false
 	if len(records) > assetImportPreviewCap {
 		records = records[:assetImportPreviewCap]
+		truncated = true
 	}
 	s.markPreexisting(records)
 	writeJSON(w, 200, map[string]any{
 		"records":         records,
 		"detected_format": format,
-		"truncated":       false,
+		"truncated":       truncated,
 		"warnings":        []string{},
 	})
 }
@@ -328,6 +365,14 @@ func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 	urlSet, _ := as.ExistingURLs(urls)
 	domSet, _ := as.ExistingDomains(domains)
 	ipSet, _ := as.ExistingIPs(ips)
+	var svcKeys [][4]string
+	for _, rec := range body.Records {
+		if isHTTPRecord(&rec) || rec.Port == 0 {
+			continue
+		}
+		svcKeys = append(svcKeys, [4]string{strings.ToLower(rec.Domain), rec.IP, strconv.Itoa(rec.Port), serviceNameOf(&rec)})
+	}
+	svcSet, _ := as.ExistingServiceKeys(svcKeys)
 
 	var imported, updated, failed int64
 	var errs []string
@@ -338,6 +383,8 @@ func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 		} else if rec.Domain != "" && domSet[strings.ToLower(rec.Domain)] {
 			wasExisting = true
 		} else if rec.IP != "" && ipSet[rec.IP] {
+			wasExisting = true
+		} else if !isHTTPRecord(&rec) && rec.Port > 0 && svcSet[[4]string{strings.ToLower(rec.Domain), rec.IP, strconv.Itoa(rec.Port), serviceNameOf(&rec)}] {
 			wasExisting = true
 		}
 		assetimport.NormalizeRecord(&rec)

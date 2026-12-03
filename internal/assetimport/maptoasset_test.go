@@ -1,6 +1,8 @@
 package assetimport
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -132,5 +134,68 @@ func TestSimpleQuery(t *testing.T) {
 	}
 	if _, err := SimpleQuery("nosuch", "example.com"); err == nil {
 		t.Fatal("unknown engine must error")
+	}
+}
+
+// TestNormalizeRecordCaps(计划 Task 8 / 终审 Important#9):Banner 截 2KB、
+// extra 单值 2KB、总量 8KB 时从低优先级键丢弃、cert 键保留。
+func TestNormalizeRecordCaps(t *testing.T) {
+	r := EngineRecord{
+		Banner: strings.Repeat("B", 3<<10),
+		Extra: map[string]any{
+			"cert":     strings.Repeat("C", 100),
+			"raw1":     strings.Repeat("a", 3<<10),
+			"raw2":     strings.Repeat("b", 3<<10),
+			"raw3":     strings.Repeat("c", 3<<10),
+			"raw4":     strings.Repeat("d", 3<<10),
+			"protocol": "https",
+		},
+	}
+	NormalizeRecord(&r)
+	if len(r.Banner) != 2<<10 {
+		t.Fatalf("banner must cap at 2KB: %d", len(r.Banner))
+	}
+	// cert 保留
+	if s, _ := r.Extra["cert"].(string); len(s) != 100 {
+		t.Fatalf("cert key must survive: %v", r.Extra["cert"])
+	}
+	// 总量 ≤8KB
+	b, _ := json.Marshal(r.Extra)
+	if len(b) > 8<<10 {
+		t.Fatalf("extra must cap at 8KB serialized: %d", len(b))
+	}
+	// 单值截 2KB
+	if s, _ := r.Extra["raw1"].(string); len(s) > 2<<10 {
+		t.Fatalf("single extra value must cap at 2KB: %d", len(s))
+	}
+	if r.Extra["protocol"] != "https" {
+		t.Fatalf("small keys survive: %v", r.Extra["protocol"])
+	}
+}
+
+// TestExpandRecordShodanHTTPDetection(终审 Important#7):Shodan 的 protocol 是
+// transport(tcp),但有 http 探测数据(title/server/status_code)——应识别为
+// HTTP 服务行,而非 "tcp" 的 other 行。
+func TestExpandRecordShodanHTTPDetection(t *testing.T) {
+	r := EngineRecord{
+		Engine: "shodan", IP: "192.0.2.30", Port: 8443, Protocol: "tcp",
+		URL: "https://edge.example.org:8443/", Title: "Edge Node", Server: "nginx",
+		StatusCode: 200,
+	}
+	ws := ExpandRecord(r, 0, "b", "engine", nil)
+	kinds := map[string]int{}
+	for _, w := range ws {
+		kinds[w.Kind]++
+		if w.Kind == "http" {
+			if w.HTTP.URL != "https://edge.example.org:8443/" || w.HTTP.StatusCode == nil || *w.HTTP.StatusCode != 200 || w.HTTP.PageTitle != "Edge Node" {
+				t.Fatalf("http write wrong: %+v", w.HTTP)
+			}
+		}
+		if w.Kind == "other" {
+			t.Fatalf("http-probe record must not land as other service: %+v", ws)
+		}
+	}
+	if kinds["http"] != 1 {
+		t.Fatalf("kinds: %v", kinds)
 	}
 }

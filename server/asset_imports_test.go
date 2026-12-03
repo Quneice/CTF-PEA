@@ -305,3 +305,48 @@ func TestAssetImportsBodyCap(t *testing.T) {
 func itoa64(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
+
+// TestFileParseMultipartCap(终审 Important#5):multipart 分支也要 32MB body cap,
+// 否则超大上传会先落满临时文件才被 LimitReader 拦住。
+func TestFileParseMultipartCap(t *testing.T) {
+	s, _ := importTestServer(t)
+	mux := importMux(s)
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "huge.csv")
+	chunk := bytes.Repeat([]byte("a"), 1<<20)
+	for i := 0; i < 33; i++ {
+		fw.Write(chunk) //nolint:errcheck
+	}
+	mw.Close()
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/asset-imports/file/parse", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge && w.Code != http.StatusBadRequest {
+		t.Fatalf("multipart cap status: %d (want 413/400)", w.Code)
+	}
+}
+
+// TestPatchAssetAnnotationEmptyBody(终审 Minor#13):空 PATCH 体应得 400 文案,
+// 而不是拼出 `UPDATE assets SET  WHERE id=?` 的原始 SQL 错误。
+func TestPatchAssetAnnotationEmptyBody(t *testing.T) {
+	s, pg := importTestServer(t)
+	mux := importMux(s)
+	id, err := pg.Assets().UpsertRootDomain(db.UpsertRootDomainReq{Domain: "emptypatch.io"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM assets WHERE domain='emptypatch.io'`) })
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("PATCH", "/api/assets/"+itoa64(id), strings.NewReader(`{}`)))
+	if w.Code != 400 {
+		t.Fatalf("empty patch status: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "SQL logic error") {
+		t.Fatalf("raw SQL error leaked: %s", w.Body.String())
+	}
+}

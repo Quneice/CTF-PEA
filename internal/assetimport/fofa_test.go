@@ -45,7 +45,7 @@ func TestFOFASearch(t *testing.T) {
 	}
 	res, err := fofa.Search(context.Background(), srv.URL,
 		Credentials{Email: "ops@example.com", Key: "secretkey"},
-		`domain="example.io"`, 1, 100)
+		`domain="example.io"`, 1, 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestFOFAAuthError(t *testing.T) {
 	fofa, _ := Get("fofa")
 	_, err := fofa.Search(context.Background(), srv.URL,
 		Credentials{Email: "ops@example.com", Key: "supersecret9"},
-		`domain="example.io"`, 1, 10)
+		`domain="example.io"`, 1, 10, nil)
 	if err == nil {
 		t.Fatal("expected error")
 	}

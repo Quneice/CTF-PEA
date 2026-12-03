@@ -55,11 +55,12 @@ type SearchResult struct {
 }
 
 // Adapter 是平台接入的统一接口。base 为平台根地址(生产为官方域名,测试注入
-// httptest 地址);实现必须:15s 超时(未注入 client 时)、错误信息含平台原文但
-// 不含凭据、字段映射以 testdata 真实响应样本为准。
+// httptest 地址);hc 为出网 client(server 层按请求传代理/超时 client,nil=包默认
+// 15s client)——不走包级全局换入,避免并发请求互相串台(终审 Important#3)。
+// 实现必须:错误信息含平台原文但不含凭据、字段映射以 testdata 真实响应样本为准。
 type Adapter interface {
 	Name() string
-	Search(ctx context.Context, base string, cred Credentials, query string, page, size int) (SearchResult, error)
+	Search(ctx context.Context, base string, cred Credentials, query string, page, size int, hc *http.Client) (SearchResult, error)
 }
 
 var (
@@ -112,7 +113,10 @@ func HTTPClient() *http.Client {
 	return httpClient
 }
 
-func client() *http.Client {
+func clientOrDefault(hc *http.Client) *http.Client {
+	if hc != nil {
+		return hc
+	}
 	registryMu.RLock()
 	defer registryMu.RUnlock()
 	return httpClient

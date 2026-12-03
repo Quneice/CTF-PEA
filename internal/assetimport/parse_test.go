@@ -2,6 +2,7 @@ package assetimport
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func fofaXlsxRows() [][]any {
 
 func TestParseFofaXlsx(t *testing.T) {
 	data := buildXlsx(t, "Sheet1", fofaXlsxRows())
-	records, detected, err := ParseFile(data)
+	records, detected, _, err := ParseFile(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func TestParseHunterXlsx(t *testing.T) {
 		{"URL", "IP", "端口", "协议", "域名", "网站标题", "状态码", "组件", "最近更新"},
 		{"https://www.hximport.com/", "198.51.100.60", 443, "https", "www.hximport.com", "H Site", 200, "Nginx;1.20|Shiro", "2026-11-29 12:00:00"},
 	}
-	records, detected, err := ParseFile(buildXlsx(t, "Sheet1", rows))
+	records, detected, _, err := ParseFile(buildXlsx(t, "Sheet1", rows))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestParseQuakeJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, detected, err := ParseFile(b)
+	records, detected, _, err := ParseFile(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestParseShodanJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, detected, err := ParseFile(b)
+	records, detected, _, err := ParseFile(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestParseFofaCSV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, detected, err := ParseFile(b)
+	records, detected, _, err := ParseFile(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestParseGB18030CSV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, _, err := ParseFile(b)
+	records, _, _, err := ParseFile(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,23 +170,43 @@ func TestParseExplicitFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := ParseFileAs(b, DetectedFormat{Engine: "fofa", Container: "csv"})
+	records, _, err := ParseFileAs(b, DetectedFormat{Engine: "fofa", Container: "csv"})
 	if err != nil || len(records) != 2 {
 		t.Fatalf("explicit format: %d %v", len(records), err)
 	}
-	if _, err := ParseFileAs(b, DetectedFormat{Engine: "fofa", Container: "json"}); err == nil {
+	if _, _, err := ParseFileAs(b, DetectedFormat{Engine: "fofa", Container: "json"}); err == nil {
 		t.Fatal("mismatched container must error")
 	}
 }
 
 func TestParseSizeCap(t *testing.T) {
 	huge := make([]byte, maxParseBytes+1)
-	if _, _, err := ParseFile(huge); err == nil {
+	if _, _, _, err := ParseFile(huge); err == nil {
 		t.Fatal("oversize must be rejected")
 	}
 	// unknown format
-	if _, _, err := ParseFile([]byte("random text without structure \x01\x02")); err == nil {
+	if _, _, _, err := ParseFile([]byte("random text without structure \x01\x02")); err == nil {
 		t.Fatal("unrecognized content must error")
 	}
 	_ = bytes.MinRead
+}
+
+// TestParseTruncatedFlag(终审 Important#6):超过 1000 条静默截断必须上报,
+// 否则用户导入大导出文件时不知道丢了记录。
+func TestParseTruncatedFlag(t *testing.T) {
+	var buf strings.Builder
+	buf.WriteString("host,ip,port,protocol,domain,title\n")
+	for i := 0; i < 1001; i++ {
+		fmt.Fprintf(&buf, "h%d.example.io,203.0.113.%d,443,https,example.io,T%d\n", i, i%250+1, i)
+	}
+	records, _, truncated, err := ParseFile([]byte(buf.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1000 {
+		t.Fatalf("records capped at 1000: %d", len(records))
+	}
+	if !truncated {
+		t.Fatal("over-cap parse must report truncated=true")
+	}
 }
