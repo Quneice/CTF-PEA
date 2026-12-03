@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Eye, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Eye, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import CompanyCard from '@/components/asset/CompanyCard';
+import ImportAssetsDrawer from '@/components/asset/ImportAssetsDrawer';
 import DslSearch from '@/components/asset/DslSearch';
 import ScopeEditDrawer from '@/components/asset/ScopeEditDrawer';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
@@ -199,6 +200,7 @@ export default function AssetsPage() {
   const [tab, setTab] = useState<string>('company');
   const [scopeTarget, setScopeTarget] = useState<{ company: Company | null; mode: ScopeWriteMode } | null>(null);
   const [detail, setDetail] = useState<Asset | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [assetDeleteIds, setAssetDeleteIds] = useState<number[] | null>(null);
   const [companyDeleteTarget, setCompanyDeleteTarget] = useState<Company | null>(null);
   const [deleteCompanyAssets, setDeleteCompanyAssets] = useState(false);
@@ -275,6 +277,14 @@ export default function AssetsPage() {
           >
             <RefreshCw className={`h-4 w-4 ${st.loading ? 'animate-spin' : ''}`} />
             刷新
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500"
+            onClick={() => setImportOpen(true)}
+          >
+            <Upload className="h-4 w-4" />
+            导入资产
           </button>
           <button
             type="button"
@@ -421,6 +431,9 @@ export default function AssetsPage() {
           </div>
         )}
       </Drawer>
+
+      {/* 资产导入抽屉(引擎查询/文件导入/批次历史) */}
+      <ImportAssetsDrawer open={importOpen} onClose={() => setImportOpen(false)} />
 
       {/* 公司范围编辑抽屉(新建 / 追加 / 覆盖) */}
       <ScopeEditDrawer open={scopeTarget !== null} company={scopeTarget?.company ?? null} mode={scopeTarget?.mode ?? 'append'} onClose={() => setScopeTarget(null)} />
