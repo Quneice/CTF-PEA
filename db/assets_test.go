@@ -1734,3 +1734,142 @@ func TestListImportBatches(t *testing.T) {
 		t.Fatalf("batch stats wrong: %+v", lb2)
 	}
 }
+
+// =====================================================================
+// Task 5: DSL enrichment fields / dotted extra keys / array exact fix
+// =====================================================================
+
+func seedDSLEnrichAssets(t *testing.T, av2 *AssetStore, d *DB) map[string]int64 {
+	t.Helper()
+	ids := map[string]int64{}
+	mk := func(dom string, typ string) int64 {
+		var id int64
+		var err error
+		switch typ {
+		case "root_domain":
+			id, err = av2.UpsertRootDomain(UpsertRootDomainReq{Domain: dom})
+		case "http":
+			id, err = av2.UpsertHTTPService(UpsertHTTPServiceReq{URL: "https://" + dom, StatusCode: &[]int{200}[0]})
+		case "other":
+			id, err = av2.UpsertOtherService(UpsertOtherServiceReq{Domain: dom, Port: 6379, ServiceName: "redis"})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[dom] = id
+		return id
+	}
+	mk("dsl-geo.io", "root_domain")
+	mk("dsl-svc.io", "http")
+	mk("dsl-other.io", "other")
+	d.Exec(`UPDATE assets SET country='中国', city='杭州', asn='AS9808', org='CMNET', os='Linux' WHERE domain='dsl-geo.io'`)
+	d.Exec(`UPDATE assets SET banner='nginx/1.24 server header' WHERE domain='dsl-svc.io' AND type='service'`)
+	d.Exec(`UPDATE assets SET tags='["web","edge"]', note='边界', importance='high', asset_status='alive', source_type='engine', batch_id='bdsl', created_by_batch='bdsl' WHERE domain='dsl-other.io' AND type='service'`)
+	d.Exec(`UPDATE assets SET extra='{"cert_issuer":"Let''s Encrypt"}' WHERE domain='dsl-svc.io' AND type='service'`)
+	t.Cleanup(func() {
+		d.Exec(`DELETE FROM assets WHERE domain LIKE 'dsl-%'`)
+	})
+	return ids
+}
+
+func TestDSLNewFields(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+	ids := seedDSLEnrichAssets(t, av2, d)
+
+	cases := []struct {
+		name, dsl, wantDomain string
+	}{
+		{"country", `country="中国"`, "dsl-geo.io"},
+		{"city", `city="杭州"`, "dsl-geo.io"},
+		{"asn", `asn="AS9808"`, "dsl-geo.io"},
+		{"org", `org="CMNET"`, "dsl-geo.io"},
+		{"os", `os="Linux"`, "dsl-geo.io"},
+		{"banner fuzzy", `banner="nginx"`, "dsl-svc.io"},
+		{"tag exact", `tag=="web"`, "dsl-other.io"},
+		{"tag fuzzy", `tag=web`, "dsl-other.io"},
+		{"note", `note="边界"`, "dsl-other.io"},
+		{"importance", `importance="high"`, "dsl-other.io"},
+		{"asset_status", `asset_status="alive"`, "dsl-other.io"},
+		{"source_type", `source_type="engine"`, "dsl-other.io"},
+		{"batch", `batch="bdsl"`, "dsl-other.io"},
+		{"extra dotted", `extra.cert_issuer="Let's Encrypt"`, "dsl-svc.io"},
+		{"bare word hits banner", `nginx`, "dsl-svc.io"},
+	}
+	for _, c := range cases {
+		got, err := av2.QueryDSL(c.dsl, "", 0, 50, 0)
+		if err != nil {
+			t.Fatalf("%s: query error: %v", c.name, err)
+		}
+		if len(got) != 1 || got[0].Domain != c.wantDomain {
+			var gotDomains []string
+			for _, g := range got {
+				gotDomains = append(gotDomains, g.Domain)
+			}
+			t.Fatalf("%s: want [%s], got %v", c.name, c.wantDomain, gotDomains)
+		}
+		if ids[c.wantDomain] != got[0].ID {
+			t.Fatalf("%s: id mismatch %d != %d", c.name, got[0].ID, ids[c.wantDomain])
+		}
+	}
+
+	// tag negation: `tag!=web` excludes the TAGGED row (the dsl-other.io service
+	// row) while untagged rows — including its own subdomain row — stay.
+	got, err := av2.QueryDSL(`tag!=web`, "", 0, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range got {
+		if g.ID == ids["dsl-other.io"] {
+			t.Fatalf("tag!=web must exclude the tagged service row: %+v", got)
+		}
+	}
+	if len(got) == 0 {
+		t.Fatal("tag!=web returned nothing; expected the untagged rows")
+	}
+}
+
+// TestDSLStatusAliasUnchanged pins that `status=200` still means status_code
+// (numeric) — the new state column must not steal the alias.
+func TestDSLStatusAliasUnchanged(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+	ids := seedDSLEnrichAssets(t, av2, d)
+
+	got, err := av2.QueryDSL(`status=200`, "service", 0, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Domain != "dsl-svc.io" {
+		t.Fatalf("status=200 must filter on status_code: %+v", got)
+	}
+	// asset_status is reachable under its own name
+	got, err = av2.QueryDSL(`asset_status="alive"`, "", 0, 50, 0)
+	if err != nil || len(got) != 1 || got[0].Domain != "dsl-other.io" {
+		t.Fatalf("asset_status field broken: %v %+v", err, got)
+	}
+	_ = ids
+}
+
+// TestDSLArrayExactExecutesOnSQLite pins that array `==` compiles to SQL the
+// real engine accepts (the legacy `= ANY(col)` form errors on SQLite).
+func TestDSLArrayExactExecutesOnSQLite(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+	seedDSLEnrichAssets(t, av2, d)
+
+	if _, err := av2.QueryDSL(`tech=="x"`, "", 0, 50, 0); err != nil {
+		t.Fatalf("array == must execute on SQLite: %v", err)
+	}
+	if _, err := av2.QueryDSL(`technology=="x"`, "", 0, 50, 0); err != nil {
+		t.Fatalf("technology == must execute on SQLite: %v", err)
+	}
+	// a well-formed but unknown extra key executes and matches nothing
+	got, err := av2.QueryDSL(`extra.nosuchkey="x"`, "", 0, 50, 0)
+	if err != nil {
+		t.Fatalf("unknown extra key must execute: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("unknown extra key must match nothing: %+v", got)
+	}
+}

@@ -43,6 +43,18 @@ var knownStringFields = map[string]string{
 	"method":       "method",
 	"service_type": "service_type",
 	"record_type":  "record_type",
+	// 资产增强列(2026-12-03 设计)。status 不作别名:已被 knownNumericFields
+	// 占用指向 status_code,重绑会静默破坏存量 status=200 查询。
+	"os":           "os",
+	"country":      "country",
+	"city":         "city",
+	"asn":          "asn",
+	"org":          "org",
+	"banner":       "banner",
+	"note":         "note",
+	"asset_status": "asset_status",
+	"importance":   "importance",
+	"source_type":  "source_type",
 }
 
 // knownArrayFields maps DSL field name → SQL column name (array).
@@ -50,6 +62,8 @@ var knownArrayFields = map[string]string{
 	"technology":   "technologies",
 	"technologies": "technologies",
 	"tech":         "technologies",
+	"tag":          "tags",
+	"tags":         "tags",
 }
 
 // knownNumericFields maps DSL field name → SQL column name (integer).
@@ -62,10 +76,31 @@ var knownNumericFields = map[string]string{
 
 func isKnownField(f string) bool {
 	f = strings.ToLower(f)
+	if f == "company_id" || f == "task_id" || f == "batch" {
+		return true
+	}
+	if strings.HasPrefix(f, "extra.") {
+		return validExtraKey(f[len("extra."):])
+	}
 	_, s := knownStringFields[f]
 	_, a := knownArrayFields[f]
 	_, n := knownNumericFields[f]
-	return s || a || n || f == "company_id" || f == "task_id"
+	return s || a || n
+}
+
+// validExtraKey 限定 extra.<key> 的键字符集([A-Za-z0-9_.]),列名经白名单
+// 校验后才进 SQL 文本,用户值始终走占位参数。
+func validExtraKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if !(c == '_' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 // ── tokeniser ────────────────────────────────────────────────────────────────
@@ -256,6 +291,7 @@ func ParseDSL(s string) (*astNode, error) {
 var fullTextCols = []string{
 	"domain", "root_domain", "ip", "url", "page_title",
 	"icp", "service_name", "app_name", "app_description",
+	"banner",
 }
 
 type whereBuilder struct {
@@ -351,7 +387,8 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 	if col, ok := knownArrayFields[f]; ok {
 		switch e.Op {
 		case "==":
-			return b.next(e.Value) + " = ANY(" + col + ")", nil
+			// 曾是 PG 的 `= ANY(col)`——SQLite 无此函数直接报错;改 json_each 精确匹配。
+			return "EXISTS (SELECT 1 FROM json_each(" + col + ") je WHERE CAST(je.value AS TEXT) = " + b.next(e.Value) + ")", nil
 		case "!=":
 			return "NOT EXISTS (SELECT 1 FROM json_each(" + col + ") je WHERE je.value = " + b.next(e.Value) + ")", nil
 		case "=":
@@ -360,6 +397,20 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		default:
 			return "", fmt.Errorf("数组字段 %s 不支持运算符 %s", f, e.Op)
 		}
+	}
+
+	// batch: 批次精确匹配(created_by_batch,导入回滚的查询入口)。
+	if f == "batch" {
+		return "created_by_batch = " + b.next(e.Value), nil
+	}
+
+	// extra.<key>:任意 extra 键模糊匹配(key 字符集白名单防注入)。
+	if strings.HasPrefix(f, "extra.") {
+		key := f[len("extra."):]
+		if key == "" || !validExtraKey(key) {
+			return "", fmt.Errorf("不支持的 extra 键: %s", f)
+		}
+		return "json_extract(extra, '$." + strings.ReplaceAll(key, `"`, `\"`) + "') LIKE " + b.next("%"+e.Value+"%"), nil
 	}
 
 	// string fields
@@ -460,8 +511,10 @@ func readToken(s string, pos int) (string, int) {
 func isIdentStart(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
+
+// isIdentChar 含 '.':支撑 extra.<key> 点分字段(如 extra.cert_issuer)。
 func isIdentChar(c byte) bool {
-	return isIdentStart(c) || (c >= '0' && c <= '9')
+	return isIdentStart(c) || (c >= '0' && c <= '9') || c == '.'
 }
 
 // ── QueryDSL ─────────────────────────────────────────────────────────────────
