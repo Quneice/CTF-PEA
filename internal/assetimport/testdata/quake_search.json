@@ -1,0 +1,42 @@
+{
+  "code": 0,
+  "message": "Successful.",
+  "meta": {
+    "total": 2345,
+    "pagination_count": 100
+  },
+  "data": [
+    {
+      "ip": "203.0.113.21",
+      "port": 443,
+      "hostname": "www.example.net",
+      "transport": "tcp",
+      "service": {
+        "name": "http",
+        "http": {
+          "title": "Example Portal",
+          "server": "Tengine",
+          "status_code": 200,
+          "host": "https://www.example.net"
+        },
+        "banner": "HTTP/1.1 200 OK",
+        "os": "Linux",
+        "cert": {
+          "issuer": "DigiCert",
+          "subject": "www.example.net"
+        }
+      },
+      "location": {
+        "country_cn": "中国",
+        "city_cn": "北京",
+        "country_code": "CN"
+      },
+      "asn": 9808,
+      "org": "CMNET",
+      "timestamp": "2026-11-29T08:00:00Z",
+      "favicon": {
+        "hash": "987654321"
+      }
+    }
+  ]
+}

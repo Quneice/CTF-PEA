@@ -1,0 +1,32 @@
+{
+  "total": 789,
+  "matches": [
+    {
+      "ip_str": "192.0.2.30",
+      "port": 8443,
+      "transport": "tcp",
+      "hostnames": ["edge.example.org"],
+      "domains": ["example.org"],
+      "product": "nginx",
+      "version": "1.24",
+      "os": "Linux",
+      "org": "Example ISP",
+      "asn": "AS64512",
+      "data": "HTTP/1.1 200 OK\r\nServer: nginx",
+      "location": {"country_name": "United States", "city": "San Francisco"},
+      "http": {"title": "Edge Node", "server": "nginx", "status": 200},
+      "ssl": {"cert": {"issued": "to=edge.example.org"}},
+      "timestamp": "2026-11-27T16:00:00"
+    },
+    {
+      "ip_str": "192.0.2.31",
+      "port": 22,
+      "transport": "tcp",
+      "org": "Example ISP",
+      "asn": "AS64512",
+      "data": "SSH-2.0-OpenSSH_9.6",
+      "location": {"country_name": "United States", "city": "Austin"},
+      "timestamp": "2026-11-26T12:00:00"
+    }
+  ]
+}
