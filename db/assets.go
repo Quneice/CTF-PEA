@@ -390,6 +390,50 @@ RETURNING id`, append([]any{domain, icpVal, companyID, taskIDs},
 	return id, err
 }
 
+// AssetAnnotation is the human-annotation patch input. Every field updates
+// only when non-nil/non-slice; pointer enums accept '' (clear) plus their
+// listed values when non-nil.
+type AssetAnnotation struct {
+	Note        *string
+	Tags        []string
+	Importance  *string // nil=不改;非 nil: high|medium|low|''(空=清)
+	AssetStatus *string // nil=不改;非 nil: alive|offline|''(空=清)
+}
+
+var validImportance = map[string]bool{"": true, "high": true, "medium": true, "low": true}
+var validAssetStatus = map[string]bool{"": true, "alive": true, "offline": true}
+
+// UpdateAssetAnnotation patches the human-annotation columns of one asset.
+// Type/identity columns are intentionally unreachable through this path.
+func (s *AssetStore) UpdateAssetAnnotation(id int64, ann AssetAnnotation) error {
+	if ann.Importance != nil && !validImportance[*ann.Importance] {
+		return fmt.Errorf("importance 只接受 high|medium|low|空,收到 %q", *ann.Importance)
+	}
+	if ann.AssetStatus != nil && !validAssetStatus[*ann.AssetStatus] {
+		return fmt.Errorf("asset_status 只接受 alive|offline|空,收到 %q", *ann.AssetStatus)
+	}
+	set, args := []string{}, []any{}
+	if ann.Note != nil {
+		set = append(set, "note = ?")
+		args = append(args, *ann.Note)
+	}
+	if ann.Tags != nil {
+		set = append(set, "tags = ?")
+		args = append(args, marshalStringArray(ann.Tags))
+	}
+	if ann.Importance != nil {
+		set = append(set, "importance = ?")
+		args = append(args, *ann.Importance)
+	}
+	if ann.AssetStatus != nil {
+		set = append(set, "asset_status = ?")
+		args = append(args, *ann.AssetStatus)
+	}
+	args = append(args, id)
+	_, err := s.db.Exec(`UPDATE assets SET `+strings.Join(set, ", ")+` WHERE id = ?`, args...)
+	return err
+}
+
 // ErrAssetIPInvalid marks a non-address value in an asset's ip field. Both
 // insert_assets and the asset API report it per item with the item index, so one
 // bad entry never costs the rest of the batch.

@@ -1574,3 +1574,163 @@ func TestUpsertExtraMergeViaReq(t *testing.T) {
 		t.Fatalf("extra merge wrong: %v", got[0].Extra)
 	}
 }
+
+// =====================================================================
+// Task 4: annotation PATCH + import batches + guarded rollback
+// =====================================================================
+
+func TestUpdateAssetAnnotation(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "annot.io"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteAsset(d, id)
+
+	// full update
+	err = av2.UpdateAssetAnnotation(id, AssetAnnotation{
+		Note:        &[]string{"边界资产"}[0],
+		Tags:        []string{"web", "edge"},
+		Importance:  &[]string{"high"}[0],
+		AssetStatus: &[]string{"alive"}[0],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := av2.GetByIDs([]int64{id})
+	a := got[0]
+	if a.Note != "边界资产" || a.Importance != "high" || a.AssetStatus != "alive" {
+		t.Fatalf("annotation write wrong: %q/%q/%q", a.Note, a.Importance, a.AssetStatus)
+	}
+	if len(a.Tags) != 2 || a.Tags[0] != "web" {
+		t.Fatalf("tags wrong: %v", a.Tags)
+	}
+
+	// nil fields preserved
+	err = av2.UpdateAssetAnnotation(id, AssetAnnotation{
+		Note: &[]string{"改备注"}[0],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ = av2.GetByIDs([]int64{id})
+	a = got[0]
+	if a.Note != "改备注" || a.Importance != "high" || len(a.Tags) != 2 {
+		t.Fatalf("nil fields must preserve: %q/%q/%v", a.Note, a.Importance, a.Tags)
+	}
+
+	// invalid enum values rejected
+	if err := av2.UpdateAssetAnnotation(id, AssetAnnotation{Importance: &[]string{"urgent"}[0]}); err == nil {
+		t.Fatal("invalid importance must be rejected")
+	}
+	if err := av2.UpdateAssetAnnotation(id, AssetAnnotation{AssetStatus: &[]string{"zombie"}[0]}); err == nil {
+		t.Fatal("invalid asset_status must be rejected")
+	}
+	// nil enums preserved, valid empties (clear) accepted
+	if err := av2.UpdateAssetAnnotation(id, AssetAnnotation{Importance: &[]string{""}[0], AssetStatus: &[]string{"offline"}[0]}); err != nil {
+		t.Fatalf("clear importance / set status must pass: %v", err)
+	}
+}
+
+func TestRollbackImportBatchGuardMatrix(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	// batch b1 creates three root domains
+	for _, dom := range []string{"rb-clean.io", "rb-tasked.io", "rb-annotated.io"} {
+		if _, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: dom, BatchKey: "b1", SourceType: "engine"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// rb-later.io created by b1 then touched by batch b2 (batch_id != created_by_batch)
+	if _, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "rb-later.io", BatchKey: "b1", SourceType: "engine"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "rb-later.io", BatchKey: "b2", SourceType: "engine"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// task claims rb-tasked.io
+	taskID, err := d.CreateTask("rb guard", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(taskID.ID)
+	got, _ := av2.GetByIDs(nil)
+	_ = got
+	var taskedID int64
+	if err := d.QueryRow(`SELECT id FROM assets WHERE domain='rb-tasked.io'`).Scan(&taskedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "rb-tasked.io", TaskID: taskID.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// annotate rb-annotated.io
+	var annID int64
+	if err := d.QueryRow(`SELECT id FROM assets WHERE domain='rb-annotated.io'`).Scan(&annID); err != nil {
+		t.Fatal(err)
+	}
+	if err := av2.UpdateAssetAnnotation(annID, AssetAnnotation{Note: &[]string{"keep me"}[0]}); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, skipped, err := av2.RollbackImportBatch("b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// clean: rb-clean.io; touched: rb-tasked (task), rb-annotated (note), rb-later (b2)
+	if deleted != 1 || skipped != 3 {
+		t.Fatalf("rollback matrix wrong: deleted=%d skipped=%d (want 1/3)", deleted, skipped)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE domain='rb-clean.io'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("clean row should be deleted: %d %v", n, err)
+	}
+	for _, keep := range []string{"rb-tasked.io", "rb-annotated.io", "rb-later.io"} {
+		if err := d.QueryRow(`SELECT count(*) FROM assets WHERE domain=?1`, keep).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("guarded row %s must survive: %d %v", keep, n, err)
+		}
+	}
+	// cleanup
+	_, _ = d.Exec(`DELETE FROM assets WHERE domain LIKE 'rb-%'`)
+}
+
+func TestListImportBatches(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	if _, err := av2.CreateImportBatch(ImportBatch{BatchKey: "lb-2", Name: "FOFA domain=test.io", SourceType: "engine", Engine: "fofa", Query: `domain="test.io"`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := av2.CreateImportBatch(ImportBatch{BatchKey: "lb-1", Name: "fofa-export.xlsx", SourceType: "file", FileName: "fofa-export.xlsx"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := av2.FinishImportBatch("lb-2", 10, 7, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM asset_import_batches WHERE batch_key IN ('lb-1','lb-2')`)
+
+	batches, err := av2.ListImportBatches(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) < 2 {
+		t.Fatalf("expected >=2 batches, got %d", len(batches))
+	}
+	// newest first
+	if batches[0].BatchKey != "lb-1" {
+		t.Fatalf("newest batch should be first: %+v", batches[0])
+	}
+	var lb2 *ImportBatch
+	for _, b := range batches {
+		if b.BatchKey == "lb-2" {
+			lb2 = b
+		}
+	}
+	if lb2 == nil || lb2.TotalFetched != 10 || lb2.Imported != 7 || lb2.Updated != 2 || lb2.Failed != 1 || lb2.Engine != "fofa" {
+		t.Fatalf("batch stats wrong: %+v", lb2)
+	}
+}

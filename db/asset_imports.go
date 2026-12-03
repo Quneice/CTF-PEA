@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // =====================================================================
@@ -88,3 +90,166 @@ const assetImportSelectCols = `
        COALESCE(importance,''), COALESCE(asset_status,''),
        COALESCE(source_type,''), COALESCE(CAST(source_detail AS TEXT),'{}'),
        COALESCE(batch_id,''), COALESCE(created_by_batch,'')`
+
+// =====================================================================
+// 导入批次 store
+// =====================================================================
+
+// ImportBatch is one row of asset_import_batches.
+type ImportBatch struct {
+	ID           int64  `json:"id"`
+	BatchKey     string `json:"batch_key"`
+	Name         string `json:"name"`
+	SourceType   string `json:"source_type"`
+	Engine       string `json:"engine,omitempty"`
+	Query        string `json:"query,omitempty"`
+	FileName     string `json:"file_name,omitempty"`
+	TotalFetched int64  `json:"total_fetched"`
+	Imported     int64  `json:"imported"`
+	Updated      int64  `json:"updated"`
+	Failed       int64  `json:"failed"`
+	CreatedAt    string `json:"created_at"`
+}
+
+// CreateImportBatch registers a running import.
+func (s *AssetStore) CreateImportBatch(b ImportBatch) (int64, error) {
+	if b.BatchKey == "" || b.Name == "" {
+		return 0, fmt.Errorf("batch_key and name are required")
+	}
+	var engineVal, queryVal, fileVal any
+	if b.Engine != "" {
+		engineVal = b.Engine
+	}
+	if b.Query != "" {
+		queryVal = b.Query
+	}
+	if b.FileName != "" {
+		fileVal = b.FileName
+	}
+	res, err := s.db.Exec(`
+INSERT INTO asset_import_batches(batch_key, name, source_type, engine, query, file_name)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
+		b.BatchKey, b.Name, b.SourceType, engineVal, queryVal, fileVal)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// FinishImportBatch records the final counters of a batch.
+func (s *AssetStore) FinishImportBatch(batchKey string, total, imported, updated, failed int64) error {
+	_, err := s.db.Exec(`
+UPDATE asset_import_batches SET total_fetched=?2, imported=?3, updated=?4, failed=?5
+WHERE batch_key=?1`, batchKey, total, imported, updated, failed)
+	return err
+}
+
+// ListImportBatches returns recent batches, newest first.
+func (s *AssetStore) ListImportBatches(limit int) ([]*ImportBatch, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`
+SELECT id, batch_key, name, source_type, COALESCE(engine,''), COALESCE(query,''), COALESCE(file_name,''),
+       total_fetched, imported, updated, failed, CAST(created_at AS TEXT)
+FROM asset_import_batches ORDER BY id DESC LIMIT ?1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*ImportBatch
+	for rows.Next() {
+		b := &ImportBatch{}
+		if err := rows.Scan(&b.ID, &b.BatchKey, &b.Name, &b.SourceType, &b.Engine, &b.Query,
+			&b.FileName, &b.TotalFetched, &b.Imported, &b.Updated, &b.Failed, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// RollbackImportBatch deletes the assets CREATED by a batch and still untouched
+// since: the four guards require the row to carry the batch as creator, to not
+// have been re-touched by a later batch (batch_id == created_by_batch), to not
+// be claimed by any task (task_ids empty), and to carry no human annotation.
+// Rows failing any guard survive and are counted in skipped.
+func (s *AssetStore) RollbackImportBatch(batchKey string) (deleted, skipped int64, err error) {
+	if batchKey == "" {
+		return 0, 0, fmt.Errorf("batch_key is required")
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM assets WHERE created_by_batch=?1`, batchKey).Scan(&skipped); err != nil {
+		return 0, 0, err
+	}
+	res, err := s.db.Exec(`
+DELETE FROM assets
+WHERE created_by_batch = ?1
+  AND batch_id = created_by_batch
+  AND task_ids = '[]'
+  AND note = '' AND tags = '[]' AND importance = '' AND asset_status = ''`, batchKey)
+	if err != nil {
+		return 0, 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, 0, err
+	}
+	deleted = n
+	skipped -= n
+	return deleted, skipped, nil
+}
+
+// ExistingURLs returns which of the given normalized urls already exist as
+// HTTP service assets (preexisting markers for import previews).
+func (s *AssetStore) ExistingURLs(urls []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(urls) == 0 {
+		return out, nil
+	}
+	q := `SELECT url FROM assets WHERE type='service' AND service_type='http' AND url IN (` +
+		strings.TrimSuffix(strings.Repeat("?,", len(urls)), ",") + `)`
+	args := make([]any, len(urls))
+	for i, u := range urls {
+		args[i] = u
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out[u] = true
+	}
+	return out, rows.Err()
+}
+
+// ExistingServiceKeys reports which (domain, ip, port, service_name) tuples
+// already exist as non-HTTP service assets; a tuple matches when every provided
+// member equals the stored one and the missing members store '' (normalized
+// by COALESCE the same way the unique index does).
+func (s *AssetStore) ExistingServiceKeys(keys [][4]string) (map[[4]string]bool, error) {
+	out := map[[4]string]bool{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	q := `SELECT COALESCE(domain,''), COALESCE(ip,''), port, service_name
+FROM assets
+WHERE type='service' AND service_type='other'
+  AND port=?1 AND service_name=?2 AND COALESCE(domain,'')=?3 AND COALESCE(ip,'')=?4`
+	for _, k := range keys {
+		var d, i, n string
+		var p int
+		if err := s.db.QueryRow(q, k[2], k[3], k[0], k[1]).Scan(&d, &i, &p, &n); err != nil {
+			if err == sql.ErrNoRows {
+				continue
+			}
+			return nil, err
+		}
+		out[[4]string{d, i, fmt.Sprint(p), n}] = true
+	}
+	return out, nil
+}
