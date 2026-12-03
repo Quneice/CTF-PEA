@@ -205,7 +205,7 @@ DSL 扩展(`db/asset_dsl.go`):
 1. 有 domain/host → `UpsertSubdomain`(+管线自动建 root_domain;ICP 参与归属);**record_type 裁决:有 IP 时填 `A` 且 `record_value=[ip]`**——子域唯一键是 `(domain, COALESCE(record_type,''))`(`db/schema.sql:73`),空 record_type 导入后侦察再写 `A` 会拆成两行;无 IP 时留空(CNAME 未知);
 2. http/https → `UpsertHTTPService{URL, Technologies, StatusCode, PageTitle, IP}` + os/banner + extra + source/batch;
 3. 非 http → `UpsertOtherService{Domain/IP, Port, ServiceName, Banner}`(service_name 取 protocol/product);
-4. `UpsertIP` 承载 **country/city/asn/org**(geo 的唯一归属行;无 IP 的记录 geo 丢弃留 extra)+ open_ports(管线 side effect 合并);
+4. `UpsertIP` 承载 **country/city/asn/org**(geo 的归属行;无 IP 的记录 geo 随域名行保留——域名-only 导入(FOFA domain 查询常态)仍可经 DSL country= 过滤,实现裁决与代码/测试一致)+ open_ports(管线 side effect 合并);
 5. 每行写入 source/batch 列;extra 保留引擎原始字段(cert/jarm/favicon/first_seen/protocol 等)。
 
 ## 10. API 设计
