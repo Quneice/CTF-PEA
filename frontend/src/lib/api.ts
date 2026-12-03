@@ -150,3 +150,122 @@ export async function downloadArtifact(path: string, filename: string): Promise<
   anchor.remove();
   URL.revokeObjectURL(url);
 }
+
+// =====================================================================
+// 资产增强:搜索引擎导入 / 标注 PATCH(2026-12-03 设计)
+// =====================================================================
+
+export interface ImportSearchResult {
+  total: number;
+  records: import("./types").EngineRecord[];
+  truncated: boolean;
+}
+
+export interface ImportCommitResult {
+  batch_key: string;
+  imported: number;
+  updated: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface ImportBatchRaw {
+  id: number;
+  batch_key: string;
+  name: string;
+  source_type: string;
+  engine?: string;
+  query?: string;
+  file_name?: string;
+  total_fetched: number;
+  imported: number;
+  updated: number;
+  failed: number;
+  created_at: string;
+}
+
+/** 引擎查询预览(不落库);simpleTarget 优先于 query。 */
+export function searchEngineAssets(
+  engine: string,
+  body: { query?: string; simple_target?: string; page?: number; size?: number; proxy?: string },
+): Promise<ImportSearchResult> {
+  return api<ImportSearchResult>(`/api/asset-imports/engines/${encodeURIComponent(engine)}/search`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** 文件解析预览(不落库):multipart 上传,绕过 api() 的 JSON Content-Type 强设。 */
+export async function parseImportFile(
+  file: File,
+  format?: { engine_format?: string; container?: string },
+): Promise<{ records: import("./types").EngineRecord[]; detected_format: import("./types").DetectedFormat; warnings: string[] }> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const form = new FormData();
+  form.append("file", file);
+  if (format?.engine_format) form.append("engine_format", format.engine_format);
+  if (format?.container) form.append("container", format.container);
+  const res = await fetch(baseUrl + "/api/asset-imports/file/parse", { method: "POST", headers, body: form });
+  const text = await res.text();
+  let body: unknown = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+  }
+  if (!res.ok) {
+    const env = (body ?? {}) as ErrorEnvelope;
+    const message = typeof env.error === "string" ? env.error : res.statusText || "解析失败";
+    throw new ApiError(res.status, `http_${res.status}`, message);
+  }
+  return body as { records: import("./types").EngineRecord[]; detected_format: import("./types").DetectedFormat; warnings: string[] };
+}
+
+/** 预览确认后的批量入库。 */
+export function importAssets(body: {
+  records: import("./types").EngineRecord[];
+  source: { type: string; engine?: string; query?: string; file_name?: string };
+  task_id?: number;
+}): Promise<ImportCommitResult> {
+  return api<ImportCommitResult>("/api/asset-imports/import", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** 导入批次列表(倒序)。 */
+export function listImportBatches(limit = 100): Promise<ImportBatchRaw[]> {
+  return api<ImportBatchRaw[]>(`/api/asset-imports/batches?limit=${limit}`);
+}
+
+/** 批次回滚:只删该批新建且未被再触碰的资产。 */
+export function rollbackImportBatch(batchKey: string): Promise<{ deleted: number; skipped: number }> {
+  return api<{ deleted: number; skipped: number }>(
+    `/api/asset-imports/batches/${encodeURIComponent(batchKey)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 资产人工标注 PATCH。 */
+export function patchAssetAnnotation(id: number, ann: import("./types").AssetAnnotationPatch): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>(`/api/assets/${id}`, { method: "PATCH", body: JSON.stringify(ann) });
+}
+
+/** 搜索引擎凭据(GET 脱敏形态,由调用方维护未改动字段)。 */
+export function getSearchEngineSettings(): Promise<Record<string, Record<string, unknown>>> {
+  return api<Record<string, Record<string, unknown>>>("/api/settings/search-engines");
+}
+
+export function saveSearchEngineSettings(cfg: Record<string, Record<string, unknown>>): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>("/api/settings/search-engines", { method: "PUT", body: JSON.stringify(cfg) });
+}
+
+export function testSearchEngine(
+  engine: string,
+  body: { query?: string; proxy?: string } = {},
+): Promise<{ ok: boolean; total?: number; error?: string }> {
+  return api<{ ok: boolean; total?: number; error?: string }>(
+    `/api/settings/search-engines/${encodeURIComponent(engine)}/test`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}

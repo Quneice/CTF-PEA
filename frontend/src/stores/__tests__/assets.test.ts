@@ -503,3 +503,35 @@ describe("useAssetsStore(资产库)", () => {
     expect(s.companies).toHaveLength(1);
   });
 });
+
+  it("patchAnnotation 走 PATCH /assets/{id} 并重拉列表", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url === `${BASE}/api/assets/counts`) return Promise.resolve(jsonResponse(200, {}));
+      if (url === `${BASE}/api/companies`) return Promise.resolve(jsonResponse(200, []));
+      if (String(url).includes("/api/assets/42")) return Promise.resolve(jsonResponse(200, { ok: true }));
+      return Promise.resolve(listBody([rawAsset()]));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ok = await useAssetsStore.getState().patchAnnotation(42, { note: "手动备注", importance: "high" });
+    expect(ok).toBe(true);
+    const patchCall = fetchMock.mock.calls.find(
+      ([p, init]) => String(p).endsWith("/api/assets/42") && init?.method === "PATCH",
+    );
+    expect(patchCall).toBeDefined();
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({ note: "手动备注", importance: "high" });
+
+    // 失败 → false 且 error 记录
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (String(url).includes("/api/assets/42")) return Promise.resolve(jsonResponse(400, { error: "importance 只接受 high|medium|low|空" }));
+      if (url === `${BASE}/api/assets/counts`) return Promise.resolve(jsonResponse(200, {}));
+      if (url === `${BASE}/api/companies`) return Promise.resolve(jsonResponse(200, []));
+      return Promise.resolve(listBody([rawAsset()]));
+    });
+    // 非法枚举:类型层拒收,运行时透过 JSON 直发以验证 server 校验链路
+    const fail = await useAssetsStore.getState().patchAnnotation(42, { importance: "urgent" as unknown as "" });
+    expect(fail).toBe(false);
+    expect(useAssetsStore.getState().error).toContain("importance");
+  });

@@ -317,6 +317,77 @@ export interface Asset {
   taskSource?: string;
   taskSourceSummary?: string;
   taskSourceNodeId?: number;
+  // 资产增强(2026-12-03 设计):结构化扩展字段/人工标注/来源批次
+  os?: string;
+  country?: string;
+  city?: string;
+  asn?: string;
+  org?: string;
+  banner?: string;
+  note?: string;
+  tags?: string[];
+  importance?: "" | "high" | "medium" | "low";
+  assetStatus?: "" | "alive" | "offline";
+  sourceType?: string;
+  sourceDetail?: Record<string, unknown>;
+  batchId?: string;
+  createdByBatch?: string;
+}
+
+/** 网络空间搜索引擎归一化记录(server assetimport.EngineRecord,JSON 已是小写)。 */
+export interface EngineRecord {
+  engine: string;
+  ip?: string;
+  port?: number;
+  protocol?: string;
+  domain?: string;
+  rootDomain?: string;
+  url?: string;
+  title?: string;
+  server?: string;
+  banner?: string;
+  os?: string;
+  country?: string;
+  city?: string;
+  asn?: string;
+  org?: string;
+  icp?: string;
+  technologies?: string[];
+  favicon?: string;
+  statusCode?: number;
+  extra?: Record<string, unknown>;
+  firstSeen?: string;
+  lastSeen?: string;
+  /** 预览标记:库内已存在 */
+  preexisting?: boolean;
+}
+
+export interface DetectedFormat {
+  engine: string;
+  container: string;
+}
+
+export interface ImportBatch {
+  id: number;
+  batchKey: string;
+  name: string;
+  sourceType: string;
+  engine?: string;
+  query?: string;
+  fileName?: string;
+  totalFetched: number;
+  imported: number;
+  updated: number;
+  failed: number;
+  createdAt: string;
+}
+
+/** 人工标注 PATCH 语义:null = 不改,空串 = 清除。 */
+export interface AssetAnnotationPatch {
+  note?: string | null;
+  tags?: string[] | null;
+  importance?: "" | "high" | "medium" | "low" | null;
+  assetStatus?: "" | "alive" | "offline" | null;
 }
 
 /** 资产计数(资产库/dashboard 顶部统计;键为 AssetKind,兼容未知键)。 */

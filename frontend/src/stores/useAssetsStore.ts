@@ -21,6 +21,8 @@ import { api, ApiError } from "../lib/api";
 // 资产映射共享层(审查抽取:与 useTaskAssetsStore 逐字重复的 mapAsset/RawAsset 上收 lib,
 // 并补 favicon_mmh3/extra 映射);页签常量兼容 re-export,既有消费方(AssetsPage 等)不动
 import { mapAsset, type RawAsset } from "../lib/assetMappers";
+import { patchAssetAnnotation } from "../lib/api";
+import type { AssetAnnotationPatch } from "../lib/types";
 import type { ScopeRule } from "../lib/companyScope";
 import type { Asset, AssetCounts, AssetKind, Company, CompanyScopeKind, ScopeRow } from "../lib/types";
 
@@ -178,6 +180,8 @@ interface AssetsState {
   saveCompanyScope: (companyId: number, rules: ScopeRule[], mode: ScopeWriteMode, reason?: string) => Promise<ScopeWriteResult>;
   /** 删除公司:DELETE /companies/{id} {delete_assets};成功返回 assets_deleted 计数,失败返回 null */
   deleteCompany: (id: number, deleteAssets: boolean) => Promise<number | null>;
+  /** 人工标注 PATCH(PATCH /assets/{id});成功后重拉当前列表与计数 */
+  patchAnnotation: (id: number, ann: AssetAnnotationPatch) => Promise<boolean>;
   /** 回到初始态(页面卸载/测试复位用) */
   reset: () => void;
 }
@@ -394,6 +398,17 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
       } catch (e) {
         set({ companyDeleting: false, companyDeleteError: messageOf(e) });
         return null;
+      }
+    },
+
+    patchAnnotation: async (id, ann) => {
+      try {
+        await patchAssetAnnotation(id, ann);
+        await Promise.all([loadCounts().catch(() => undefined), loadList()]);
+        return true;
+      } catch (e) {
+        set({ error: messageOf(e) });
+        return false;
       }
     },
 

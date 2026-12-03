@@ -55,6 +55,20 @@ export interface RawAsset {
   task_source?: string;
   task_source_summary?: string;
   task_source_node_id?: number | null;
+  os?: string;
+  country?: string;
+  city?: string;
+  asn?: string;
+  org?: string;
+  banner?: string;
+  note?: string;
+  tags?: string[];
+  importance?: string;
+  asset_status?: string;
+  source_type?: string;
+  source_detail?: Record<string, unknown>;
+  batch_id?: string;
+  created_by_batch?: string;
 }
 
 /** server Asset(snake_case,type)→ 桌面 Asset(camelCase,kind)。 */
@@ -95,5 +109,19 @@ export function mapAsset(raw: RawAsset): Asset {
     taskSource: raw.task_source || undefined,
     taskSourceSummary: raw.task_source_summary || undefined,
     taskSourceNodeId: raw.task_source_node_id != null ? Number(raw.task_source_node_id) : undefined,
+    os: raw.os || undefined,
+    country: raw.country || undefined,
+    city: raw.city || undefined,
+    asn: raw.asn || undefined,
+    org: raw.org || undefined,
+    banner: raw.banner || undefined,
+    note: raw.note || undefined,
+    tags: raw.tags,
+    importance: (raw.importance ?? "") as Asset["importance"],
+    assetStatus: (raw.asset_status ?? "") as Asset["assetStatus"],
+    sourceType: raw.source_type || undefined,
+    sourceDetail: raw.source_detail,
+    batchId: raw.batch_id || undefined,
+    createdByBatch: raw.created_by_batch || undefined,
   };
 }
