@@ -14,10 +14,12 @@ import { IMPORT_ENGINES, useAssetImportStore } from "@/stores/useAssetImportStor
 interface PreviewTableProps {
   onToggle: (id: string) => void;
   selected: string[];
+  /** 数据池按来源 tab 严格区分,两池共存时不串台(终审 Important#4) */
+  sourceTab: "engine" | "file";
 }
 
-function PreviewTable({ onToggle, selected }: PreviewTableProps) {
-  const records = useAssetImportStore((s) => s.records.length > 0 ? s.records : s.parsedRecords);
+function PreviewTable({ onToggle, selected, sourceTab }: PreviewTableProps) {
+  const records = useAssetImportStore((s) => (sourceTab === "file" ? s.parsedRecords : s.records));
   if (records.length === 0) return null;
   return (
     <div className="max-h-80 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
@@ -32,7 +34,7 @@ function PreviewTable({ onToggle, selected }: PreviewTableProps) {
                 onChange={() => {
                   const st = useAssetImportStore.getState();
                   if (selected.length === records.length) st.clearSelection();
-                  else st.selectAll();
+                  else st.selectAll(sourceTab);
                 }}
               />
             </th>
@@ -85,6 +87,7 @@ export default function ImportAssetsDrawer({ open, onClose }: Props) {
   const [tab, setTab] = useState("engine");
   const [rollbackTarget, setRollbackTarget] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastFileRef = useRef<File | null>(null);
 
   // 打开时拉取批次历史(历史 tab 首次进入也拉)
   useEffect(() => {
@@ -182,7 +185,7 @@ export default function ImportAssetsDrawer({ open, onClose }: Props) {
             {st.truncated && (
               <p className="text-xs text-amber-600 dark:text-amber-400">结果超出预览上限,仅展示前 1000 条(共 {st.total} 条命中),可缩小查询范围。</p>
             )}
-            <PreviewTable onToggle={(id) => useAssetImportStore.getState().toggleSelect(id)} selected={st.selectedIds} />
+            <PreviewTable onToggle={(id) => useAssetImportStore.getState().toggleSelect(id)} selected={st.selectedIds} sourceTab="engine" />
             {st.records.length > 0 && (
               <div className="flex items-center justify-between">
                 <span className="text-xs text-slate-500 dark:text-slate-400">命中 {st.total} 条 · 已勾选 {importCount} 条</span>
@@ -215,21 +218,60 @@ export default function ImportAssetsDrawer({ open, onClose }: Props) {
                 accept=".xlsx,.csv,.json"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) void useAssetImportStore.getState().parse(f);
+                  if (f) {
+                    lastFileRef.current = f;
+                    void useAssetImportStore.getState().parse(f);
+                  }
                 }}
               />
             </label>
             {st.parseError && (
-              <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
-                {st.parseError}
-              </p>
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
+                <p role="alert">{st.parseError}</p>
+                {/* 手选格式兜底(设计 §7.5):自动识别失败时用户指定引擎/容器后重试 */}
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <select aria-label="手选引擎" className="rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900" defaultValue="">
+                    <option value="">手选引擎…</option>
+                    <option value="fofa">FOFA</option>
+                    <option value="hunter">Hunter 鹰图</option>
+                    <option value="quake">360 Quake</option>
+                    <option value="shodan">Shodan</option>
+                  </select>
+                  <select aria-label="手选容器" className="rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900" defaultValue="">
+                    <option value="">手选容器…</option>
+                    <option value="csv">CSV</option>
+                    <option value="xlsx">XLSX</option>
+                    <option value="json">JSON</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="rounded-md border border-slate-300 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    disabled={st.parsing}
+                    onClick={() => {
+                      const container = document.querySelector<HTMLSelectElement>('select[aria-label="手选引擎"]');
+                      const fmt = document.querySelector<HTMLSelectElement>('select[aria-label="手选容器"]');
+                      const engineVal = container?.value ?? "";
+                      const fmtVal = fmt?.value ?? "";
+                      void useAssetImportStore.getState().parse(lastFileRef.current!, {
+                        engine_format: engineVal || undefined,
+                        container: fmtVal || undefined,
+                      });
+                    }}
+                  >
+                    重试解析
+                  </button>
+                </div>
+              </div>
+            )}
+            {st.truncated && st.parsedRecords.length > 0 && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">解析结果超出上限,仅保留前 1000 条(已截断)。</p>
             )}
             {st.detectedFormat && (
               <p className="text-xs text-emerald-600 dark:text-emerald-400">
                 已识别格式:{st.detectedFormat.engine} · {st.detectedFormat.container}(共 {st.parsedRecords.length} 条)
               </p>
             )}
-            <PreviewTable onToggle={(id) => useAssetImportStore.getState().toggleSelect(id)} selected={st.selectedIds} />
+            <PreviewTable onToggle={(id) => useAssetImportStore.getState().toggleSelect(id)} selected={st.selectedIds} sourceTab="file" />
             {st.parsedRecords.length > 0 && (
               <div className="flex items-center justify-between">
                 <span className="text-xs text-slate-500 dark:text-slate-400">已勾选 {importCount} 条</span>

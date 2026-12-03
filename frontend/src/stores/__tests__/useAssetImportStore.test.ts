@@ -80,8 +80,20 @@ describe("useAssetImportStore", () => {
     expect(useAssetImportStore.getState().selectedIds).toEqual(expect.arrayContaining(["engine:0", "engine:1"]));
     useAssetImportStore.getState().toggleSelect("engine:1");
     expect(useAssetImportStore.getState().selectedIds).toEqual(["engine:0"]);
-    useAssetImportStore.getState().selectAll();
+    useAssetImportStore.getState().selectAll("engine");
     expect(useAssetImportStore.getState().selectedIds).toHaveLength(2);
+  });
+
+  it("selectAll 按来源 tab 取池:file tab 选解析记录(终审 Important#4)", () => {
+    useAssetImportStore.setState({
+      records: [{ ...engineRecord }],
+      parsedRecords: [{ ...engineRecord, ip: "1.1.1.1" }, { ...engineRecord, ip: "2.2.2.2" }],
+    });
+    useAssetImportStore.getState().selectAll("file");
+    expect(useAssetImportStore.getState().selectedIds).toHaveLength(2);
+    useAssetImportStore.getState().clearSelection();
+    useAssetImportStore.getState().selectAll("engine");
+    expect(useAssetImportStore.getState().selectedIds).toHaveLength(1);
   });
 
   it("importSelected 只带勾选记录,payload 含 source 溯源", async () => {
@@ -105,6 +117,40 @@ describe("useAssetImportStore", () => {
     expect(body.records).toHaveLength(1);
     expect(body.records[0].ip).toBe("203.0.113.90");
     expect(body.source).toEqual({ type: "engine", engine: "fofa", query: 'domain="example.io"' });
+  });
+
+  it("search 与 parse 互斥清池,truncated 与手选格式透传(终审 Important#4/#6/#10)", async () => {
+    useAssetImportStore.setState({ parsedRecords: [{ ...engineRecord }] });
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/search")) {
+        return Promise.resolve(jsonResponse(200, { total: 1, records: [engineRecord], truncated: false }));
+      }
+      if (url.endsWith("/parse")) {
+        return Promise.resolve(
+          jsonResponse(200, { records: [{ ...engineRecord, ip: "9.9.9.9" }], detected_format: { engine: "quake", container: "json" }, warnings: [] }),
+        );
+      }
+      return Promise.resolve(jsonResponse(200, {}));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await useAssetImportStore.getState().search();
+    let st = useAssetImportStore.getState();
+    expect(st.records).toHaveLength(1);
+    expect(st.parsedRecords).toEqual([]);
+
+    const file = new File(["host,ip"], "export.csv", { type: "text/csv" });
+    await useAssetImportStore.getState().parse(file, { engine_format: "fofa", container: "csv" });
+    st = useAssetImportStore.getState();
+    expect(st.parsedRecords).toHaveLength(1);
+    expect(st.records).toEqual([]);
+    expect(st.parseFileName).toBe("export.csv");
+
+    const parseCall = fetchMock.mock.calls.find(([p]) => String(p).endsWith("/parse"));
+    const form = (parseCall?.[1] as RequestInit | undefined)?.body as FormData;
+    expect(form.get("engine_format")).toBe("fofa");
+    expect(form.get("container")).toBe("csv");
   });
 
   it("parseFile 走 multipart 上传(不强制 JSON Content-Type)并记录 detected_format", async () => {

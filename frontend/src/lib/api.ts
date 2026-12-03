@@ -199,7 +199,7 @@ export function searchEngineAssets(
 export async function parseImportFile(
   file: File,
   format?: { engine_format?: string; container?: string },
-): Promise<{ records: import("./types").EngineRecord[]; detected_format: import("./types").DetectedFormat; warnings: string[] }> {
+): Promise<{ records: import("./types").EngineRecord[]; detected_format: import("./types").DetectedFormat; truncated: boolean; warnings: string[] }> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
   const form = new FormData();
@@ -221,7 +221,7 @@ export async function parseImportFile(
     const message = typeof env.error === "string" ? env.error : res.statusText || "解析失败";
     throw new ApiError(res.status, `http_${res.status}`, message);
   }
-  return body as { records: import("./types").EngineRecord[]; detected_format: import("./types").DetectedFormat; warnings: string[] };
+  return body as { records: import("./types").EngineRecord[]; detected_format: import("./types").DetectedFormat; truncated: boolean; warnings: string[] };
 }
 
 /** 预览确认后的批量入库。 */

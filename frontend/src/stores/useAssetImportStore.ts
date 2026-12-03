@@ -62,9 +62,10 @@ interface AssetImportState {
   /** 引擎查询:simpleTarget 有值走简单模式,否则透传 query */
   search: () => Promise<void>;
   toggleSelect: (id: string) => void;
-  selectAll: () => void;
+  selectAll: (sourceTab?: "engine" | "file") => void;
   clearSelection: () => void;
-  parse: (file: File) => Promise<void>;
+  /** format:自动识别失败时用户手选的引擎/容器兜底 */
+  parse: (file: File, format?: { engine_format?: string; container?: string }) => Promise<void>;
   /** 入库当前 tab 的勾选记录(engine tab 用 search 记录,file tab 用解析记录) */
   importSelected: (sourceTab?: "engine" | "file") => Promise<ImportCommitSummary | null>;
   loadBatches: () => Promise<void>;
@@ -123,6 +124,9 @@ export const useAssetImportStore = create<AssetImportState>()((set, get) => ({
         truncated: Boolean(res.truncated),
         searching: false,
         selectedIds: [],
+        parsedRecords: [], // 互斥清池:查询结果与解析结果不共存(终审 Important#4)
+        detectedFormat: null,
+        parseFileName: "",
       });
     } catch (e) {
       set({ searching: false, searchError: messageOf(e) });
@@ -133,20 +137,25 @@ export const useAssetImportStore = create<AssetImportState>()((set, get) => ({
     const cur = get().selectedIds;
     set({ selectedIds: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] });
   },
-  selectAll: () => {
-    const { records, parsedRecords } = get();
-    const pool = records.length > 0 ? records : parsedRecords;
+  selectAll: (sourceTab = "engine") => {
+    // 按来源 tab 取池,与预览表展示一致(终审 Important#4:两池共存时不得串台)
+    const pool = sourceTab === "file" ? get().parsedRecords : get().records;
     set({ selectedIds: pool.map((_, i) => `engine:${i}`) });
   },
   clearSelection: () => set({ selectedIds: [] }),
 
-  parse: async (file) => {
-    set({ parsing: true, parseError: null, parsedRecords: [], detectedFormat: null, selectedIds: [], parseFileName: file.name });
+  parse: async (file, format?: { engine_format?: string; container?: string }) => {
+    set({
+      parsing: true, parseError: null, parsedRecords: [], detectedFormat: null,
+      selectedIds: [], parseFileName: file.name,
+      records: [], total: 0, truncated: false, // 互斥清池
+    });
     try {
-      const res = await parseImportFile(file);
+      const res = await parseImportFile(file, format);
       set({
         parsedRecords: res.records ?? [],
         detectedFormat: res.detected_format ?? null,
+        truncated: Boolean(res.truncated), // 终审 Important#6:解析裁剪如实上报
         parsing: false,
       });
     } catch (e) {

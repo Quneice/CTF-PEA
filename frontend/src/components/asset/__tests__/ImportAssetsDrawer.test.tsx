@@ -126,6 +126,33 @@ describe("ImportAssetsDrawer", () => {
     expect(screen.getByText(/fofa · csv/)).toBeDefined();
   });
 
+  it("解析失败后显示手选格式兜底(终审 Important#10)", async () => {
+    let failParse = true;
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input).endsWith("/parse")) {
+        if (failParse) return Promise.resolve(jsonResponse(400, { error: "无法从列头识别引擎格式,请手选引擎" }));
+        return Promise.resolve(
+          jsonResponse(200, { records: [{ ...record, url: "https://picked.example.io/" }], detected_format: { engine: "fofa", container: "csv" }, warnings: [] }),
+        );
+      }
+      return Promise.resolve(jsonResponse(200, {}));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderDrawer();
+    fireEvent.click(screen.getByText("文件导入"));
+    const input = screen.getByLabelText(/选择文件/) as HTMLInputElement;
+    await fireEvent.change(input, { target: { files: [new File(["junk"], "junk.bin")] } });
+    await waitFor(() => expect(screen.getByText(/无法从列头识别引擎格式/)).toBeDefined());
+
+    // 手选引擎 + 容器后重试
+    fireEvent.change(screen.getByLabelText("手选引擎"), { target: { value: "fofa" } });
+    fireEvent.change(screen.getByLabelText("手选容器"), { target: { value: "csv" } });
+    failParse = false;
+    fireEvent.click(screen.getByRole("button", { name: /重试解析/ }));
+    await waitFor(() => expect(screen.getByText("https://picked.example.io/")).toBeDefined());
+  });
+
   it("历史 tab:渲染批次并经确认后回滚", async () => {
     let rolled = false;
     const batchRow = { id: 1, batch_key: "imp_1", name: "FOFA domain=x", source_type: "engine", engine: "fofa", imported: 3, updated: 1, failed: 0, created_at: "2026-12-03T10:00:00Z" };
