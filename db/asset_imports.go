@@ -253,3 +253,56 @@ WHERE type='service' AND service_type='other'
 	}
 	return out, nil
 }
+
+// ExistingDomains reports which domains already exist as subdomain or
+// root_domain assets (preview "already in library" markers).
+func (s *AssetStore) ExistingDomains(domains []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(domains) == 0 {
+		return out, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(domains)), ",")
+	args := make([]any, len(domains))
+	for i, d := range domains {
+		args[i] = d
+	}
+	rows, err := s.db.Query(`SELECT domain FROM assets WHERE type IN ('subdomain','root_domain') AND domain IN (`+ph+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out[d] = true
+	}
+	return out, rows.Err()
+}
+
+// ExistingIPs reports which IPs already exist as ip assets.
+func (s *AssetStore) ExistingIPs(ips []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(ips) == 0 {
+		return out, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ips)), ",")
+	args := make([]any, len(ips))
+	for i, ip := range ips {
+		args[i] = ip
+	}
+	rows, err := s.db.Query(`SELECT ip FROM assets WHERE type='ip' AND ip IN (`+ph+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ip string
+		if err := rows.Scan(&ip); err != nil {
+			return nil, err
+		}
+		out[ip] = true
+	}
+	return out, rows.Err()
+}

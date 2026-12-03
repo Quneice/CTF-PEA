@@ -981,7 +981,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/assets", s.listAssets)
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
+	mux.HandleFunc("PATCH /api/assets/{id}", s.patchAssetAnnotation)
 	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
+	mux.HandleFunc("POST /api/asset-imports/engines/{engine}/search", s.importEngineSearch)
+	mux.HandleFunc("POST /api/asset-imports/file/parse", s.importFileParse)
+	mux.HandleFunc("POST /api/asset-imports/import", s.importCommit)
+	mux.HandleFunc("GET /api/asset-imports/batches", s.importBatches)
+	mux.HandleFunc("DELETE /api/asset-imports/batches/{batch_key}", s.importBatchRollback)
 
 	// recon workbench（侦察工作台情报库）
 	mux.HandleFunc("GET /api/recon/targets", s.reconTargets)
