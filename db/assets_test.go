@@ -1357,3 +1357,220 @@ func TestAssetRoundtripNewFields(t *testing.T) {
 		t.Errorf("source_detail: %v", a.SourceDetail)
 	}
 }
+
+// =====================================================================
+// Task 3: upsert engine-field semantics
+// =====================================================================
+
+// TestUpsertSubdomainEngineFields covers: full-field write (①), partial
+// re-upsert keeps existing enrichment and created_by_batch while batch_id
+// follows the last toucher (②), and empty-field re-upsert preserves source
+// provenance (③).
+func TestUpsertSubdomainEngineFields(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := av2.UpsertSubdomain(UpsertSubdomainReq{
+		Domain:      "eng.example.io",
+		RecordType:  "A",
+		RecordValue: []string{"203.0.113.9"},
+		OS:          "Linux",
+		Country:     "中国",
+		City:        "北京",
+		ASN:         "AS9808",
+		Org:         "CMNET",
+		Extra:       map[string]any{"cert_issuer": "Let's Encrypt"},
+		SourceType:  "engine",
+		SourceDetail: map[string]any{
+			"engine": "fofa",
+			"query":  `domain="example.io"`,
+		},
+		BatchKey: "b1",
+		TaskID:   0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteAsset(d, id)
+	// also clean the side-effect ip/root_domain rows
+	defer d.Exec(`DELETE FROM assets WHERE root_domain='example.io' OR ip='203.0.113.9'`)
+
+	read := func() *Asset {
+		got, err := av2.GetByIDs([]int64{id})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("read failed: %v", err)
+		}
+		return got[0]
+	}
+	a := read()
+	if a.OS == nil || *a.OS != "Linux" || a.Country != "中国" || a.City != "北京" ||
+		a.ASN != "AS9808" || a.Org != "CMNET" {
+		t.Fatalf("full-field write wrong: %+v geo/os", a)
+	}
+	if a.SourceType != "engine" || a.BatchID != "b1" || a.CreatedByBatch != "b1" {
+		t.Fatalf("source write wrong: %q/%q/%q", a.SourceType, a.BatchID, a.CreatedByBatch)
+	}
+	if a.SourceDetail["engine"] != "fofa" {
+		t.Fatalf("source_detail wrong: %v", a.SourceDetail)
+	}
+	if a.Extra["cert_issuer"] != "Let's Encrypt" {
+		t.Fatalf("extra wrong: %v", a.Extra)
+	}
+
+	// ② re-upsert (same dedup key: domain+record_type) with only BatchKey=b2:
+	// enrichment/source preserved, batch_id follows, created_by_batch stays b1.
+	if _, err := av2.UpsertSubdomain(UpsertSubdomainReq{Domain: "eng.example.io", RecordType: "A", BatchKey: "b2"}); err != nil {
+		t.Fatal(err)
+	}
+	a = read()
+	if a.OS == nil || *a.OS != "Linux" || a.Country != "中国" || a.ASN != "AS9808" {
+		t.Fatalf("re-upsert must keep enrichment: %+v", a)
+	}
+	if a.SourceType != "engine" || a.SourceDetail["engine"] != "fofa" {
+		t.Fatalf("re-upsert must keep source: %q %v", a.SourceType, a.SourceDetail)
+	}
+	if a.BatchID != "b2" {
+		t.Fatalf("batch_id should follow last toucher: %q", a.BatchID)
+	}
+	if a.CreatedByBatch != "b1" {
+		t.Fatalf("created_by_batch must stay: %q", a.CreatedByBatch)
+	}
+
+	// ③ re-upsert (same key) passing no new fields at all: source untouched.
+	if _, err := av2.UpsertSubdomain(UpsertSubdomainReq{Domain: "eng.example.io", RecordType: "A", TaskID: 3}); err != nil {
+		t.Fatal(err)
+	}
+	a = read()
+	if a.SourceType != "engine" || a.BatchID != "b2" || a.CreatedByBatch != "b1" {
+		t.Fatalf("empty re-upsert must preserve source columns: %q/%q/%q", a.SourceType, a.BatchID, a.CreatedByBatch)
+	}
+}
+
+// TestUpsertBannerSemantics: banner is a latest-probe fact like status_code —
+// a non-null new value overwrites, an empty new value keeps the old one.
+func TestUpsertBannerSemantics(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := av2.UpsertOtherService(UpsertOtherServiceReq{
+		Domain: "svc.example.io", IP: "203.0.113.20", Port: 6379,
+		ServiceName: "redis", Banner: "REDIS-7.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = av2.DeleteByHost("svc.example.io")
+		_, _ = av2.DeleteByHost("203.0.113.20")
+	}()
+
+	read := func() string {
+		got, err := av2.GetByIDs([]int64{id})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("read failed: %v", err)
+		}
+		if got[0].Banner == nil {
+			return ""
+		}
+		return *got[0].Banner
+	}
+	if v := read(); v != "REDIS-7.0" {
+		t.Fatalf("banner write wrong: %q", v)
+	}
+
+	// non-null overwrites
+	if _, err := av2.UpsertOtherService(UpsertOtherServiceReq{
+		Domain: "svc.example.io", IP: "203.0.113.20", Port: 6379,
+		ServiceName: "redis", Banner: "REDIS-7.2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if v := read(); v != "REDIS-7.2" {
+		t.Fatalf("non-null banner must overwrite: %q", v)
+	}
+
+	// empty keeps
+	if _, err := av2.UpsertOtherService(UpsertOtherServiceReq{
+		Domain: "svc.example.io", IP: "203.0.113.20", Port: 6379,
+		ServiceName: "redis",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if v := read(); v != "REDIS-7.2" {
+		t.Fatalf("empty banner must keep old: %q", v)
+	}
+}
+
+// TestUpsertSideEffectBatchPropagation: rows created by the upsert pipeline's
+// internal side effects (subdomain→ip, service→root_domain/subdomain/ip) carry
+// the same batch/source values so batch rollback can see them.
+func TestUpsertSideEffectBatchPropagation(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	if _, err := av2.UpsertSubdomain(UpsertSubdomainReq{
+		Domain:      "sidefx.example.io",
+		RecordType:  "A",
+		RecordValue: []string{"203.0.113.30"},
+		BatchKey:    "bfx",
+		SourceType:  "engine",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE root_domain='example.io' OR ip='203.0.113.30'`)
+
+	var subBatch, ipBatch, rootBatch string
+	if err := d.QueryRow(`SELECT created_by_batch FROM assets WHERE domain='sidefx.example.io' AND type='subdomain'`).Scan(&subBatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT COALESCE(created_by_batch,'') FROM assets WHERE ip='203.0.113.30' AND type='ip'`).Scan(&ipBatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT COALESCE(created_by_batch,'') FROM assets WHERE domain='example.io' AND type='root_domain'`).Scan(&rootBatch); err != nil {
+		t.Fatal(err)
+	}
+	if subBatch != "bfx" || ipBatch != "bfx" || rootBatch != "bfx" {
+		t.Fatalf("side-effect rows missing batch stamp: sub=%q ip=%q root=%q", subBatch, ipBatch, rootBatch)
+	}
+
+	// service path: linkHostAssets should stamp too
+	if _, err := av2.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL: "https://web2.example.io", BatchKey: "bsvc", SourceType: "engine",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE root_domain='example.io' AND created_by_batch IN ('bsvc')`)
+	var svcSubBatch string
+	if err := d.QueryRow(`SELECT COALESCE(created_by_batch,'') FROM assets WHERE domain='web2.example.io' AND type='subdomain'`).Scan(&svcSubBatch); err != nil {
+		t.Fatal(err)
+	}
+	if svcSubBatch != "bsvc" {
+		t.Fatalf("service side-effect subdomain missing batch stamp: %q", svcSubBatch)
+	}
+}
+
+// TestUpsertExtraMergeViaReq: Extra maps from two upserts merge object-wise.
+func TestUpsertExtraMergeViaReq(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := av2.UpsertRootDomain(UpsertRootDomainReq{
+		Domain: "xmerge.io", Extra: map[string]any{"fofa_q": "x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteAsset(d, id)
+	if _, err := av2.UpsertRootDomain(UpsertRootDomainReq{
+		Domain: "xmerge.io", Extra: map[string]any{"quake_ts": "y"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := av2.GetByIDs([]int64{id})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("read failed: %v", err)
+	}
+	if got[0].Extra["fofa_q"] != "x" || got[0].Extra["quake_ts"] != "y" {
+		t.Fatalf("extra merge wrong: %v", got[0].Extra)
+	}
+}
