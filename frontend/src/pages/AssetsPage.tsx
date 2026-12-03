@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Eye, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import AssetDetailSections from '@/components/asset/AssetDetailSections';
 import CompanyCard from '@/components/asset/CompanyCard';
 import ImportAssetsDrawer from '@/components/asset/ImportAssetsDrawer';
 import DslSearch from '@/components/asset/DslSearch';
@@ -427,6 +428,8 @@ export default function AssetsPage() {
               <dt className="text-slate-400 dark:text-slate-500">最近活跃</dt>
               <dd className="text-slate-600 dark:text-slate-300">{formatDate(detail.lastSeen)}</dd>
             </dl>
+            {/* 资产增强区块:结构化字段 / 人工标注(保存后重拉)/ 来源批次 */}
+            <AssetDetailSections asset={detail} onSaved={() => void useAssetsStore.getState().load()} />
             <IntelligencePanel source={{ type: 'asset', id: detail.id }} />
           </div>
         )}

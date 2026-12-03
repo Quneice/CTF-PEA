@@ -246,9 +246,14 @@ export function rollbackImportBatch(batchKey: string): Promise<{ deleted: number
   );
 }
 
-/** 资产人工标注 PATCH。 */
+/** 资产人工标注 PATCH(前端 camelCase → server snake_case 契约)。 */
 export function patchAssetAnnotation(id: number, ann: import("./types").AssetAnnotationPatch): Promise<{ ok: boolean }> {
-  return api<{ ok: boolean }>(`/api/assets/${id}`, { method: "PATCH", body: JSON.stringify(ann) });
+  const body: Record<string, unknown> = {};
+  if (ann.note !== undefined) body.note = ann.note;
+  if (ann.tags !== undefined) body.tags = ann.tags;
+  if (ann.importance !== undefined) body.importance = ann.importance;
+  if (ann.assetStatus !== undefined) body.asset_status = ann.assetStatus;
+  return api<{ ok: boolean }>(`/api/assets/${id}`, { method: "PATCH", body: JSON.stringify(body) });
 }
 
 /** 搜索引擎凭据(GET 脱敏形态,由调用方维护未改动字段)。 */
