@@ -70,6 +70,9 @@ type Server struct {
 	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
 	basicAuth basicAuthGate
 
+	// searchEngineBases 覆盖搜索引擎 API 根地址(仅测试注入 httptest;生产走官方域名)。
+	searchEngineBases map[string]string
+
 	// mcpStoreOverride replaces the PostgreSQL-backed MCP server store in tests.
 	mcpStoreOverride mcpStore
 	// pentestTools points at the local pentest-tools sidecar. nil disables the
@@ -843,6 +846,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/settings/basic-auth", s.getBasicAuthSettings)
 	mux.HandleFunc("PUT /api/settings/basic-auth", s.saveBasicAuthSettings)
+	mux.HandleFunc("GET /api/settings/search-engines", s.getSearchEngines)
+	mux.HandleFunc("PUT /api/settings/search-engines", s.putSearchEngines)
+	mux.HandleFunc("POST /api/settings/search-engines/{engine}/test", s.testSearchEngine)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/version", s.version)

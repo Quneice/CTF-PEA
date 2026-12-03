@@ -105,8 +105,20 @@ func SetHTTPClient(c *http.Client) {
 	httpClient = c
 }
 
+// HTTPClient returns the current outbound client(server 层组合代理时读取/恢复)。
+func HTTPClient() *http.Client {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+	return httpClient
+}
+
 func client() *http.Client {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
 	return httpClient
+}
+
+// Empty 报告凭据是否完全未配置(连通性测试的前置校验)。
+func (c Credentials) Empty() bool {
+	return c.Email == "" && c.Key == "" && c.Username == "" && c.APIKey == "" && c.Token == ""
 }
