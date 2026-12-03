@@ -64,6 +64,21 @@ CREATE TABLE IF NOT EXISTS assets (
     method          TEXT,
     params          TEXT NOT NULL DEFAULT '[]',      -- JSON: JSONB[]
     extra           TEXT NOT NULL DEFAULT '{}',      -- JSONB
+    -- 资产增强(搜索引擎导入/人工标注/来源追踪,见 2026-12-03 设计):
+    os              TEXT,                            -- 操作系统
+    country         TEXT,
+    city            TEXT,
+    asn             TEXT,                            -- 自治系统号(引擎返回形态不一,存文本)
+    org             TEXT,                            -- ASN 组织/运营商
+    banner          TEXT,                            -- 服务 Banner,截断 2KB
+    note            TEXT NOT NULL DEFAULT '',        -- 人工备注
+    tags            TEXT NOT NULL DEFAULT '[]',      -- JSON: TEXT[]
+    importance      TEXT NOT NULL DEFAULT '',        -- high|medium|low|''
+    asset_status    TEXT NOT NULL DEFAULT '',        -- alive|offline|''
+    source_type     TEXT NOT NULL DEFAULT '',        -- engine|file|agent|manual|''
+    source_detail   TEXT NOT NULL DEFAULT '{}',      -- JSON {engine,query,file,...}
+    batch_id        TEXT NOT NULL DEFAULT '',        -- 最近触碰批次 key(空值保留语义)
+    created_by_batch TEXT NOT NULL DEFAULT '',       -- 首次创建批次 key,回滚依据
     created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_seen       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -85,6 +100,10 @@ CREATE INDEX IF NOT EXISTS idx_av2_root_domain  ON assets(root_domain) WHERE roo
 CREATE INDEX IF NOT EXISTS idx_av2_ip           ON assets(ip)          WHERE ip IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_av2_last_seen    ON assets(last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_av2_type_seen    ON assets(type, last_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_assets_country   ON assets(country) WHERE country IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_assets_asn       ON assets(asn)     WHERE asn IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_assets_batch     ON assets(created_by_batch) WHERE created_by_batch != '';
+CREATE INDEX IF NOT EXISTS idx_assets_status    ON assets(asset_status) WHERE asset_status != '';
 DROP TRIGGER IF EXISTS trg_av2_upd;
 CREATE TRIGGER trg_av2_upd BEFORE UPDATE ON assets
     FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
@@ -1365,4 +1384,21 @@ CREATE INDEX IF NOT EXISTS idx_recon_tool_time ON recon_records(tool_id, job_cre
 CREATE TABLE IF NOT EXISTS recon_tombstones (
     job_id     TEXT PRIMARY KEY,
     deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 资产导入批次:搜索引擎/文件导入以批次为单位登记统计,支持按批次回滚
+-- (只删 created_by_batch 命中且未被再触碰的行,守卫条件见 db/asset_imports.go)。
+CREATE TABLE IF NOT EXISTS asset_import_batches (
+    id            INTEGER PRIMARY KEY,
+    batch_key     TEXT NOT NULL UNIQUE,
+    name          TEXT NOT NULL,               -- 显示名:引擎+查询摘要 / 文件名
+    source_type   TEXT NOT NULL,               -- engine|file
+    engine        TEXT,                        -- fofa|hunter|quake|shodan
+    query         TEXT,
+    file_name     TEXT,
+    total_fetched INTEGER NOT NULL DEFAULT 0,
+    imported      INTEGER NOT NULL DEFAULT 0,  -- 新建
+    updated       INTEGER NOT NULL DEFAULT 0,  -- 更新已有
+    failed        INTEGER NOT NULL DEFAULT 0,
+    created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

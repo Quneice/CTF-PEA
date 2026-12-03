@@ -1272,3 +1272,88 @@ func TestJSONMergeObjectsFn(t *testing.T) {
 		t.Fatalf("both-invalid fallback wrong: %s", bothBad)
 	}
 }
+
+// =====================================================================
+// Task 2: import/enrichment columns migration + Asset struct fields
+// =====================================================================
+
+var assetImportNewColumns = []string{
+	"os", "country", "city", "asn", "org", "banner",
+	"note", "tags", "importance", "asset_status",
+	"source_type", "source_detail", "batch_id", "created_by_batch",
+}
+
+func TestAssetImportColumnsMigrated(t *testing.T) {
+	d, _, _ := testSetup(t)
+	defer d.Close()
+
+	for _, col := range assetImportNewColumns {
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM pragma_table_info('assets') WHERE name=?1`, col).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("assets.%s missing after migration", col)
+		}
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM pragma_table_info('asset_import_batches')`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("asset_import_batches table missing after migration")
+	}
+}
+
+func TestAssetRoundtripNewFields(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "roundtrip.io", TaskID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteAsset(d, id)
+
+	_, err = d.Exec(`UPDATE assets SET
+		os=?1, country=?2, city=?3, asn=?4, org=?5, banner=?6,
+		note=?7, tags=?8, importance=?9, asset_status=?10,
+		source_type=?11, source_detail=?12, batch_id=?13, created_by_batch=?14
+		WHERE id=?15`,
+		"Linux", "中国", "杭州", "AS4134", "CHINANET", "nginx banner",
+		"边界资产", `["tag1","tag2"]`, "high", "alive",
+		"engine", `{"engine":"fofa","query":"domain=\"roundtrip.io\""}`, "imp_x1", "imp_x1", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := av2.GetByIDs([]int64{id})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("GetByIDs failed: %v (%d)", err, len(got))
+	}
+	a := got[0]
+	if a.OS == nil || *a.OS != "Linux" {
+		t.Errorf("os: %v", a.OS)
+	}
+	if a.Country != "中国" || a.City != "杭州" {
+		t.Errorf("geo: %q/%q", a.Country, a.City)
+	}
+	if a.ASN != "AS4134" || a.Org != "CHINANET" {
+		t.Errorf("asn/org: %q/%q", a.ASN, a.Org)
+	}
+	if a.Banner == nil || *a.Banner != "nginx banner" {
+		t.Errorf("banner: %v", a.Banner)
+	}
+	if a.Note != "边界资产" || a.Importance != "high" || a.AssetStatus != "alive" {
+		t.Errorf("annotation: %q/%q/%q", a.Note, a.Importance, a.AssetStatus)
+	}
+	if len(a.Tags) != 2 || a.Tags[0] != "tag1" || a.Tags[1] != "tag2" {
+		t.Errorf("tags: %v", a.Tags)
+	}
+	if a.SourceType != "engine" || a.BatchID != "imp_x1" || a.CreatedByBatch != "imp_x1" {
+		t.Errorf("source: %q/%q/%q", a.SourceType, a.BatchID, a.CreatedByBatch)
+	}
+	if a.SourceDetail["engine"] != "fofa" {
+		t.Errorf("source_detail: %v", a.SourceDetail)
+	}
+}

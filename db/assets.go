@@ -58,6 +58,21 @@ type Asset struct {
 	TaskSource        string         `json:"task_source,omitempty"`
 	TaskSourceSummary string         `json:"task_source_summary,omitempty"`
 	TaskSourceNodeID  *int64         `json:"task_source_node_id,omitempty"`
+	// enrichment / import provenance(见 2026-12-03 资产增强设计)
+	OS             *string         `json:"os,omitempty"`
+	Country        string          `json:"country,omitempty"`
+	City           string          `json:"city,omitempty"`
+	ASN            string          `json:"asn,omitempty"`
+	Org            string          `json:"org,omitempty"`
+	Banner         *string         `json:"banner,omitempty"`
+	Note           string          `json:"note,omitempty"`
+	Tags           []string        `json:"tags,omitempty"`
+	Importance     string          `json:"importance,omitempty"`
+	AssetStatus    string          `json:"asset_status,omitempty"`
+	SourceType     string          `json:"source_type,omitempty"`
+	SourceDetail   map[string]any  `json:"source_detail,omitempty"`
+	BatchID        string          `json:"batch_id,omitempty"`
+	CreatedByBatch string          `json:"created_by_batch,omitempty"`
 }
 
 // AuthItem is one entry in the auth array.
@@ -1029,18 +1044,7 @@ func (s *AssetStore) QueryByType(typ string, limit, offset int) ([]*Asset, error
 	if offset < 0 {
 		offset = 0
 	}
-	rows, err := s.db.Query(`
-SELECT id, type, company_id, CAST(task_ids AS TEXT),
-       COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''),
-       COALESCE(CAST(c_segment AS TEXT),''), port,
-       COALESCE(icp,''), CAST(bound_domains AS TEXT), CAST(open_ports AS TEXT), COALESCE(record_type,''),
-       CAST(record_value AS TEXT), COALESCE(bundle_id,''), COALESCE(app_name,''),
-       COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
-       COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
-       COALESCE(favicon_mmh3,''), status_code, content_length,
-       COALESCE(page_title,''), CAST(technologies AS TEXT), CAST(auth AS TEXT),
-       COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT)
-FROM assets
+	rows, err := s.db.Query(assetSelectCols+`
 WHERE type = ?1
 ORDER BY last_seen DESC, id DESC
 LIMIT ?2 OFFSET ?3`, typ, limit, offset)
@@ -1061,17 +1065,7 @@ func (s *AssetStore) CountByType(typ string) (int, error) {
 // QueryByCompany returns assets for a company, optionally filtered by type.
 // limit <= 0 means no limit.
 func (s *AssetStore) QueryByCompany(companyID int64, typ string, limit, offset int) ([]*Asset, error) {
-	q := `SELECT id, type, company_id, CAST(task_ids AS TEXT),
-       COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''),
-       COALESCE(CAST(c_segment AS TEXT),''), port,
-       COALESCE(icp,''), CAST(bound_domains AS TEXT), CAST(open_ports AS TEXT), COALESCE(record_type,''),
-       CAST(record_value AS TEXT), COALESCE(bundle_id,''), COALESCE(app_name,''),
-       COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
-       COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
-       COALESCE(favicon_mmh3,''), status_code, content_length,
-       COALESCE(page_title,''), CAST(technologies AS TEXT), CAST(auth AS TEXT),
-       COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT)
-FROM assets WHERE company_id = ?1`
+	q := assetSelectCols + ` WHERE company_id = ?1`
 	args := []any{companyID}
 	if typ != "" {
 		args = append(args, typ)
@@ -1113,17 +1107,7 @@ func pageClause(args *[]any, limit, offset int) string {
 
 // QueryByTask returns assets rows that have a given task_id in task_ids.
 func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([]*Asset, error) {
-	q := `SELECT id, type, company_id, CAST(task_ids AS TEXT),
-       COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''),
-       COALESCE(CAST(c_segment AS TEXT),''), port,
-       COALESCE(icp,''), CAST(bound_domains AS TEXT), CAST(open_ports AS TEXT), COALESCE(record_type,''),
-       CAST(record_value AS TEXT), COALESCE(bundle_id,''), COALESCE(app_name,''),
-       COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
-       COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
-       COALESCE(favicon_mmh3,''), status_code, content_length,
-       COALESCE(page_title,''), CAST(technologies AS TEXT), CAST(auth AS TEXT),
-       COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT)
-FROM assets WHERE EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1)`
+	q := assetSelectCols + ` WHERE EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1)`
 	args := []any{taskID}
 	if typ != "" {
 		args = append(args, typ)
@@ -1320,7 +1304,8 @@ const assetSelectCols = `SELECT id, type, company_id, CAST(task_ids AS TEXT),
        COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
        COALESCE(favicon_mmh3,''), status_code, content_length,
        COALESCE(page_title,''), CAST(technologies AS TEXT), CAST(auth AS TEXT),
-       COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT)
+       COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT),` +
+	assetImportSelectCols + `
 FROM assets`
 
 // GetByIDs returns assets with the given ids (order preserved by id array order).
@@ -1431,9 +1416,11 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 	for rows.Next() {
 		a := &Asset{}
 		var taskIDsRaw, boundDomainsRaw, openPortsRaw, recordValueRaw, techsRaw, authRaw, paramsRaw, extraRaw []byte
+		var tagsRaw, sourceDetailRaw []byte
 		var port, statusCode sql.NullInt64
 		var contentLength sql.NullInt64
 		var companyID sql.NullInt64
+		var osVal, bannerVal sql.NullString
 		if err := rows.Scan(
 			&a.ID, &a.Type, &companyID, &taskIDsRaw,
 			&a.Domain, &a.RootDomain, &a.IP, &a.CSegment, &port,
@@ -1444,8 +1431,25 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			&a.FaviconMMH3, &statusCode, &contentLength,
 			&a.PageTitle, &techsRaw, &authRaw,
 			&a.Method, &paramsRaw, &extraRaw, &a.LastSeen,
+			&osVal, &a.Country, &a.City, &a.ASN, &a.Org,
+			&bannerVal, &a.Note, &tagsRaw, &a.Importance, &a.AssetStatus,
+			&a.SourceType, &sourceDetailRaw, &a.BatchID, &a.CreatedByBatch,
 		); err != nil {
 			return nil, err
+		}
+		if osVal.Valid && osVal.String != "" {
+			v := osVal.String
+			a.OS = &v
+		}
+		if bannerVal.Valid && bannerVal.String != "" {
+			v := bannerVal.String
+			a.Banner = &v
+		}
+		if len(tagsRaw) > 0 {
+			_ = json.Unmarshal(tagsRaw, &a.Tags)
+		}
+		if len(sourceDetailRaw) > 0 {
+			_ = json.Unmarshal(sourceDetailRaw, &a.SourceDetail)
 		}
 		if companyID.Valid {
 			cid := companyID.Int64

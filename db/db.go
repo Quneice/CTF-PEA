@@ -231,6 +231,9 @@ func Open(dsn string) (*DB, error) {
 		if err := ensureFindingQualityColumns(context.Background(), conn); err != nil {
 			return fmt.Errorf("migrate findings quality: %w", err)
 		}
+		if err := ensureAssetImportColumns(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate asset import columns: %w", err)
+		}
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}
