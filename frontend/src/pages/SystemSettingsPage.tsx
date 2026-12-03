@@ -7,6 +7,7 @@ import McpServerCard from '@/components/settings/McpServerCard';
 import ProxyCard from '@/components/settings/ProxyCard';
 import ProxyPoolCard from '@/components/settings/ProxyPoolCard';
 import PythonCard from '@/components/settings/PythonCard';
+import SearchEngineCard from '@/components/settings/SearchEngineCard';
 import UpdateDisabledCard from '@/components/settings/UpdateDisabledCard';
 import WebSearchCard from '@/components/settings/WebSearchCard';
 import { useSystemSettingsStore } from '@/stores/useSystemSettingsStore';
@@ -34,7 +35,7 @@ export default function SystemSettingsPage() {
         <h1 className="flex items-center gap-2 text-base font-semibold text-slate-800 dark:text-slate-100">
           <SlidersHorizontal className="size-4 text-emerald-600 dark:text-emerald-400" /> 系统设置
         </h1>
-        <p className="text-xs text-slate-400 dark:text-slate-500">流量捕获、出口代理与代理池、网络搜索、并发、MCP 服务端等全局配置</p>
+        <p className="text-xs text-slate-400 dark:text-slate-500">流量捕获、出口代理与代理池、网络搜索、搜索引擎凭据、并发、MCP 服务端等全局配置</p>
       </div>
 
       <EgressIpBanner />
@@ -48,6 +49,7 @@ export default function SystemSettingsPage() {
         <ProxyCard />
         <ProxyPoolCard />
         <WebSearchCard />
+        <SearchEngineCard />
         <ConcurrencyCard />
         <PythonCard />
         <McpServerCard />
