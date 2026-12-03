@@ -283,7 +283,7 @@ ON CONFLICT (domain) WHERE type = 'root_domain' DO UPDATE SET
         ELSE assets.company_source
     END,
     task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
-    extra      = assets.extra || EXCLUDED.extra,
+    extra      = json_merge_objects(assets.extra, EXCLUDED.extra),
     last_seen  = now()
 RETURNING id`, domain, icpVal, companyID, taskIDs).Scan(&id)
 	return id, err
@@ -517,7 +517,7 @@ ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDAT
     END,
     task_ids     = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
     record_value = json_merge_distinct(assets.record_value, EXCLUDED.record_value),
-    extra        = assets.extra || EXCLUDED.extra,
+    extra        = json_merge_objects(assets.extra, EXCLUDED.extra),
     last_seen    = now()
 RETURNING id`, domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs).Scan(&id)
 	return id, err

@@ -75,6 +75,14 @@ func init() {
 		return mergeJSONParams(argString(args[0]), argString(args[1]))
 	})
 
+	// json_merge_objects(a, b):浅合并两个 JSON 对象,b 覆盖 a。
+	// 一方 NULL/空/非法 JSON 时返回另一方文本;两方都坏时返回 '{}'。
+	// upsert 的 extra 合并专用(替代曾用的 `||` 文本拼接——那会把
+	// '{"a":1}' || '{}' 拼成非法 JSON)。
+	mustRegister("json_merge_objects", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		return mergeJSONObjects(argString(args[0]), argString(args[1]))
+	})
+
 	// cidr_contains(net, ip):PG `net >>= inet` 网段包含判断的 SQLite 版。
 	mustRegister("cidr_contains", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		n, err := netip.ParsePrefix(strings.TrimSpace(argString(args[0])))
@@ -341,6 +349,36 @@ func mergeJSONParams(a, b string) (driver.Value, error) {
 		arr = append(arr, e.elem)
 	}
 	return marshalCompact(arr)
+}
+
+// mergeJSONObjects 浅合并两个 JSON 对象文本,b 覆盖 a。一方 NULL/空/非法时
+// 原样返回另一方;两方都坏返回 '{}'。非对象 JSON(数组/标量)按非法处理——
+// extra 列的契约是对象。
+func mergeJSONObjects(a, b string) (driver.Value, error) {
+	parse := func(s string) map[string]any {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(s), &m); err != nil {
+			return nil
+		}
+		return m
+	}
+	ma, mb := parse(a), parse(b)
+	switch {
+	case ma == nil && mb == nil:
+		return "{}", nil
+	case ma == nil:
+		return marshalCompact(mb)
+	case mb == nil:
+		return marshalCompact(ma)
+	}
+	for k, v := range mb {
+		ma[k] = v
+	}
+	return marshalCompact(ma)
 }
 
 func marshalCompact(v any) (string, error) {

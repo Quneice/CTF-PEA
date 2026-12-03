@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -1154,4 +1155,120 @@ func TestQueryDSLInScopeMembership(t *testing.T) {
 	defer d.DeleteTask(associated.ID)
 	got, err = assets.GetByIDsInScope(associated.ID, ids)
 	assertIDs(got, err, ids...)
+}
+
+// =====================================================================
+// extra JSON merge (json_merge_objects)
+// =====================================================================
+
+// TestUpsertExtraMergeStaysValidJSON reproduces the legacy defect: the DO UPDATE
+// clause merged extra with `||` (text concatenation), so any re-upsert of a row
+// that already carried a JSON object in extra produced invalid JSON like
+// '{"a":1}{}'. After the fix the merge is a real object merge and repeated
+// upserts keep extra a valid JSON object.
+func TestUpsertExtraMergeStaysValidJSON(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "extramerge.io", TaskID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteAsset(d, id)
+
+	// Simulate an earlier writer that populated extra (Task 3 adds the column
+	// to the Req; until then only raw SQL can put an object there).
+	if _, err := d.Exec(`UPDATE assets SET extra = ?1 WHERE id = ?2`, `{"fofa_q":"x"}`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-upsert the same domain — the legacy code corrupted extra here.
+	if _, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "extramerge.io", TaskID: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	var extraRaw []byte
+	if err := d.QueryRow(`SELECT extra FROM assets WHERE id = ?1`, id).Scan(&extraRaw); err != nil {
+		t.Fatal(err)
+	}
+	var extra map[string]any
+	if err := json.Unmarshal(extraRaw, &extra); err != nil {
+		t.Fatalf("extra is not valid JSON after re-upsert: %v (raw=%s)", err, string(extraRaw))
+	}
+	if extra["fofa_q"] != "x" {
+		t.Fatalf("expected existing extra key preserved, got %s", string(extraRaw))
+	}
+}
+
+// TestUpsertSubdomainExtraMergeStaysValidJSON covers the same legacy defect on
+// the subdomain upsert path.
+func TestUpsertSubdomainExtraMergeStaysValidJSON(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := av2.UpsertSubdomain(UpsertSubdomainReq{Domain: "sub.extramerge.io", TaskID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteAsset(d, id)
+
+	if _, err := d.Exec(`UPDATE assets SET extra = ?1 WHERE id = ?2`, `{"quake_ts":"y"}`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := av2.UpsertSubdomain(UpsertSubdomainReq{Domain: "sub.extramerge.io", TaskID: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	var extraRaw []byte
+	if err := d.QueryRow(`SELECT extra FROM assets WHERE id = ?1`, id).Scan(&extraRaw); err != nil {
+		t.Fatal(err)
+	}
+	var extra map[string]any
+	if err := json.Unmarshal(extraRaw, &extra); err != nil {
+		t.Fatalf("extra is not valid JSON after re-upsert: %v (raw=%s)", err, string(extraRaw))
+	}
+	if extra["quake_ts"] != "y" {
+		t.Fatalf("expected existing extra key preserved, got %s", string(extraRaw))
+	}
+}
+
+// TestJSONMergeObjectsFn exercises the registered scalar function directly.
+func TestJSONMergeObjectsFn(t *testing.T) {
+	d, _, _ := testSetup(t)
+	defer d.Close()
+
+	var got string
+	if err := d.QueryRow(`SELECT json_merge_objects('{"a":1,"b":2}','{"b":3,"c":4}')`).Scan(&got); err != nil {
+		t.Fatalf("json_merge_objects not available: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(got), &m); err != nil {
+		t.Fatalf("merge result invalid JSON: %v (raw=%s)", err, got)
+	}
+	if m["a"] != float64(1) || m["b"] != float64(3) || m["c"] != float64(4) {
+		t.Fatalf("shallow merge wrong: %s", got)
+	}
+
+	// NULL / non-object sides fall back to the other side.
+	var single string
+	if err := d.QueryRow(`SELECT json_merge_objects(NULL,'{"k":1}')`).Scan(&single); err != nil {
+		t.Fatal(err)
+	}
+	if single != `{"k":1}` {
+		t.Fatalf("NULL fallback wrong: %s", single)
+	}
+	var empty string
+	if err := d.QueryRow(`SELECT json_merge_objects('not json','{"k":2}')`).Scan(&empty); err != nil {
+		t.Fatal(err)
+	}
+	if empty != `{"k":2}` {
+		t.Fatalf("invalid-JSON fallback wrong: %s", empty)
+	}
+	var bothBad string
+	if err := d.QueryRow(`SELECT json_merge_objects('not json',NULL)`).Scan(&bothBad); err != nil {
+		t.Fatal(err)
+	}
+	if bothBad != `{}` {
+		t.Fatalf("both-invalid fallback wrong: %s", bothBad)
+	}
 }
