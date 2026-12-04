@@ -1,4 +1,4 @@
-import { ChevronRight, FlaskConical, Search } from 'lucide-react';
+import { ChevronRight, FlaskConical, Search, MessageSquare } from 'lucide-react';
 import SeverityBadge from '@/components/finding/SeverityBadge';
 import { FINDING_STATUSES } from '@/stores/findingDto';
 import type { FindingRow } from '@/stores/useFindingsStore';
@@ -22,6 +22,8 @@ export interface FindingsTableActions {
   onRetest?: (f: FindingRow) => void;
   /** 深挖(打开深挖对话框) */
   onDeepen?: (f: FindingRow) => void;
+  /** 拉回对话页继续测试(跳 /chat?finding=&agent=pentest) */
+  onChat?: (f: FindingRow) => void;
   /** 有进行中复测的 findingId 集合(复测中角标) */
   activeRetestIds?: Set<string>;
 }
@@ -149,6 +151,17 @@ export default function FindingsTable({ items, actions }: { items: FindingRow[];
                           className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-emerald-600 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
                         >
                           <Search className="h-4 w-4" />
+                        </button>
+                      )}
+                      {actions?.onChat && (
+                        <button
+                          type="button"
+                          aria-label={`拉回对话 ${f.name}`}
+                          title="拉回对话页继续测试"
+                          onClick={() => actions?.onChat?.(f)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-violet-600 dark:hover:bg-slate-800 dark:hover:text-violet-400"
+                        >
+                          <MessageSquare className="h-4 w-4" />
                         </button>
                       )}
                       {clickable && (

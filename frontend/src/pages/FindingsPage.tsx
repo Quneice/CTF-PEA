@@ -266,6 +266,10 @@ export default function FindingsPage() {
       setDeepenFinding(f);
       setDeepenDescription('');
     },
+    onChat: (f: FindingRow) => {
+      const id = f.findingId || f.id;
+      navigate(`/chat?finding=${encodeURIComponent(id)}&agent=pentest`);
+    },
     activeRetestIds,
   };
 

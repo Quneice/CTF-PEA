@@ -9,6 +9,8 @@ import TodoPopover from '@/components/chat/TodoPopover';
 import Popover from '@/components/common/Popover';
 import Select from '@/components/common/Select';
 import { CONV_LIST_POLL_MS, useChatStore } from '@/stores/useChatStore';
+import { api } from '@/lib/api';
+import { buildFindingChatDraft } from '@/lib/findingChat';
 import { useInflightStore } from '@/stores/useInflightStore';
 import { useLlmSettingsStore } from '@/stores/useLlmSettingsStore';
 import { inflightStatusLine } from '@/lib/inflight';
@@ -122,10 +124,44 @@ export default function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId]);
 
-  // 草稿 agent 默认选第一个(auto 通常在首)
+  // 草稿 agent 默认选第一个(auto 通常在首);URL 预置的 agent 不在列表时同样回退
   useEffect(() => {
-    if (!draftAgent && agents.length > 0) setDraftAgent(agents[0]!.key);
+    if (agents.length === 0) return;
+    if (!draftAgent || !agents.some((a) => a.key === draftAgent)) setDraftAgent(agents[0]!.key);
   }, [agents, draftAgent]);
+
+  // 漏洞拉回(2026-12-04 finding-to-chat 设计):/chat?finding=&agent= 预填草稿,
+  // 不自动发送;处理一次即清查询参数,防切页签回来重复预填。详情拉取失败回退仅提及 token。
+  const prefillDone = useRef(false);
+  useEffect(() => {
+    if (prefillDone.current) return;
+    const findingId = params.get('finding');
+    if (!findingId) return;
+    prefillDone.current = true;
+    const agentParam = params.get('agent');
+    if (agentParam) setDraftAgent(agentParam);
+    void (async () => {
+      let name = '';
+      let endpoint = '';
+      let parameter = '';
+      try {
+        const f = await api<{ name?: string; vuln_class?: string; endpoint?: string; parameter?: string }>(
+          `/api/exploration/findings/${findingId}`,
+        );
+        name = f.name || f.vuln_class || '';
+        endpoint = f.endpoint || '';
+        parameter = f.parameter || '';
+      } catch {
+        // 回退为仅提及 token 的草稿
+      }
+      setInput(buildFindingChatDraft(findingId, name, endpoint, parameter));
+      const next = new URLSearchParams(params);
+      next.delete('finding');
+      next.delete('agent');
+      setParams(next, { replace: true });
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params]);
 
   const active = useMemo(() => conversations.find((c) => c.id === activeId) ?? null, [conversations, activeId]);
   const agent = agents.find((a) => a.key === active?.agentKey);

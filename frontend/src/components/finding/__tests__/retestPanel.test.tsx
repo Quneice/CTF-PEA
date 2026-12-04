@@ -3,7 +3,7 @@
 // conversationId != null 的记录渲染为 /chat?c=<id> 链接(对齐上游 finding-retest-panel
 // 的「查看会话」,ChatPage 以 ?c= 恢复选中);null(会话已删除)保持纯文本无链接。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import RetestPanel from "../RetestPanel";
 import { useRetestsStore, type FindingRetest } from "@/stores/useRetestsStore";
@@ -102,5 +102,35 @@ describe("RetestPanel 复测会话跳转(I-4)", () => {
     renderPanel();
     const link = screen.getByRole("link") as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/chat?c=9");
+  });
+});
+
+// 拉回对话(2026-12-04 finding-to-chat 设计):行内「拉回对话」按钮触发
+// onChat 回调并携带 finding;未挂回调时不渲染按钮。
+import FindingsTable from '../FindingsTable';
+import type { FindingRow } from '@/stores/useFindingsStore';
+
+describe('FindingsTable 行内拉回对话', () => {
+  const row: FindingRow = {
+    id: 'f1',
+    findingId: '42',
+    name: 'SQL 注入-订单查询',
+    vulnClass: 'sqli',
+    severity: 'high',
+    status: 'pending',
+    endpoint: 'https://x.example.com/api/orders',
+  } as unknown as FindingRow;
+
+  it('挂 onChat 时渲染按钮并携带 finding 触发', () => {
+    const onChat = vi.fn();
+    render(<FindingsTable items={[row]} actions={{ onChat }} />);
+    const btn = screen.getByRole('button', { name: `拉回对话 ${row.name}` });
+    fireEvent.click(btn);
+    expect(onChat).toHaveBeenCalledWith(row);
+  });
+
+  it('未挂 onChat 时不渲染按钮', () => {
+    render(<FindingsTable items={[row]} actions={{}} />);
+    expect(screen.queryByRole('button', { name: `拉回对话 ${row.name}` })).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Bot, Copy, FileText, Loader2, ShieldAlert } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, ArrowUpRight, Bot, Copy, FileText, Loader2, ShieldAlert, MessageSquare } from 'lucide-react';
 import Drawer from '@/components/common/Drawer';
 import EmptyState from '@/components/common/EmptyState';
 import Select from '@/components/common/Select';
@@ -165,6 +165,7 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
 
 export default function FindingDetailPage() {
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const push = useToastStore((s) => s.push);
   const id = params.get('id') ?? '';
   const contextTask = params.get('context_task') ?? '';
@@ -302,6 +303,15 @@ export default function FindingDetailPage() {
             </span>
           )}
           <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              title="在对话页(独立渗透 Agent)带着本漏洞上下文继续深入测试"
+              onClick={() => navigate(`/chat?finding=${encodeURIComponent(findingId)}&agent=pentest`)}
+              className="inline-flex items-center gap-1 rounded-md border border-violet-300 px-2 py-1 text-xs text-violet-600 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-400 dark:hover:bg-violet-950/40"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              拉回对话页测试
+            </button>
             <button
               type="button"
               onClick={() => setChatOpen(true)}
