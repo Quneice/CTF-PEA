@@ -39,6 +39,10 @@ function chatFetchMock() {
           endpoint: "https://x.example.com/api/orders",
           parameter: "id",
           severity: "high",
+          assets: [
+            { id: "9", type: "root_domain", label: "x.example.com" },
+            { id: "10", type: "ip", label: "203.0.113.7" },
+          ],
         }),
       );
     }
@@ -78,7 +82,10 @@ describe("ChatPage 漏洞预填", () => {
       return el!;
     });
     await waitFor(() => expect(editor.value).toContain("@[漏洞#42 SQL 注入-订单查询]"));
-    expect(editor.value).toContain("请继续深入测试这条漏洞");
+    // 资产目标显式列出 + 授权声明(拉回对话根因修复)
+    expect(editor.value).toContain("x.example.com");
+    expect(editor.value).toContain("203.0.113.7");
+    expect(editor.value).toContain("授权声明");
     expect(editor.value).toContain("目标端点:https://x.example.com/api/orders");
     // 不自动发送:任何 POST /conversations/{id}/messages 都不应发生
     const sent = fetchMock.mock.calls.some(([p, i]) => String(p).includes("/messages") && (i as RequestInit | undefined)?.method === "POST");

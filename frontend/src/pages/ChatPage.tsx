@@ -144,17 +144,25 @@ export default function ChatPage() {
       let name = '';
       let endpoint = '';
       let parameter = '';
+      let draftAssets: Array<{ label: string; type: string }> = [];
       try {
-        const f = await api<{ name?: string; vuln_class?: string; endpoint?: string; parameter?: string }>(
-          `/api/exploration/findings/${findingId}`,
-        );
+        const f = await api<{
+          name?: string;
+          vuln_class?: string;
+          endpoint?: string;
+          parameter?: string;
+          assets?: Array<{ label?: string; type?: string }>;
+        }>(`/api/exploration/findings/${findingId}`);
         name = f.name || f.vuln_class || '';
         endpoint = f.endpoint || '';
         parameter = f.parameter || '';
+        draftAssets = (f.assets ?? [])
+          .filter((a) => typeof a?.label === 'string' && a.label)
+          .map((a) => ({ label: a.label as string, type: typeof a.type === 'string' ? a.type : '' }));
       } catch {
         // 回退为仅提及 token 的草稿
       }
-      setInput(buildFindingChatDraft(findingId, name, endpoint, parameter));
+      setInput(buildFindingChatDraft(findingId, name, endpoint, parameter, draftAssets));
       const next = new URLSearchParams(params);
       next.delete('finding');
       next.delete('agent');
