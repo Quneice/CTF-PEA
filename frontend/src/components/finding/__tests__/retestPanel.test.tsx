@@ -134,3 +134,48 @@ describe('FindingsTable 行内拉回对话', () => {
     expect(screen.queryByRole('button', { name: `拉回对话 ${row.name}` })).toBeNull();
   });
 });
+
+// 误触修复(用户反馈):severity/status 单元格的空白区域点击也会冒泡到行级
+// onRowClick → 误入详情页。单元格整体必须阻止冒泡(与操作列同款)。
+describe('FindingsTable 严重度/状态单元格不冒泡到行点击', () => {
+  const row: FindingRow = {
+    id: 'f9',
+    findingId: '453',
+    name: '路径遍历',
+    vulnClass: 'lfi',
+    severity: 'medium',
+    status: 'pending',
+  } as unknown as FindingRow;
+
+  function setup() {
+    const onRowClick = vi.fn();
+    render(
+      <table>
+        <tbody>
+          <FindingsTable items={[row]} actions={{ onRowClick, onSeverityChange: vi.fn(), onStatusChange: vi.fn() }} />
+        </tbody>
+      </table>,
+    );
+    return onRowClick;
+  }
+
+  it('点击严重度单元格空白处不触发行点击', () => {
+    const onRowClick = setup();
+    const select = screen.getByLabelText('调整严重度 #453');
+    fireEvent.click(select.closest('td')!);
+    expect(onRowClick).not.toHaveBeenCalled();
+  });
+
+  it('点击状态单元格空白处不触发行点击', () => {
+    const onRowClick = setup();
+    const select = screen.getByLabelText('调整状态 #453');
+    fireEvent.click(select.closest('td')!);
+    expect(onRowClick).not.toHaveBeenCalled();
+  });
+
+  it('对照:点击名称单元格仍触发行点击(测试有效性)', () => {
+    const onRowClick = setup();
+    fireEvent.click(screen.getByText('路径遍历'));
+    expect(onRowClick).toHaveBeenCalledWith(row);
+  });
+});

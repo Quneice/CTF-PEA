@@ -65,7 +65,7 @@ export default function FindingsTable({ items, actions }: { items: FindingRow[];
                   clickable ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40' : ''
                 }`}
               >
-                <td className="px-4 py-2.5">
+                <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
                   {actions?.onSeverityChange ? (
                     <select
                       aria-label={`调整严重度 #${f.findingId || f.id}`}
@@ -100,7 +100,7 @@ export default function FindingsTable({ items, actions }: { items: FindingRow[];
                   <p className="truncate text-xs text-slate-500 dark:text-slate-400">{f.summary}</p>
                 </td>
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-500 dark:text-slate-400">{f.vulnclass}</td>
-                <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300" onClick={(e) => e.stopPropagation()}>
                   {actions?.onStatusChange ? (
                     <select
                       aria-label={`调整状态 #${f.findingId || f.id}`}
