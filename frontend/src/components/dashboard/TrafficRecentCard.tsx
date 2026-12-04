@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Activity } from 'lucide-react';
 import { useDashboardStore } from '@/stores/useDashboardStore';
+import GradientEdge from './GradientEdge';
 
 function statusColor(status: number): string {
   if (status >= 500) return 'text-red-500';
@@ -27,6 +28,7 @@ export default function TrafficRecentCard() {
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <GradientEdge className="from-indigo-500 to-sky-600" />
       <div className="mb-3 flex items-center gap-1.5">
         <Activity className="size-3.5 text-slate-500 dark:text-slate-400" />
         <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-100">流量近况</h2>

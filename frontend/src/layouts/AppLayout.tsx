@@ -30,12 +30,25 @@ import { PENTEST_CATEGORIES } from '@/lib/pentestCatalog';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useUiStore } from '@/stores/useUiStore';
 
+/** 单项专属强调色(完整类名字面量 —— Tailwind JIT 不支持运行时插值)。 */
+interface Accent {
+  /** 图标瓦片渐变(bg-gradient-to-br from-X-500 to-X-600) */
+  tile: string;
+  /** active 文字色 */
+  text: string;
+  /** active 背景色(低透明) */
+  activeBg: string;
+  /** active 瓦片阴影(带色彩透明度) */
+  glow: string;
+}
+
 interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
   /** true=仅路径完全一致时激活(叶子页);详情/子路径页挂 false 保持父级高亮 */
   end: boolean;
+  accent: Accent;
 }
 
 interface NavGroup {
@@ -58,6 +71,7 @@ interface CollapsibleNavGroup {
   icon: LucideIcon;
   /** 组头链接目标;侧栏图标态下整组只剩这个入口 */
   primaryTo: string;
+  accent: Accent;
   items: CollapsibleItem[];
 }
 
@@ -67,18 +81,18 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: '功能',
     items: [
-      { to: '/', label: '仪表盘', icon: LayoutDashboard, end: true },
-      { to: '/chat', label: '对话', icon: MessageSquare, end: false },
-      { to: '/tasks', label: '任务', icon: ListChecks, end: false },
-      { to: '/assets', label: '资产', icon: Globe, end: true },
-      { to: '/recon', label: '侦察', icon: Radar, end: true },
-      { to: '/traffic', label: '流量', icon: ArrowLeftRight, end: true },
-      { to: '/http-intercept', label: 'HTTP 拦截', icon: CirclePause, end: true },
-      { to: '/repeater', label: '重放器', icon: Repeat, end: true },
-      { to: '/fuzzer', label: '爆破', icon: Target, end: true },
-      { to: '/findings', label: '漏洞发现', icon: Bug, end: false },
-      { to: '/nday', label: 'Nday 漏洞库', icon: BookOpen, end: true },
-      { to: '/workspace', label: '工作空间', icon: FolderOpen, end: true },
+      { to: '/', label: '仪表盘', icon: LayoutDashboard, end: true, accent: { tile: 'from-sky-500 to-sky-600', text: 'text-sky-600 dark:text-sky-400', activeBg: 'bg-sky-500/10', glow: 'shadow-sky-500/30' } },
+      { to: '/chat', label: '对话', icon: MessageSquare, end: false, accent: { tile: 'from-violet-500 to-violet-600', text: 'text-violet-600 dark:text-violet-400', activeBg: 'bg-violet-500/10', glow: 'shadow-violet-500/30' } },
+      { to: '/tasks', label: '任务', icon: ListChecks, end: false, accent: { tile: 'from-amber-500 to-amber-600', text: 'text-amber-600 dark:text-amber-400', activeBg: 'bg-amber-500/10', glow: 'shadow-amber-500/30' } },
+      { to: '/assets', label: '资产', icon: Globe, end: true, accent: { tile: 'from-cyan-500 to-cyan-600', text: 'text-cyan-600 dark:text-cyan-400', activeBg: 'bg-cyan-500/10', glow: 'shadow-cyan-500/30' } },
+      { to: '/recon', label: '侦察', icon: Radar, end: true, accent: { tile: 'from-emerald-500 to-emerald-600', text: 'text-emerald-600 dark:text-emerald-400', activeBg: 'bg-emerald-500/10', glow: 'shadow-emerald-500/30' } },
+      { to: '/traffic', label: '流量', icon: ArrowLeftRight, end: true, accent: { tile: 'from-indigo-500 to-indigo-600', text: 'text-indigo-600 dark:text-indigo-400', activeBg: 'bg-indigo-500/10', glow: 'shadow-indigo-500/30' } },
+      { to: '/http-intercept', label: 'HTTP 拦截', icon: CirclePause, end: true, accent: { tile: 'from-orange-500 to-orange-600', text: 'text-orange-600 dark:text-orange-400', activeBg: 'bg-orange-500/10', glow: 'shadow-orange-500/30' } },
+      { to: '/repeater', label: '重放器', icon: Repeat, end: true, accent: { tile: 'from-fuchsia-500 to-fuchsia-600', text: 'text-fuchsia-600 dark:text-fuchsia-400', activeBg: 'bg-fuchsia-500/10', glow: 'shadow-fuchsia-500/30' } },
+      { to: '/fuzzer', label: '爆破', icon: Target, end: true, accent: { tile: 'from-rose-500 to-rose-600', text: 'text-rose-600 dark:text-rose-400', activeBg: 'bg-rose-500/10', glow: 'shadow-rose-500/30' } },
+      { to: '/findings', label: '漏洞发现', icon: Bug, end: false, accent: { tile: 'from-red-500 to-red-600', text: 'text-red-600 dark:text-red-400', activeBg: 'bg-red-500/10', glow: 'shadow-red-500/30' } },
+      { to: '/nday', label: 'Nday 漏洞库', icon: BookOpen, end: true, accent: { tile: 'from-teal-500 to-teal-600', text: 'text-teal-600 dark:text-teal-400', activeBg: 'bg-teal-500/10', glow: 'shadow-teal-500/30' } },
+      { to: '/workspace', label: '工作空间', icon: FolderOpen, end: true, accent: { tile: 'from-blue-500 to-blue-600', text: 'text-blue-600 dark:text-blue-400', activeBg: 'bg-blue-500/10', glow: 'shadow-blue-500/30' } },
     ],
   },
 ];
@@ -89,6 +103,7 @@ const COLLAPSIBLE_GROUPS: CollapsibleNavGroup[] = [
     label: '渗透工具',
     icon: Crosshair,
     primaryTo: '/pentest-tools',
+    accent: { tile: 'from-purple-500 to-purple-600', text: 'text-purple-600 dark:text-purple-400', activeBg: 'bg-purple-500/10', glow: 'shadow-purple-500/30' },
     items: PENTEST_CATEGORIES.map((category) => ({
       to: `/pentest-tools?category=${category.id}`,
       category: category.id,
@@ -100,6 +115,7 @@ const COLLAPSIBLE_GROUPS: CollapsibleNavGroup[] = [
     label: '平台管理',
     icon: Server,
     primaryTo: '/agents',
+    accent: { tile: 'from-slate-500 to-slate-600', text: 'text-slate-600 dark:text-slate-300', activeBg: 'bg-slate-500/10', glow: 'shadow-slate-500/30' },
     items: [
       { to: '/agents', label: 'Agents', end: false },
       { to: '/mcp', label: 'MCP', end: true },
@@ -151,12 +167,26 @@ export default function AppLayout() {
     return <Navigate to={status === 'setup' ? '/setup' : '/login'} replace />;
   }
 
-  const linkClass = (isActive: boolean) =>
-    `flex items-center gap-3 rounded-md px-3 py-2 text-sm ${
-      isActive
-        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+  const linkClass = (isActive: boolean, accent?: Accent) =>
+    `group flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors ${
+      isActive && accent
+        ? `${accent.activeBg} ${accent.text} font-medium`
+        : isActive
+          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+          : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
     }`;
+
+  // 图标渐变瓦片:active 时该专属色阴影发光,hover 由外层 group 触发轻微放大(2026-12-04 设计)
+  const tileClass = (accent: Accent, isActive: boolean) =>
+    `flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-gradient-to-br text-white transition-transform group-hover:scale-110 ${
+      accent.tile
+    } ${isActive ? `shadow-md ${accent.glow}` : 'shadow-sm'}`;
+
+  const iconTile = (Icon: LucideIcon, accent: Accent, isActive: boolean) => (
+    <span data-accent-tile className={tileClass(accent, isActive)}>
+      <Icon className="h-3.5 w-3.5" />
+    </span>
+  );
 
   const subLinkClass = (isActive: boolean) =>
     `block truncate rounded-md px-2 py-1.5 text-[13px] ${
@@ -173,17 +203,21 @@ export default function AppLayout() {
         </p>
       )}
       <div className="space-y-1">
-        {group.items.map(({ to, label, icon: Icon, end }) => (
+        {group.items.map(({ to, label, icon: Icon, end, accent }) => (
           <NavLink
             key={to}
             to={to}
             end={end}
             title={label}
             onClick={onNavigate}
-            className={({ isActive }) => linkClass(isActive)}
+            className={({ isActive }) => linkClass(isActive, accent)}
           >
-            <Icon className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span className="truncate">{label}</span>}
+            {({ isActive }) => (
+              <>
+                {iconTile(Icon, accent, isActive)}
+                {!sidebarCollapsed && <span className="truncate">{label}</span>}
+              </>
+            )}
           </NavLink>
         ))}
       </div>
@@ -196,8 +230,8 @@ export default function AppLayout() {
     if (sidebarCollapsed) {
       return (
         <div key={group.id}>
-          <NavLink to={group.primaryTo} title={group.label} onClick={onNavigate} className={linkClass(false)}>
-            <group.icon className="h-4 w-4 shrink-0" />
+          <NavLink to={group.primaryTo} title={group.label} onClick={onNavigate} className={linkClass(false, group.accent)}>
+            {iconTile(group.icon, group.accent, false)}
           </NavLink>
         </div>
       );
@@ -205,9 +239,13 @@ export default function AppLayout() {
     return (
       <div key={group.id}>
         <div className="flex items-center gap-1 pr-1 pt-1">
-          <NavLink to={group.primaryTo} title={group.label} onClick={onNavigate} className={({ isActive }) => `${linkClass(isActive)} flex-1`}>
-            <group.icon className="h-4 w-4 shrink-0" />
-            <span className="truncate">{group.label}</span>
+          <NavLink to={group.primaryTo} title={group.label} onClick={onNavigate} className={({ isActive }) => `${linkClass(isActive, group.accent)} flex-1`}>
+            {({ isActive }) => (
+              <>
+                {iconTile(group.icon, group.accent, isActive)}
+                <span className="truncate">{group.label}</span>
+              </>
+            )}
           </NavLink>
           <button
             type="button"
@@ -266,7 +304,9 @@ export default function AppLayout() {
         }`}
       >
         <div className="flex h-12 items-center gap-2 border-b border-slate-200 px-3 dark:border-slate-800">
-          <ShieldAlert className="h-5 w-5 shrink-0 text-emerald-500" />
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-500/30">
+            <ShieldAlert className="h-4 w-4" />
+          </span>
           {!sidebarCollapsed && <span className="truncate font-semibold">CTF-PENTEST</span>}
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto p-2">{navGroups()}</nav>

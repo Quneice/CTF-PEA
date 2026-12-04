@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useApprovalsStore } from '@/stores/useApprovalsStore';
+import GradientEdge from './GradientEdge';
 
 // 待审批提醒卡(Task 24 吸收上游 dashboard pending 区):
 // 数据复用 useApprovalsStore(Phase 2 已交付 GET /api/intercept/pending 映射),
@@ -11,6 +12,7 @@ export default function PendingApprovalsCard({ limit = 3 }: { limit?: number }) 
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <GradientEdge className="from-orange-500 to-amber-600" />
       <div className="mb-3 flex items-center gap-1.5">
         {count > 0 ? (
           <ShieldAlert className="size-3.5 text-amber-500" />

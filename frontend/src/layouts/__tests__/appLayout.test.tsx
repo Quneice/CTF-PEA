@@ -82,3 +82,53 @@ describe('AppLayout 导航分组', () => {
     expect(screen.getByRole('link', { name: '信息收集' })).toBeTruthy();
   });
 });
+
+describe('AppLayout 视觉增强(2026-12-04 设计)', () => {
+  it('每个导航项渲染专属渐变图标瓦片', () => {
+    renderLayout();
+    // 抽样断言:各功能项的瓦片使用各自专属渐变(完整类名,无插值)
+    const expected: Array<[string, string]> = [
+      ['仪表盘', 'from-sky-500'],
+      ['对话', 'from-violet-500'],
+      ['任务', 'from-amber-500'],
+      ['资产', 'from-cyan-500'],
+      ['侦察', 'from-emerald-500'],
+      ['流量', 'from-indigo-500'],
+      ['HTTP 拦截', 'from-orange-500'],
+      ['重放器', 'from-fuchsia-500'],
+      ['爆破', 'from-rose-500'],
+      ['漏洞发现', 'from-red-500'],
+      ['Nday 漏洞库', 'from-teal-500'],
+      ['工作空间', 'from-blue-500'],
+    ];
+    for (const [label, gradient] of expected) {
+      const link = screen.getByRole('link', { name: label });
+      const tile = link.querySelector('[data-accent-tile]');
+      expect(tile, `${label} 缺少图标瓦片`).toBeTruthy();
+      expect(tile?.className).toContain(gradient);
+      expect(tile?.className).toContain('bg-gradient-to-br');
+    }
+    // 折叠组头
+    expect(screen.getByRole('link', { name: '渗透工具' }).querySelector('[data-accent-tile]')?.className).toContain('from-purple-500');
+    expect(screen.getByRole('link', { name: '平台管理' }).querySelector('[data-accent-tile]')?.className).toContain('from-slate-500');
+  });
+
+  it('14 个导航项渐变色两两不同', () => {
+    renderLayout();
+    const tiles = Array.from(document.querySelectorAll('[data-accent-tile]'));
+    const gradients = tiles.map((t) => t.className);
+    expect(gradients.length).toBeGreaterThanOrEqual(14);
+    expect(new Set(gradients).size).toBe(gradients.length);
+  });
+
+  it('active 导航项使用专属色而非全局 emerald', () => {
+    renderLayout('/recon');
+    // 侦察专属色 emerald 本身与旧全局色同名,选一个非 emerald 项验证:在 /tasks 下
+    cleanup();
+    renderLayout('/tasks');
+    const activeLink = screen.getByRole('link', { name: '任务' });
+    expect(activeLink.className).toContain('text-amber-600');
+    expect(activeLink.className).toContain('bg-amber-500/10');
+    expect(activeLink.className).not.toContain('text-emerald');
+  });
+});

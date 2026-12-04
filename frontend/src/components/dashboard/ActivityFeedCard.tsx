@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { ScrollText } from 'lucide-react';
 import { timeAgo } from '@/lib/formatters';
 import { useDashboardStore } from '@/stores/useDashboardStore';
+import GradientEdge from './GradientEdge';
 
 const KIND_LABEL: Record<string, string> = {
   text: '输出',
@@ -29,6 +30,7 @@ export default function ActivityFeedCard() {
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <GradientEdge className="from-violet-500 to-purple-600" />
       <div className="mb-3 flex items-center gap-1.5">
         <ScrollText className="size-3.5 text-slate-500 dark:text-slate-400" />
         <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-100">活动流</h2>

@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { Network } from 'lucide-react';
 import { ASSET_KINDS, ASSET_KIND_LABEL } from '@/lib/assetMappers';
 import { useDashboardStore } from '@/stores/useDashboardStore';
+import GradientEdge from './GradientEdge';
 
 // 资产分布卡(Task 24 吸收上游 dashboard 资产分布区):
 // GET /api/assets/counts 裸 map → 按固定类型顺序渲染占比条(15s 刷新)。
@@ -15,6 +16,7 @@ export default function AssetCountsCard() {
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <GradientEdge className="from-cyan-500 to-blue-600" />
       <div className="mb-3 flex items-center gap-1.5">
         <Network className="size-3.5 text-slate-500 dark:text-slate-400" />
         <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-100">资产分布</h2>
