@@ -1255,7 +1255,14 @@ func (s *Server) Handler() http.Handler {
 	top := http.NewServeMux()
 	top.HandleFunc(mcpEndpointPath, s.serveMCP)
 	top.Handle("/", s.requireBasicAuth(root))
-	return top
+	// 诊断用请求日志(拉回对话/分级调整 Failed to fetch 排查):非 GET 请求逐条落
+	// server_logs,能直接回答「请求是否抵达 server、状态码多少」。
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			log.Printf("[req] %s %s", r.Method, r.URL.Path)
+		}
+		top.ServeHTTP(w, r)
+	})
 }
 
 // --- handlers ---
@@ -2702,7 +2709,9 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 // sync. Returns the updated finding DTO.
 func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
+	log.Printf("[finding-patch] enter id=%d", id)
 	if id <= 0 {
+		log.Printf("[finding-patch] reject bad id")
 		writeErr(w, 400, "bad finding id")
 		return
 	}
@@ -2713,10 +2722,12 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		VulnClass *string `json:"vulnclass"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		log.Printf("[finding-patch] id=%d decode error: %v", id, err)
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
 	if body.Status == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
+		log.Printf("[finding-patch] id=%d nothing to update", id)
 		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass")
 		return
 	}
@@ -2748,13 +2759,16 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := s.m.pg.SetFindingSeverity(id, *body.Severity)
 		if err != nil {
+			log.Printf("[finding-patch] id=%d severity error: %v", id, err)
 			writeErr(w, 500, err.Error())
 			return
 		}
 		if n == 0 {
+			log.Printf("[finding-patch] id=%d severity: finding not found", id)
 			writeErr(w, 404, "finding not found")
 			return
 		}
+		log.Printf("[finding-patch] id=%d severity -> %s ok", id, *body.Severity)
 	}
 	if body.Name != nil {
 		n, err := s.m.pg.SetFindingName(id, strings.TrimSpace(*body.Name))
@@ -4674,7 +4688,7 @@ func cors(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
 		w.Header().Add("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(204)
