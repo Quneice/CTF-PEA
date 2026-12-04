@@ -376,3 +376,34 @@ func TestChatMentionStableAndLegacyTokens(t *testing.T) {
 		t.Fatalf("accepted unknown kind: %+v %v", refs, err)
 	}
 }
+
+// TestChatMentionPreambleHonorsExplicitInstruction(拉回对话根因修复):
+// 快照附言原措辞「仅凭引用不代表要求执行扫描」会压制草稿里用户显式的实测指令
+// (AI 依据它走最保守路径)。附言需澄清授权层级:用户同消息内的明确指示优先,
+// 但平台授权规则(OPSEC/任务约束)仍然生效。
+func TestChatMentionPreambleHonorsExplicitInstruction(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer m.Close()
+	pg := m.pg
+	if _, err := pg.Exec(`INSERT INTO findings(task_id, vulnclass, name, severity, summary, evidence, worker)
+		VALUES (NULL, 'sqli', '注入', 'high', 's', 'e', 'w')`); err != nil {
+		t.Fatal(err)
+	}
+	var fid int64
+	if err := pg.QueryRow(`SELECT id FROM findings ORDER BY id DESC LIMIT 1`).Scan(&fid); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := composeChatMentionMessage(pg, fmt.Sprintf("@[漏洞#%d]", fid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "明确指示和授权声明优先") {
+		t.Fatalf("preamble missing explicit-instruction clause: %s", msg[:min(len(msg), 400)])
+	}
+	if !strings.Contains(msg, "仅凭引用不代表授权") {
+		t.Fatalf("preamble must keep the no-authorization-by-reference boundary: %s", msg[:min(len(msg), 400)])
+	}
+}
