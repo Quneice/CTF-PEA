@@ -7,7 +7,7 @@
 //   时前端才按 kind 回退,避免把公网 endpoint 误放内网
 // 全部导出为确定性纯函数,可直接单测(折叠 roundtrip / zone 三值 / databaseEngine 识别)。
 import type { LucideIcon } from "lucide-react";
-import { AppWindow, Building2, Globe, Link2, Radio, Server, Waypoints } from "lucide-react";
+import { AppWindow, Building2, GitBranch, Globe, Link2, Network, Radio, Server, Waypoints } from "lucide-react";
 import type { CoverageGraphNode } from "./types";
 
 export type CoverageKind = CoverageGraphNode["kind"];
@@ -23,6 +23,8 @@ export const COVERAGE_KINDS: CoverageKind[] = [
   "service",
   "app",
   "endpoint",
+  "segment",
+  "pivot",
 ];
 
 export function isCoverageKind(v: unknown): v is CoverageKind {
@@ -41,6 +43,8 @@ export const COVERAGE_KIND_META: Record<
   service: { label: "服务", icon: Radio, iconBg: "bg-amber-500", hex: "#f59e0b", size: 26 },
   app: { label: "应用", icon: AppWindow, iconBg: "bg-fuchsia-500", hex: "#d946ef", size: 26 },
   endpoint: { label: "接口", icon: Link2, iconBg: "bg-rose-500", hex: "#f43f5e", size: 20 },
+  segment: { label: "网段", icon: Network, iconBg: "bg-teal-600", hex: "#0d9488", size: 30 },
+  pivot: { label: "跳板", icon: GitBranch, iconBg: "bg-violet-600", hex: "#7c3aed", size: 26 },
 };
 
 /** zone → 中文标签 / 说明 / 画布列中心 x。三区自左向右:互联网 → 边界 → 内网。 */
@@ -67,6 +71,13 @@ export function computeZone(node: CoverageGraphNode): Zone {
       return "internet";
     case "service":
       return "boundary";
+    case "segment":
+      if (node.segmentLayer === "internet" || node.segmentLayer === "boundary" || node.segmentLayer === "internal") {
+        return node.segmentLayer;
+      }
+      return "internal";
+    case "pivot":
+      return "internal";
     default:
       return "internal";
   }
@@ -130,6 +141,8 @@ export type LayoutNode = FoldLayoutNode | AssetLayoutNode;
 export interface LayoutEdge {
   src: string;
   dst: string;
+  /** 非空表示可达/信任边（reaches/via/trusts）。 */
+  rel?: string;
 }
 
 /** 成员排序:已测在前,再按 label;折叠抽屉与 hidden 数组顺序稳定。 */
@@ -230,16 +243,18 @@ export function groupAndCollapse(
   const remap = (key: string) => foldCover.get(key) ?? key;
   const layoutEdges: LayoutEdge[] = [];
   const seen = new Set<string>();
-  const pushEdge = (src: string, dst: string) => {
+  const pushEdge = (src: string, dst: string, rel?: string) => {
     if (src === dst) return;
     const sig = `${src}\u0000${dst}`;
     if (seen.has(sig)) return;
     seen.add(sig);
-    layoutEdges.push({ src, dst });
+    const edge: LayoutEdge = { src, dst };
+    if (rel) edge.rel = rel;
+    layoutEdges.push(edge);
   };
   for (const e of edges) {
     if (!byKey.has(e.src) || !byKey.has(e.dst)) continue;
-    pushEdge(remap(e.src), remap(e.dst));
+    pushEdge(remap(e.src), remap(e.dst), e.rel);
   }
   // 兜底:折叠节点必须有指向父的边(成员可能没有孩子→父边时保持组挂在父下)
   for (const f of foldNodes) pushEdge(f.key, f.parentKey);
@@ -279,6 +294,8 @@ const KIND_RANK: Record<CoverageKind, number> = {
   service: 4,
   app: 5,
   endpoint: 6,
+  segment: 7,
+  pivot: 8,
 };
 
 /** 分区世界高(背景列高度随最大列行数伸缩)。 */

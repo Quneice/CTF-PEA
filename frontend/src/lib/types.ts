@@ -444,7 +444,16 @@ export interface ExploreEdge {
 
 export interface CoverageGraphNode {
   key: string;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint";
+  kind:
+    | "company"
+    | "root_domain"
+    | "subdomain"
+    | "ip"
+    | "service"
+    | "app"
+    | "endpoint"
+    | "segment"
+    | "pivot";
   label: string;
   tested: boolean;
   inScope: boolean;
@@ -461,11 +470,22 @@ export interface CoverageGraphNode {
   statusCode?: number;
   zone?: "internet" | "boundary" | "internal";
   zoneReason?: string;
+  // 内网资产模型
+  segmentId?: number;
+  segmentLayer?: string;
+  segmentLabel?: string;
+  viaPivotId?: number;
+  pivotKind?: string;
+  pivotStatus?: string;
+  accessKind?: string;
+  accessPrivilege?: string;
 }
 
 export interface CoverageGraphEdge {
   src: string;
   dst: string;
+  /** 非空表示可达/信任边（reaches/via/trusts），否则是包含边。 */
+  rel?: string;
 }
 
 // ---- 活动/会话 ----
@@ -474,6 +494,8 @@ export type ActivityKind =
   | "tool_use"
   | "tool_result"
   | "text"
+  /** 流式渲染的部分文本:running 时可见,完成后由 result/text 行承载全文 */
+  | "text_partial"
   | "thinking"
   | "result"
   | "user"

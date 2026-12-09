@@ -51,6 +51,12 @@ const KIND_ICON: Record<CoverageKind, string> = {
   endpoint: svgUri(
     '<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>',
   ),
+  segment: svgUri(
+    '<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>',
+  ),
+  pivot: svgUri(
+    '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  ),
 };
 
 const DATABASE_ICON: Record<string, string> = {
@@ -82,7 +88,7 @@ type G6NodeDatum = {
   style: { x: number; y: number };
 };
 
-type G6EdgeDatum = { source: string; target: string; active: boolean };
+type G6EdgeDatum = { source: string; target: string; active: boolean; rel?: string };
 
 const nd = (d: unknown) => d as G6NodeDatum;
 const ed = (d: unknown) => d as G6EdgeDatum;
@@ -199,6 +205,7 @@ export default function CoverageGraph({ onNodeClick, onFoldClick }: CoverageGrap
       source: e.dst,
       target: e.src,
       active: activePath.includes(e.src) && activePath.includes(e.dst),
+      ...(e.rel ? { rel: e.rel } : {}),
     }));
     return { nodes: nodeDatums, edges: edgeDatums };
   }, [layout, positions, activePath]);
@@ -290,6 +297,7 @@ export default function CoverageGraph({ onNodeClick, onFoldClick }: CoverageGrap
             stroke: (d: unknown) => (ed(d).active ? "#0f766e" : "#cbd5e1"),
             lineWidth: (d: unknown) => (ed(d).active ? 2.5 : 1),
             opacity: (d: unknown) => (gDataRef.current.edges.some((e) => e.active) && !ed(d).active ? 0.18 : 1),
+            lineDash: (d: unknown) => (ed(d).rel ? [6, 4] : [0]),
             endArrow: true,
           },
         },

@@ -141,6 +141,17 @@ function AssetDrawerContent({ node, onClose }: { node: CoverageGraphNode; onClos
           <DetailRow label="状态码">
             {node.statusCode != null ? <span className="tabular-nums">{node.statusCode}</span> : undefined}
           </DetailRow>
+          <DetailRow label="网段">{node.segmentLabel || undefined}</DetailRow>
+          <DetailRow label="分段 ID">
+            {node.segmentId != null ? <span className="font-mono text-xs">#{node.segmentId}</span> : undefined}
+          </DetailRow>
+          <DetailRow label="经跳板">
+            {node.viaPivotId != null ? <span className="font-mono text-xs">#{node.viaPivotId}</span> : undefined}
+          </DetailRow>
+          <DetailRow label="跳板类型">{node.pivotKind}</DetailRow>
+          <DetailRow label="跳板状态">{node.pivotStatus}</DetailRow>
+          <DetailRow label="访问方式">{node.accessKind}</DetailRow>
+          <DetailRow label="权限级别">{node.accessPrivilege}</DetailRow>
           <DetailRow label="资产 ID">
             {node.assetId != null ? <span className="font-mono text-xs">#{node.assetId}</span> : undefined}
           </DetailRow>

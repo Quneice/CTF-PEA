@@ -322,3 +322,31 @@ describe("useCoverageStore 拓扑映射轮询(fake timers)", () => {
     expect(s.conversationId).toBeNull();
   });
 });
+
+describe("useCoverageStore(内网资产模型)", () => {
+  it("load:segment/pivot 节点与 rel 边映射", async () => {
+    mockGraph({
+      nodes: [
+        {
+          key: "s:1", kind: "segment", label: "生产区", tested: false, in_scope: true,
+          zone: "internal", segment_id: 1, segment_layer: "internal", segment_label: "生产区",
+        },
+        {
+          key: "p:1", kind: "pivot", label: "socks5 10.0.0.5", tested: false, in_scope: true,
+          zone: "internal", pivot_kind: "socks5", pivot_status: "active",
+        },
+      ],
+      edges: [{ src: "p:1", dst: "s:1", rel: "reaches" }],
+    });
+    await useCoverageStore.getState().load("9");
+    const s = useCoverageStore.getState();
+    expect(s.nodes[0].kind).toBe("segment");
+    expect(s.nodes[0].segmentId).toBe(1);
+    expect(s.nodes[0].segmentLayer).toBe("internal");
+    expect(s.nodes[0].segmentLabel).toBe("生产区");
+    expect(s.nodes[1].kind).toBe("pivot");
+    expect(s.nodes[1].pivotKind).toBe("socks5");
+    expect(s.nodes[1].pivotStatus).toBe("active");
+    expect(s.edges).toEqual([{ src: "p:1", dst: "s:1", rel: "reaches" }]);
+  });
+});

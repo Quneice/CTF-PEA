@@ -40,6 +40,15 @@ export interface RawCoverageNode {
   status_code?: unknown;
   zone?: unknown;
   zone_reason?: unknown;
+  // 内网资产模型
+  segment_id?: unknown;
+  segment_layer?: unknown;
+  segment_label?: unknown;
+  via_pivot_id?: unknown;
+  pivot_kind?: unknown;
+  pivot_status?: unknown;
+  access_kind?: unknown;
+  access_privilege?: unknown;
 }
 
 function str(v: unknown): string {
@@ -74,15 +83,24 @@ export function mapCoverageNode(raw: RawCoverageNode): CoverageGraphNode {
     statusCode: num(raw.status_code),
     zone: (ZONES as string[]).includes(zone) ? (zone as CoverageGraphNode["zone"]) : undefined,
     zoneReason: str(raw.zone_reason) || undefined,
+    segmentId: num(raw.segment_id),
+    segmentLayer: str(raw.segment_layer) || undefined,
+    segmentLabel: str(raw.segment_label) || undefined,
+    viaPivotId: num(raw.via_pivot_id),
+    pivotKind: str(raw.pivot_kind) || undefined,
+    pivotStatus: str(raw.pivot_status) || undefined,
+    accessKind: str(raw.access_kind) || undefined,
+    accessPrivilege: str(raw.access_privilege) || undefined,
   };
 }
 
 /** server 边 → 桌面 CoverageGraphEdge(端点缺失丢弃,由调用方过滤)。 */
-export function mapCoverageEdge(raw: { src?: unknown; dst?: unknown }): CoverageGraphEdge | null {
+export function mapCoverageEdge(raw: { src?: unknown; dst?: unknown; rel?: unknown }): CoverageGraphEdge | null {
   const src = str(raw.src);
   const dst = str(raw.dst);
   if (!src || !dst) return null;
-  return { src, dst };
+  const rel = str(raw.rel);
+  return rel ? { src, dst, rel } : { src, dst };
 }
 
 /** 节点抽屉的关联引用一行(server CoverageAssetRefDTO camel 映射)。 */

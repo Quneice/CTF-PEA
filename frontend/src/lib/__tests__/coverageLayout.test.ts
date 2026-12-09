@@ -7,6 +7,7 @@ import {
   foldKeyOfGroup,
   groupAndCollapse,
   groupKeyOf,
+  isCoverageKind,
   isDatabase,
   ZONE_X,
   type FoldLayoutNode,
@@ -171,5 +172,26 @@ describe("assignZonePositions(分区坐标)", () => {
     expect(Math.max(...xOf("boundary"))).toBeLessThan(ZONE_X.internal);
     // 同输入两次调用结果一致(纯函数,无随机)
     expect(assignZonePositions(layoutNodes)).toEqual(positions);
+  });
+});
+
+describe("内网资产模型节点(segment/pivot)", () => {
+  it("segment/pivot 是合法 kind;segment 用 layer 分区,pivot 回退 internal", () => {
+    expect(isCoverageKind("segment")).toBe(true);
+    expect(isCoverageKind("pivot")).toBe(true);
+    expect(computeZone(n({ key: "s:1", kind: "segment", zone: "boundary" }))).toBe("boundary");
+    expect(computeZone(n({ key: "s:2", kind: "segment", segmentLayer: "internal" }))).toBe("internal");
+    expect(computeZone(n({ key: "p:1", kind: "pivot" }))).toBe("internal");
+  });
+
+  it("path 边保留 rel;包含边不带 rel", () => {
+    const nodes = [ROOT, SUB1, n({ key: "s:1", kind: "segment", zone: "internal" }), n({ key: "p:1", kind: "pivot" })];
+    const edges = [
+      { src: SUB1.key, dst: ROOT.key },
+      { src: "p:1", dst: "s:1", rel: "reaches" },
+    ];
+    const { layoutEdges } = groupAndCollapse(nodes, edges, new Set());
+    expect(layoutEdges).toContainEqual({ src: SUB1.key, dst: ROOT.key });
+    expect(layoutEdges).toContainEqual({ src: "p:1", dst: "s:1", rel: "reaches" });
   });
 });
