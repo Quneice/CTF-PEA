@@ -624,6 +624,12 @@ sequenceDiagram
   EV-->>P: 再次唤醒(闭环)
 ```
 
+### 阶段智能体与内网资产模型
+
+任务引擎支持按渗透阶段路由 worker：planner 给每条意图打 `phase`（信息收集 / 漏洞测试 / 漏洞利用 / 权限提升 / 横向移动 / 痕迹清理），引擎领取后交给对应阶段 agent。每个阶段有独立提示词、技能可见性、工具绑定和可选模型；利用必须锚定 confirmed finding 或 observed fact，提权/横向需要 active 主机访问或跳板，清理必须由人显式发起并一次性审批。
+
+内网场景新增网络分段、跳板/隧道、主机访问与可达路径模型：利用阶段拿到 shell 后登记 `host_access`，建立 FRP/SOCKS/端口转发后登记 `pivot`；横向阶段经 `list_network_map` 复用已有跳板，发现的新网段/主机/路径写回拓扑。任务覆盖图会展示安全域、跳板和可达边。设计文档：`docs/superpowers/specs/2026-12-09-phase-agents-and-internal-network-design.md`。
+
 ### worker 间的过程级信息交换
 
 一次深入的探索里，很多有价值的观察（某个报错、某段响应、某个隐藏参数）出现在一个 worker 的**执行过程**中，却未必被写成正式 fact。为避免重复劳动、让链路上的 worker 能站在彼此的肩膀上，worker 具备**跨 work 检索过程**的能力：
