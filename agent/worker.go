@@ -45,6 +45,9 @@ type Worker struct {
 	findingRecorder FindingRecorder
 	prov            llm.Provider
 	model           string
+	// agentKey selects the phase agent's prompt, skills, MCP tools and tool
+	// bindings. Empty means the generic "worker" (legacy behavior).
+	agentKey string
 	workDir         string
 	proxyAddr       string
 	proxyAddrFn     func() string
@@ -145,7 +148,23 @@ func (w *Worker) SetRunTimeout(run time.Duration) {
 const settleWrapUpPrompt = "你即将因预算耗尽被终止。不要再运行任何命令/探测。请依次：(1) 把你上面已识别但还没写回的内容逐条写回——新资产用 insert_assets、探索结论/事实用 record_fact、确认漏洞用 report_finding；(2) **最后单独用一句话纯文本**总结你做了什么、得到哪些关键结论（这句会作为本次运行的结果展示，务必输出）。"
 
 func NewWorker(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.CoreTool) *Worker {
-	return &Worker{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
+	return &Worker{prov: prov, model: model, agentKey: "worker", workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
+}
+
+// SetAgentKey selects the phase agent identity. Empty falls back to "worker".
+func (w *Worker) SetAgentKey(key string) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		key = "worker"
+	}
+	w.agentKey = key
+}
+
+func (w *Worker) effectiveAgentKey() string {
+	if w.agentKey == "" {
+		return "worker"
+	}
+	return w.agentKey
 }
 
 // defaultToolsExcept returns actool.DefaultTools() minus the named tools (by
@@ -278,8 +297,17 @@ func ensureRunDir(base string, taskID, intentID int64) string {
 // cmdOutDir is the SDK large-tool-output spill dir under an agent's run dir.
 func cmdOutDir(dir string) string { return filepath.Join(dir, "cmd-output") }
 
-func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
-	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+func phaseDefaultTmpl(agentKey string) string {
+	if agentKey != "" {
+		if tmpl, ok := BuiltinPromptSeeds()[agentKey]; ok && strings.TrimSpace(tmpl) != "" {
+			return tmpl
+		}
+	}
+	return workerDefaultTmpl
+}
+
+func workerSystem(agentKey, proxyAddr, caCert, dataDir, runDir string) string {
+	body := renderSystem(agentKey, phaseDefaultTmpl(agentKey), WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
@@ -306,8 +334,45 @@ func intentAssetIDs(intent *db.Node) []int64 {
 	return p.AssetIDs
 }
 
+// workerIntentMarker 是意图块的稳定标记:worker 启动 user 消息携带它,resume 时
+// 用来判断 transcript 是否已把意图带在场(旧格式会话的意图只在旧 system 里)。
+const workerIntentMarker = "【你领到的意图"
+
 func renderIntentTask(intent *db.Node) string {
-	return fmt.Sprintf("\n\n【你领到的意图（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
+	return fmt.Sprintf("\n\n%s（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", workerIntentMarker, string(intent.Payload), intent.ID)
+}
+
+// workerStartUserMessage 组装 worker 的首轮 user 消息:意图块 → 意图锚定资产 →
+// 启动指令 → 全局态势(可降级,空则省略)。意图/资产/指令曾放 system prompt,2026-12-05
+// 起迁到这里:system 只留 session 级稳定块吃 prompt-cache,同一任务 N 个并发 worker
+// 的前缀可复用;意图在同一 run 的 transcript 里全程在场,语义不变。
+func workerStartUserMessage(intentBlock, assetsBlock, overview string) string {
+	var b strings.Builder
+	b.WriteString(intentBlock)
+	b.WriteString(assetsBlock)
+	b.WriteString("\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。")
+	b.WriteString(overview)
+	return b.String()
+}
+
+// workerResumeInput 在 resume 已有会话时决定是否补发意图块:新格式 transcript 的
+// 首轮 user 已带意图(不重发);旧格式会话的意图只存在于旧 system prompt(不随
+// transcript 恢复),不补发模型就丢了唯一职责。
+func workerResumeInput(base string, transcriptHasIntent bool, intentBlock string) string {
+	if transcriptHasIntent {
+		return base
+	}
+	return base + intentBlock
+}
+
+// workerTranscriptHasIntent 检查 transcript 的首条 user 消息是否携带意图标记。
+func workerTranscriptHasIntent(messages []llm.Message) bool {
+	for _, m := range messages {
+		if m.Role == llm.RoleUser {
+			return strings.Contains(m.Text(), workerIntentMarker)
+		}
+	}
+	return false
 }
 
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's
@@ -371,7 +436,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
-	tools, def, cleanup := AugmentTools(ctx, "worker", base)
+	agentKey := w.effectiveAgentKey()
+	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 	// Hard scope boundary at the execution layer: independent from intercept
 	// rules, applies to Bash/WebFetch and deferred MCP/pentest tools.
@@ -381,12 +447,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		tools = EnforceToolScope(tools, scopeChecker)
 	}
 
-	// 意图是 worker 的【唯一职责、贯穿整个 run 的不变量】→ 连同启动指令、意图锚定的目标资产
-	// 原始数据一起放进 system prompt：system 每次 run 都重新拼一遍、绝不会被 compaction 压掉，
-	// 长 run 里意图永远在场，续跑时也不依赖 transcript 历史是否留住那条首消息。代价是 system
-	// 混入 per-intent 易变数据、失去跨意图缓存复用；这是刻意的取舍（意图丢失比省 token 严重得多）。
-	// 与 planner「态势块放 user turn」分叉是有意的：planner 本身是产意图的那个、没有单一 mandate，
-	// worker 有。仅【全局态势 overview】留在启动 user 消息里——它可降级、容忍 stale，压掉无碍。
+	// 意图是 worker 的【唯一职责、贯穿整个 run 的不变量】。曾连同锚定资产与启动指令
+	// 放进 system prompt(理由:不会被 compaction 压掉);2026-12-05 起迁到首轮 user
+	// 消息——system 只留 session 级稳定块(角色+约束+侦察情报),同一任务 N 个并发
+	// worker 共享同一段可缓存前缀(每轮 8-15K token 的静态部分不再全价重发)。意图在
+	// 同一 run 的 transcript 首轮里全程在场,续跑经 workerResumeInput 兜底旧格式会话。
+	// 与 planner「态势块放 user turn」对齐。仅【全局态势 overview】留在启动 user 消息
+	// 尾部——它可降级、容忍 stale,压掉无碍。
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
 	// The run-wide intent is not the current tool action. Do not forward it or
@@ -397,17 +464,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.proxyAddrFn != nil {
 		proxyAddr = w.proxyAddrFn()
 	}
-	sysBody := workerSystem(proxyAddr, w.proxyCACert, w.workDir, runDir)
+	sysBody := workerSystem(agentKey, proxyAddr, w.proxyCACert, w.workDir, runDir)
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
-	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
-	sysBody += renderIntentTask(intent)
+	sysBody += reconContextBlock(scopeChecker, taskID) // 侦察工作台情报(session-fixed,缓存边界内)
+	intentBlock := renderIntentTask(intent)
+	assetsBlock := ""
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDsInScope(taskID, ids); err == nil && len(assets) > 0 {
 				if b, err := json.Marshal(assets); err == nil {
-					sysBody += "\n\n本意图 asset_ids 对应的目标资产：\n" + string(b)
+					assetsBlock = "\n\n本意图 asset_ids 对应的目标资产：\n" + string(b)
 				}
 				// 意图明确针对的这些资产 → 自动纳入任务测试范围（与 insertAssets 同一套
 				// 保守粒度）。upsertTaskScope 的 ON CONFLICT DO NOTHING + uq_task_scope
@@ -421,15 +489,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
-	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
-	sysBody += reconContextBlock(scopeChecker, taskID) // 侦察工作台情报(session-fixed,缓存边界内)
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
-	settle := wrapupSettlement("worker", []string{"Bash"})
+	settle := wrapupSettlement(agentKey, []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
-		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
+		settle = wrapupSettlementForTask(agentKey, []string{"Bash"}, clamped)
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,
@@ -484,13 +550,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			emit(r)
 		}
 	}
-	// 意图 / 启动指令 / 意图锚定资产已随 system prompt 下发（见上方 sysBody 组装）。
-	// 这条启动 user 消息只承载【全局态势 overview】——可降级的了解大局信息，压掉无碍。
-	// overview 罕见地 marshal 失败为空时，回退一句启动词，避免首轮出现空 user 消息。
-	input := overview
-	if strings.TrimSpace(input) == "" {
-		input = "开始执行 system 里领到的意图：只做它、只产生事实、assets、finding、做完即停。"
-	}
+	// 启动 user 消息:意图块 → 意图锚定资产 → 启动指令 → 全局态势 overview(可降级,
+	// 罕见 marshal 失败为空时自然省略,意图与指令仍在,不会出现空 user 消息)。
+	input := workerStartUserMessage(intentBlock, assetsBlock, overview)
 
 	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)
@@ -509,17 +571,19 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-			input = "继续执行。"
+			input = workerResumeInput("继续执行。", workerTranscriptHasIntent(s.Messages()), intentBlock)
 		} else if len(s.Messages()) > 0 {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
 		}
 	}
 	if message != "" {
 		if alreadyRecorded {
-			input = "继续执行上一次人工对话输入的新意图。不要重复已经完成的动作。"
+			input = workerResumeInput("继续执行上一次人工对话输入的新意图。不要重复已经完成的动作。",
+				workerTranscriptHasIntent(s.Messages()), intentBlock)
 		} else if len(s.Messages()) > 0 {
-			input = workerChatMarker(requestID) + "\n【人工对话输入的新意图】\n" + message +
-				"\n\n请立即按这条人工输入执行，完成后再根据上下文决定原任务是否需要继续。"
+			input = workerResumeInput(workerChatMarker(requestID)+"\n【人工对话输入的新意图】\n"+message+
+				"\n\n请立即按这条人工输入执行，完成后再根据上下文决定原任务是否需要继续。",
+				workerTranscriptHasIntent(s.Messages()), intentBlock)
 		} else {
 			input += "\n\n" + workerChatMarker(requestID) + "\n【人工对话输入的新意图】\n" + message +
 				"\n\n请优先执行这条人工输入。"
