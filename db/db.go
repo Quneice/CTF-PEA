@@ -290,6 +290,14 @@ var builtinAgents = []builtinAgent{
 	{"asset_mapper", "资产梳理", "assistant", "资产梳理助手：汇总公网、边界与内网资产关系，基于真实资产数据解释入站路径，不凭空推断连接。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	// 阶段智能体(docs/superpowers/specs/2026-12-09-phase-agents-and-internal-network-design.md):
+	// planner 给 intent 打 phase,引擎路由到对应 worker;每个阶段独立提示词/技能/工具/模型。
+	{"recon", "信息收集", "worker", "信息收集阶段：外部资产、指纹、入口、参数、子域、端口；只登记资产/事实，不做利用。", nil, false, intp(1200)},
+	{"vuln_test", "漏洞测试", "worker", "漏洞测试阶段：验证漏洞可触发性，只以本次真实触发证据上报 finding；不做持久化/横向。", nil, false, intp(1800)},
+	{"exploit", "漏洞利用", "worker", "漏洞利用阶段：在已确认漏洞/事实上获取访问，登记 host_access 与 pivot。", nil, true, intp(1800)},
+	{"privesc", "权限提升", "worker", "权限提升阶段：在已有访问上提权，更新 host_access 权限级别与新凭据。", nil, true, intp(1200)},
+	{"lateral", "横向移动", "worker", "横向移动阶段：经跳板发现/访问内网，登记分段、跳板和可达路径。", nil, true, intp(1800)},
+	{"cleanup", "痕迹清理", "worker", "痕迹清理阶段：关闭本次测试建立的跳板、删除自己产生的文件/临时账号、恢复配置；不碰目标日志/取证数据。", nil, false, intp(600)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
