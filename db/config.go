@@ -1059,7 +1059,7 @@ func (d *DB) DeleteSkillVisibility(skillName string) error {
 
 // AgentVisible returns the resource ids of a kind visible to an agent.
 func (d *DB) AgentVisible(agentID int64, kind string) ([]int64, error) {
-	rows, err := d.Query(`SELECT resource_id FROM agent_visibility WHERE agent_id=?1 AND resource_kind=?2 AND enabled`, agentID, kind)
+	rows, err := d.Query(`SELECT DISTINCT resource_id FROM agent_visibility WHERE agent_id=?1 AND resource_kind=?2 AND enabled`, agentID, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -1168,6 +1168,34 @@ func (d *DB) SetAgentVisibilityKind(agentID int64, kind string, resourceIDs []in
 		return err
 	}
 	defer tx.Rollback()
+	if kind == "mcp" {
+		// Preserve tool-level rows for servers that remain selected: the Agent
+		// editor only edits server-level visibility, and must not wipe the phase
+		// agents' per-tool narrowing. Deselecting a server removes its rows.
+		if len(resourceIDs) == 0 {
+			if _, err := tx.Exec(`DELETE FROM agent_visibility WHERE agent_id=?1 AND resource_kind=?2`, agentID, kind); err != nil {
+				return err
+			}
+		} else {
+			ph := make([]string, len(resourceIDs))
+			args := []any{agentID, kind}
+			for i, rid := range resourceIDs {
+				args = append(args, rid)
+				ph[i] = fmt.Sprintf("?%d", len(args))
+			}
+			if _, err := tx.Exec(`DELETE FROM agent_visibility
+WHERE agent_id=?1 AND resource_kind=?2 AND (mcp_tool_name='' OR resource_id NOT IN (`+strings.Join(ph, ",")+`))`, args...); err != nil {
+				return err
+			}
+			for _, rid := range resourceIDs {
+				if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES (?1,?2,?3,true)
+ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`, agentID, kind, rid); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Commit()
+	}
 	if _, err := tx.Exec(`DELETE FROM agent_visibility WHERE agent_id=?1 AND resource_kind=?2`, agentID, kind); err != nil {
 		return err
 	}

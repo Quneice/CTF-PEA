@@ -62,8 +62,8 @@ export interface AgentsState extends EditorFields {
   resetTaskTimeoutWrapup: () => Promise<boolean>;
   setConfigDraft: (patch: Partial<AgentConfigDraft>) => void;
   saveConfig: () => Promise<boolean>;
-  /** MCP/Skill 可见性整体提交(乐观更新,失败回滚) */
-  setVisibility: (mcp: number[], skill: string[]) => Promise<boolean>;
+  /** MCP/Skill 可见性整体提交(乐观更新,失败回滚);mcpTools 可选:server id → 工具白名单 */
+  setVisibility: (mcp: number[], skill: string[], mcpTools?: Record<string, string[]>) => Promise<boolean>;
   /** 翻转 agent 在某工具 agents 数组中的绑定(PUT /tools/{key};乐观更新,失败回滚) */
   toggleToolBinding: (tool: AgentToolInfo) => Promise<boolean>;
   loadTriggers: () => Promise<void>;

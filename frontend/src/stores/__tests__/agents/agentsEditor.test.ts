@@ -38,7 +38,7 @@ describe("编辑器详情 openEditor", () => {
     expect(d.prompt).toBe("目标：{{.Goal}}");
     expect(d.variables.map((v) => v.name)).toEqual(["Goal", "Now"]);
     expect(d.versions[0]).toEqual({ version: 3, template: "v3 模板", note: "手工调整", createdAt: "2026-11-22T10:00:00Z" });
-    expect(d.visibility).toEqual({ mcp: [1, 2], skill: ["nmap-guide"] });
+    expect(d.visibility).toEqual({ mcp: [1, 2], skill: ["nmap-guide"], mcpTools: {} });
     expect(d.llmProfiles[0]).toEqual({ id: 5, name: "主力模型", model: "gpt-x", isDefault: true });
     expect(d.wrapupPrompt).toBe("自定义收尾词");
     expect(d.wrapupDefault).toBe("内置收尾默认");

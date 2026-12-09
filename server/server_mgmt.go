@@ -508,7 +508,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"agent": agentDTO(a), "prompt": cur, "variables": vars, "versions": vers,
-		"visibility":   map[string]any{"mcp": mcp, "skill": sk},
+		"visibility":   map[string]any{"mcp": mcp, "skill": sk, "mcp_tools": agentMCPToolVisibility(pg, a.ID, mcp)},
 		"llm_profiles": llmProfiles, // 可绑定的 LLM 配置候选
 
 		"wrapup_prompt":            a.WrapupPrompt,                  // 已保存的收尾提示词(空=用内置默认)
@@ -716,6 +716,20 @@ func (s *Server) pgPreviewPrompt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"rendered": rendered})
 }
 
+// agentMCPToolVisibility returns {server_id: tool names} for servers that have
+// at least one explicit tool-level row. Servers with only server-level
+// visibility (all tools) are omitted.
+func agentMCPToolVisibility(pg *db.DB, agentID int64, mcpIDs []int64) map[string][]string {
+	out := map[string][]string{}
+	for _, id := range mcpIDs {
+		names, has, err := pg.AgentVisibleMCPTools(agentID, id)
+		if err == nil && has {
+			out[strconv.FormatInt(id, 10)] = names
+		}
+	}
+	return out
+}
+
 func (s *Server) pgGetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
@@ -726,7 +740,7 @@ func (s *Server) pgGetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	if sk == nil {
 		sk = []string{}
 	}
-	writeJSON(w, 200, map[string]any{"mcp": mcp, "skill": sk})
+	writeJSON(w, 200, map[string]any{"mcp": mcp, "skill": sk, "mcp_tools": agentMCPToolVisibility(pg, a.ID, mcp)})
 }
 
 func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
@@ -735,8 +749,9 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		MCP   []int64  `json:"mcp"`
-		Skill []string `json:"skill"`
+		MCP      []int64             `json:"mcp"`
+		Skill    []string            `json:"skill"`
+		MCPTools map[string][]string `json:"mcp_tools"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
@@ -745,6 +760,22 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	if err := pg.SetAgentVisibilityKind(a.ID, "mcp", body.MCP); err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	// Only servers present in mcp_tools are updated; omitted servers keep their
+	// existing tool-level rows (server-level deselection already removed them).
+	selected := map[int64]bool{}
+	for _, id := range body.MCP {
+		selected[id] = true
+	}
+	for sid, names := range body.MCPTools {
+		id, err := strconv.ParseInt(strings.TrimSpace(sid), 10, 64)
+		if err != nil || id <= 0 || !selected[id] {
+			continue
+		}
+		if err := pg.SetAgentMCPToolVisibility(a.ID, id, names); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	if err := pg.SetAgentSkillVisibility(a.ID, body.Skill); err != nil {
 		writeErr(w, 500, err.Error())

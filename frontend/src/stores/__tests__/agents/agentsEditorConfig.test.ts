@@ -116,7 +116,11 @@ describe("可见性(visibility PUT body)", () => {
     expect(put).toBeTruthy();
     expect(put![1]?.method).toBe("PUT");
     expect(JSON.parse(String(put![1]?.body))).toEqual({ mcp: [1], skill: ["nmap-guide", "new-skill"] });
-    expect(useAgentsStore.getState().detail?.visibility).toEqual({ mcp: [1], skill: ["nmap-guide", "new-skill"] });
+    expect(useAgentsStore.getState().detail?.visibility).toEqual({
+      mcp: [1],
+      skill: ["nmap-guide", "new-skill"],
+      mcpTools: {},
+    });
   });
 
   it("setVisibility:失败回滚到旧可见性并落 error", async () => {

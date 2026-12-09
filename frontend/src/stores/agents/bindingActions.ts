@@ -34,16 +34,17 @@ export type BindingActionsSlice = Pick<
 
 export function createBindingActions(guard: DetailGuard, set: SliceSet, get: SliceGet): BindingActionsSlice {
   return {
-    setVisibility: async (mcp, skill) => {
+    setVisibility: async (mcp, skill, mcpTools) => {
       const key = get().editorKey;
       const detail = get().detail;
       if (!key || !detail) return false;
       const prev = detail.visibility;
-      set({ detail: { ...detail, visibility: { mcp, skill } }, error: null });
+      const next = { ...prev, mcp, skill, ...(mcpTools ? { mcpTools } : {}) };
+      set({ detail: { ...detail, visibility: next }, error: null });
       try {
         await api(`/api/agents/${key}/visibility`, {
           method: "PUT",
-          body: JSON.stringify({ mcp, skill }),
+          body: JSON.stringify({ mcp, skill, ...(mcpTools ? { mcp_tools: mcpTools } : {}) }),
         });
         return true;
       } catch (e) {

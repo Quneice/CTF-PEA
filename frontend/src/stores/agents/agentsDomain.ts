@@ -42,6 +42,8 @@ export interface LlmProfileOption {
 export interface AgentVisibility {
   mcp: number[];
   skill: string[];
+  /** MCP server id → 显式工具名白名单；缺省/空表示该 server 全部工具可见。 */
+  mcpTools?: Record<string, string[]>;
 }
 
 /** 可见工具(编辑器开关用;schema 原样回传 PUT /tools/{key})。 */
@@ -243,7 +245,7 @@ export interface RawDetail {
   prompt?: string;
   variables?: { name?: string; description?: string; example?: string; source?: string }[];
   versions?: { version?: number; template_text?: string; note?: string; ts?: string }[];
-  visibility?: { mcp?: number[]; skill?: string[] };
+  visibility?: { mcp?: number[]; skill?: string[]; mcp_tools?: Record<string, string[]> };
   llm_profiles?: { id?: number; name?: string; model?: string; is_default?: boolean }[];
   wrapup_prompt?: string;
   wrapup_default?: string;
@@ -347,7 +349,11 @@ export function mapDetail(p: RawDetail): AgentEditorDetail {
       model: x.model ?? "",
       isDefault: !!x.is_default,
     })),
-    visibility: { mcp: p.visibility?.mcp ?? [], skill: p.visibility?.skill ?? [] },
+    visibility: {
+      mcp: p.visibility?.mcp ?? [],
+      skill: p.visibility?.skill ?? [],
+      mcpTools: p.visibility?.mcp_tools ?? {},
+    },
     wrapupPrompt: p.wrapup_prompt ?? "",
     wrapupDefault: p.wrapup_default ?? "",
     wrapupMaxTurns: p.wrapup_max_turns ?? 0,
