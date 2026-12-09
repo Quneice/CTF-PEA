@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 )
@@ -155,7 +156,28 @@ func (s *Server) seedPhaseAgents() error {
 	if err := s.seedPhaseAgentMCPTools(); err != nil {
 		return err
 	}
+	if err := s.seedCleanupApprovalTool(); err != nil {
+		return err
+	}
 	return s.seedCleanupSkill()
+}
+
+// seedCleanupApprovalTool seeds the main agent's one-shot cleanup approval tool
+// and binds it only to mainagent.
+func (s *Server) seedCleanupApprovalTool() error {
+	const flag = "phase_cleanup_approval_tool_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	tool := s.toolApproveCleanup()
+	schema, _ := json.Marshal(tool.InputSchema())
+	if err := s.m.pg.SeedTool(tool.Name(), tool.Description(), schema, json.RawMessage(`["mainagent"]`)); err != nil {
+		return err
+	}
+	if err := s.m.pg.AddAgentToToolBinding("mainagent", []string{tool.Name()}); err != nil {
+		return err
+	}
+	return s.m.pg.SetSetting(flag, "true")
 }
 
 // seedPhaseAgentToolBindings backfills tools.agents for existing DBs. Fresh DBs

@@ -1029,6 +1029,21 @@ func (s *ExplorationStore) FactsYielded(intentID int64) ([]int64, error) {
 // following edges backward), and every edge whose both endpoints are in that set.
 // Used to render "how this finding was reached" — origin → … → finding. Returns
 // empty (not error) for a nonexistent node.
+// ParentKnowledge returns the direct fact/finding parents linked into nodeID
+// via derived_from. The phase gate uses it to require confirmed knowledge
+// before an exploit intent runs.
+func (s *ExplorationStore) ParentKnowledge(nodeID int64) ([]*Node, error) {
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=?1 AND kind IN ('fact','finding')
+  AND id IN (SELECT src_id FROM exploration_edges WHERE exploration_id=?1 AND dst_id=?2 AND rel=?3)
+ORDER BY id`, s.expID, nodeID, RelDerivedFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 func (s *ExplorationStore) FindingLineage(nodeID int64) ([]*Node, []Edge, error) {
 	// anc = the node + everything that can reach it via edges (walk src<-dst).
 	nodeRows, err := s.db.Query(`

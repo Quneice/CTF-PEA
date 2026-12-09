@@ -1190,6 +1190,15 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, slot WorkerSlot, fa
 // cannot observe quiescence between the LLM return and the final DB writes.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
 	hasChatMessage := message != ""
+	if err := e.checkPhasePreconditions(t, intent); err != nil {
+		_ = t.Store.SetIntentBlockedReason(intent.ID, err.Error())
+		e.emitActivity(t, db.Activity{
+			Worker: "system", Kind: "text", IsError: true,
+			Summary: fmt.Sprintf("意图 #%d 未满足阶段前置条件，已阻断", intent.ID),
+			Detail:  err.Error(),
+		})
+		return true
+	}
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
 	emit := func(r db.Activity) {
