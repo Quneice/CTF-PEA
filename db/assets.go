@@ -475,6 +475,12 @@ type AssetProbeInfo struct {
 	At         string `json:"at,omitempty"`
 }
 
+// AssetProbeResult pairs an asset id with its liveness result (batch writer).
+type AssetProbeResult struct {
+	ID   int64          `json:"id"`
+	Info AssetProbeInfo `json:"info"`
+}
+
 // RecordAssetProbe writes the automatic liveness result. alive refreshes
 // last_seen; offline leaves it at the last successful sighting. extra.probe is
 // merged via JSON1 so unrelated enrichment keys are preserved.
@@ -486,14 +492,43 @@ func (s *AssetStore) RecordAssetProbe(id int64, p AssetProbeInfo) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`UPDATE assets SET
+	query := `UPDATE assets SET
     asset_status = ?2,
     last_seen    = CASE WHEN ?2='alive' THEN CURRENT_TIMESTAMP ELSE last_seen END,
     status_code  = CASE WHEN ?4 > 0 THEN ?4 ELSE status_code END,
     updated_at   = CURRENT_TIMESTAMP,
     extra        = json_set(json(COALESCE(NULLIF(extra,''),'{}')), '$.probe', json(?3))
-WHERE id = ?1`, id, p.Status, string(raw), p.StatusCode)
+WHERE id = ?1`
+	if s.tx != nil {
+		_, err = s.tx.Exec(query, id, p.Status, string(raw), p.StatusCode)
+	} else {
+		_, err = s.db.Exec(query, id, p.Status, string(raw), p.StatusCode)
+	}
 	return err
+}
+
+// RecordAssetProbes writes a batch in one transaction. Probe jobs use this to
+// avoid one fsync per asset while scanning tens of thousands of rows.
+func (s *AssetStore) RecordAssetProbes(items []AssetProbeResult) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if s.tx != nil {
+		for _, it := range items {
+			if err := s.RecordAssetProbe(it.ID, it.Info); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return s.RunInTx(func(tx *AssetStore) error {
+		for _, it := range items {
+			if err := tx.RecordAssetProbe(it.ID, it.Info); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // UpdateAssetAnnotation patches the human-annotation columns of one asset.

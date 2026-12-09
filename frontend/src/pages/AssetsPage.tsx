@@ -413,13 +413,12 @@ export default function AssetsPage() {
               <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-violet-200/70 dark:bg-violet-900/50">
                 <div
                   className={`h-full rounded-full ${st.probeJob.state === 'error' ? 'bg-red-500' : 'bg-violet-500'}`}
-                  style={{ width: `${st.probeJob.total > 0 ? Math.round((st.probeJob.done / st.probeJob.total) * 100) : 100}%` }}
+                  style={{ width: `${st.probeJob.total > 0 ? Math.min(100, Math.round((st.probeJob.done / st.probeJob.total) * 100)) : 100}%` }}
                 />
               </div>
               <p className="mt-1 text-[11px] text-violet-600/80 dark:text-violet-300/80">
                 {st.probeJob.state === 'running' ? '探测中…' : `存活 ${st.probeJob.alive} · 离线 ${st.probeJob.offline}`}
                 {st.probeJob.errors > 0 ? ` · 写入失败 ${st.probeJob.errors}` : ''}
-                {st.probeJob.truncated ? ' · 已达到本次上限' : ''}
                 {st.probeJob.lastError ? ` · ${st.probeJob.lastError}` : ''}
               </p>
             </>

@@ -6,7 +6,7 @@
 //   不是 DSL 字段(components/asset/DslSearch 提示文案已对齐)
 // - 计数:GET /api/assets/counts → {root_domain: n, …}(裸 map,Number() 归一)
 // - 删除:DELETE /api/assets body {ids:[…]} → {deleted};ids 为空 server 400
-// - 探活:POST /api/assets/probe body {ids}|{type,dsl}|{all,limit} → 202 {job};
+// - 探活:POST /api/assets/probe body {ids}|{type,dsl}|{all} → 202 {job};
 //   GET /api/assets/probe → {job}(running/done/error + total/done/alive/offline)
 // - 公司:GET /api/companies → CompanyWithScope[{…,scope:[ScopeRule],asset_count}];
 //   POST /api/companies body {name, logo, scope:[{kind,value}]} → 201 {id,created,scope_added,
@@ -99,7 +99,6 @@ interface RawAssetProbeJob {
   alive?: number;
   offline?: number;
   errors?: number;
-  truncated?: boolean;
   started_at?: string;
   finished_at?: string;
   last_error?: string;
@@ -115,7 +114,6 @@ function mapProbeJob(raw: RawAssetProbeJob): AssetProbeJob {
     alive: Number(raw.alive ?? 0),
     offline: Number(raw.offline ?? 0),
     errors: Number(raw.errors ?? 0),
-    truncated: !!raw.truncated,
     startedAt: raw.started_at ?? "",
     finishedAt: raw.finished_at || undefined,
     lastError: raw.last_error || undefined,
@@ -128,7 +126,6 @@ export interface AssetProbeRequest {
   type?: string;
   dsl?: string;
   all?: boolean;
-  limit?: number;
 }
 
 const PAGE_SIZE = 50;

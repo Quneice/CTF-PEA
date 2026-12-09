@@ -546,7 +546,7 @@ describe("资产批量探活", () => {
           jsonResponse(202, {
             job: {
               id: "probe-1", state: "running", total: 10, done: 0,
-              alive: 0, offline: 0, errors: 0, truncated: false,
+              alive: 0, offline: 0, errors: 0,
               started_at: "2026-12-10T07:00:00Z",
             },
           }),
@@ -557,7 +557,7 @@ describe("资产批量探活", () => {
           jsonResponse(200, {
             job: {
               id: "probe-1", state: "done", total: 10, done: 10,
-              alive: 7, offline: 3, errors: 0, truncated: true,
+              alive: 7, offline: 3, errors: 0,
               started_at: "2026-12-10T07:00:00Z", finished_at: "2026-12-10T07:00:10Z",
             },
           }),
@@ -573,7 +573,7 @@ describe("资产批量探活", () => {
 
     await useAssetsStore.getState().refreshProbe();
     expect(useAssetsStore.getState().probeJob).toMatchObject({
-      state: "done", done: 10, alive: 7, offline: 3, truncated: true,
+      state: "done", done: 10, alive: 7, offline: 3,
     });
   });
 });

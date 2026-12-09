@@ -23,17 +23,19 @@ import (
 // DNS resolution for domain assets. Results are written back to
 // assets.asset_status + extra.probe for manual asset-bookkeeping.
 const (
-	probeHTTPTimeout = 8 * time.Second
-	probeTCPTimeout  = 5 * time.Second
-	probeDNSTimeout  = 5 * time.Second
-	probePortTimeout = 2 * time.Second
+	probeHTTPTimeout = 4 * time.Second
+	probeTCPTimeout  = 2 * time.Second
+	probeDNSTimeout  = 2 * time.Second
+	probePortTimeout = 1 * time.Second
 )
 
 var probeHTTPClient = &http.Client{
 	Timeout: probeHTTPTimeout,
 	Transport: &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, // pentest targets often use self-signed certs
-		DisableKeepAlives:   true,
+		MaxIdleConns:        512,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     30 * time.Second,
 		TLSHandshakeTimeout: probeHTTPTimeout,
 	},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -167,42 +169,26 @@ func probeAsset(ctx context.Context, a *db.Asset) db.AssetProbeInfo {
 	case "http":
 		return probeHTTP(ctx, plan.Target, &info, finish)
 	case "tcp":
+		info.Method = "tcp"
 		ports := plan.Ports
 		if len(ports) == 0 {
 			// service: Target is already host:port
 			if _, _, err := net.SplitHostPort(plan.Target); err == nil {
-				info.Method = "tcp"
 				if err := dialProbe(ctx, plan.Target, probeTCPTimeout); err != nil {
 					info.Error = trimProbeError(err.Error())
 					return finish("offline")
 				}
 				return finish("alive")
 			}
-			host := plan.Target
 			ports = []int{80, 443, 22}
-			plan.Target = host
-			info.Target = host
 		}
-		info.Method = "tcp"
-		var lastErr error
-		for _, port := range ports {
-			if port <= 0 || port > 65535 {
-				continue
-			}
-			addr := net.JoinHostPort(plan.Target, strconv.Itoa(port))
-			if err := dialProbe(ctx, addr, probePortTimeout); err != nil {
-				lastErr = err
-				continue
-			}
-			info.Target = addr
-			return finish("alive")
+		addr, err := dialProbeAny(ctx, plan.Target, ports)
+		if err != nil {
+			info.Error = trimProbeError(err.Error())
+			return finish("offline")
 		}
-		if lastErr != nil {
-			info.Error = trimProbeError(lastErr.Error())
-		} else {
-			info.Error = "没有可探测的端口"
-		}
-		return finish("offline")
+		info.Target = addr
+		return finish("alive")
 	case "dns":
 		info.Method = "dns"
 		dctx, cancel := context.WithTimeout(ctx, probeDNSTimeout)
@@ -239,7 +225,14 @@ func probeHTTP(ctx context.Context, rawURL string, info *db.AssetProbeInfo, fini
 	httpidentity.Apply(req)
 	resp, err := probeHTTPClient.Do(req)
 	if err != nil {
-		// The web request failed, but a TCP connect still proves the host is up.
+		// Timeouts are the slow path; don't spend another TCP timeout on a host
+		// that is already black-holed. Fast failures (refused/reset/TLS) still
+		// get a TCP second opinion because it costs almost nothing.
+		lower := strings.ToLower(err.Error())
+		if ctx.Err() != nil || strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") {
+			info.Error = trimProbeError(err.Error())
+			return finish("offline")
+		}
 		port := u.Port()
 		if port == "" {
 			if u.Scheme == "https" {
@@ -249,7 +242,7 @@ func probeHTTP(ctx context.Context, rawURL string, info *db.AssetProbeInfo, fini
 			}
 		}
 		addr := net.JoinHostPort(u.Hostname(), port)
-		if dialErr := dialProbe(ctx, addr, probeTCPTimeout); dialErr == nil {
+		if dialErr := dialProbe(ctx, addr, probePortTimeout); dialErr == nil {
 			info.Method = "tcp"
 			info.Target = addr
 			info.Error = "HTTP 探测失败，但 TCP 可达：" + trimProbeError(err.Error())
@@ -273,6 +266,62 @@ func dialProbe(ctx context.Context, addr string, timeout time.Duration) error {
 	return conn.Close()
 }
 
+// dialProbeAny races up to 8 candidate ports for one host, returning the first
+// successful address. IP assets without open_ports use this to avoid paying
+// 3× the TCP timeout sequentially.
+func dialProbeAny(ctx context.Context, host string, ports []int) (string, error) {
+	if len(ports) == 0 {
+		return "", fmt.Errorf("没有可探测的端口")
+	}
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		addr string
+		err  error
+	}
+	ch := make(chan result, len(ports))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	valid := 0
+	for _, port := range ports {
+		if port <= 0 || port > 65535 {
+			continue
+		}
+		valid++
+		wg.Add(1)
+		go func(port int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-dctx.Done():
+				ch <- result{err: dctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			addr := net.JoinHostPort(host, strconv.Itoa(port))
+			ch <- result{addr: addr, err: dialProbe(dctx, addr, probePortTimeout)}
+		}(port)
+	}
+	if valid == 0 {
+		return "", fmt.Errorf("没有可探测的端口")
+	}
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
+	var lastErr error
+	for r := range ch {
+		if r.err == nil {
+			return r.addr, nil
+		}
+		lastErr = r.err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("没有可探测的端口")
+	}
+	return "", lastErr
+}
+
 func trimProbeError(s string) string {
 	s = strings.TrimSpace(s)
 	if len(s) > 300 {
@@ -284,18 +333,15 @@ func trimProbeError(s string) string {
 // ---- batch probe job ----
 
 const (
-	assetProbeConcurrency  = 16
-	assetProbeDefaultLimit = 2000
-	assetProbeMaxLimit     = 10000
-	assetProbePageSize     = 500
+	assetProbeConcurrency = 512
+	assetProbePageSize    = 1000
 )
 
 type assetProbeRequest struct {
-	IDs   []int64 `json:"ids"`
-	Type  string  `json:"type"`
-	DSL   string  `json:"dsl"`
-	All   bool    `json:"all"`
-	Limit int     `json:"limit"`
+	IDs  []int64 `json:"ids"`
+	Type string  `json:"type"`
+	DSL  string  `json:"dsl"`
+	All  bool    `json:"all"`
 }
 
 type assetProbeSnapshot struct {
@@ -306,7 +352,6 @@ type assetProbeSnapshot struct {
 	Alive      int    `json:"alive"`
 	Offline    int    `json:"offline"`
 	Errors     int    `json:"errors"`
-	Truncated  bool   `json:"truncated"`
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`
 	LastError  string `json:"last_error,omitempty"`
@@ -321,7 +366,6 @@ type assetProbeJob struct {
 	alive      int
 	offline    int
 	errors     int
-	truncated  bool
 	startedAt  string
 	finishedAt string
 	lastError  string
@@ -333,8 +377,7 @@ func (j *assetProbeJob) snapshot() assetProbeSnapshot {
 	return assetProbeSnapshot{
 		ID: j.id, State: j.state, Total: j.total, Done: j.done,
 		Alive: j.alive, Offline: j.offline, Errors: j.errors,
-		Truncated: j.truncated, StartedAt: j.startedAt,
-		FinishedAt: j.finishedAt, LastError: j.lastError,
+		StartedAt: j.startedAt, FinishedAt: j.finishedAt, LastError: j.lastError,
 	}
 }
 
@@ -362,7 +405,48 @@ func (j *assetProbeJob) finish(err error) {
 		j.lastError = trimProbeError(err.Error())
 		return
 	}
+	if j.done != j.total {
+		j.total = j.done // rows added/deleted while streaming
+	}
 	j.state = "done"
+}
+
+// assetProbeSource streams probe targets from the DB in pages. Nothing is
+// preloaded, so probing "all" is no longer capped by an in-memory limit.
+type assetProbeSource struct {
+	as       *db.AssetStore
+	ids      []int64
+	dsl      string
+	typ      string
+	pageSize int
+}
+
+func newProbeSource(as *db.AssetStore, req assetProbeRequest) (*assetProbeSource, int, error) {
+	src := &assetProbeSource{as: as, dsl: req.DSL, typ: req.Type, pageSize: assetProbePageSize}
+	if len(req.IDs) > 0 {
+		src.ids = req.IDs
+		return src, len(req.IDs), nil
+	}
+	total, err := as.CountDSL(req.DSL, req.Type, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	return src, total, nil
+}
+
+func (src *assetProbeSource) page(offset int) ([]*db.Asset, error) {
+	limit := src.pageSize
+	if len(src.ids) > 0 {
+		if offset >= len(src.ids) {
+			return nil, nil
+		}
+		end := offset + limit
+		if end > len(src.ids) {
+			end = len(src.ids)
+		}
+		return src.as.GetByIDs(src.ids[offset:end])
+	}
+	return src.as.QueryDSL(src.dsl, src.typ, 0, limit, offset)
 }
 
 // startAssetProbe POST /api/assets/probe. The request either names explicit
@@ -389,7 +473,7 @@ func (s *Server) startAssetProbe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	assets, truncated, err := collectProbeAssets(as, req)
+	src, total, err := newProbeSource(as, req)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -397,8 +481,7 @@ func (s *Server) startAssetProbe(w http.ResponseWriter, r *http.Request) {
 	job := &assetProbeJob{
 		id:        fmt.Sprintf("probe-%d", time.Now().UnixNano()),
 		state:     "running",
-		total:     len(assets),
-		truncated: truncated,
+		total:     total,
 		startedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	s.probeMu.Lock()
@@ -412,7 +495,7 @@ func (s *Server) startAssetProbe(w http.ResponseWriter, r *http.Request) {
 	s.probeJob = job
 	s.probeMu.Unlock()
 
-	go s.runAssetProbe(job, as, assets)
+	go s.runAssetProbe(job, as, src)
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": job.snapshot()})
 }
 
@@ -428,73 +511,108 @@ func (s *Server) getAssetProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"job": job.snapshot()})
 }
 
-func collectProbeAssets(as *db.AssetStore, req assetProbeRequest) ([]*db.Asset, bool, error) {
-	limit := req.Limit
-	if limit <= 0 {
-		limit = assetProbeDefaultLimit
-	}
-	if limit > assetProbeMaxLimit {
-		limit = assetProbeMaxLimit
-	}
-	if len(req.IDs) > 0 {
-		truncated := len(req.IDs) > limit
-		ids := req.IDs
-		if truncated {
-			ids = ids[:limit]
-		}
-		assets, err := as.GetByIDs(ids)
-		return assets, truncated, err
-	}
-	total, err := as.CountDSL(req.DSL, req.Type, 0)
-	if err != nil {
-		return nil, false, err
-	}
-	truncated := total > limit
-	if total > limit {
-		total = limit
-	}
-	assets := make([]*db.Asset, 0, total)
-	for offset := 0; offset < total; offset += assetProbePageSize {
-		pageSize := assetProbePageSize
-		if remaining := total - offset; remaining < pageSize {
-			pageSize = remaining
-		}
-		page, err := as.QueryDSL(req.DSL, req.Type, 0, pageSize, offset)
-		if err != nil {
-			return nil, truncated, err
-		}
-		assets = append(assets, page...)
-		if len(page) < pageSize {
-			break
-		}
-	}
-	return assets, truncated, nil
+type probeOutcome struct {
+	id   int64
+	info db.AssetProbeInfo
 }
 
-func (s *Server) runAssetProbe(job *assetProbeJob, as *db.AssetStore, assets []*db.Asset) {
+func safeProbeAsset(ctx context.Context, a *db.Asset) (info db.AssetProbeInfo) {
+	defer func() {
+		if r := recover(); r != nil {
+			info = db.AssetProbeInfo{
+				Status: "offline", Error: fmt.Sprintf("探活 panic: %v", r),
+				At: time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+	}()
+	return probeAsset(ctx, a)
+}
+
+func (s *Server) runAssetProbe(job *assetProbeJob, as *db.AssetStore, src *assetProbeSource) {
 	ctx := s.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	sem := make(chan struct{}, assetProbeConcurrency)
-	var wg sync.WaitGroup
-	for _, a := range assets {
-		select {
-		case <-ctx.Done():
-			wg.Wait()
-			job.finish(ctx.Err())
-			return
-		case sem <- struct{}{}:
+	work := make(chan *db.Asset, assetProbeConcurrency*2)
+	results := make(chan probeOutcome, assetProbeConcurrency*2)
+
+	// One writer keeps SQLite to a single write stream and flushes transactions
+	// in batches, while 512 probes run.
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		const batchSize = 512
+		batch := make([]db.AssetProbeResult, 0, batchSize)
+		flush := func() {
+			if len(batch) == 0 {
+				return
+			}
+			if err := as.RecordAssetProbes(batch); err != nil {
+				// Isolate a bad row instead of losing the whole batch.
+				for _, it := range batch {
+					job.recordResult(it.Info, as.RecordAssetProbe(it.ID, it.Info))
+				}
+			} else {
+				for _, it := range batch {
+					job.recordResult(it.Info, nil)
+				}
+			}
+			batch = batch[:0]
 		}
-		wg.Add(1)
-		go func(a *db.Asset) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			info := probeAsset(ctx, a)
-			err := as.RecordAssetProbe(a.ID, info)
-			job.recordResult(info, err)
-		}(a)
+		for o := range results {
+			batch = append(batch, db.AssetProbeResult{ID: o.id, Info: o.info})
+			if len(batch) >= batchSize {
+				flush()
+			}
+		}
+		flush()
+	}()
+
+	var workers sync.WaitGroup
+	for i := 0; i < assetProbeConcurrency; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for a := range work {
+				results <- probeOutcome{id: a.ID, info: safeProbeAsset(ctx, a)}
+			}
+		}()
 	}
-	wg.Wait()
-	job.finish(nil)
+
+	var runErr error
+	offset := 0
+produce:
+	for {
+		if err := ctx.Err(); err != nil {
+			runErr = err
+			break
+		}
+		page, err := src.page(offset)
+		if err != nil {
+			runErr = err
+			break
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, a := range page {
+			select {
+			case work <- a:
+			case <-ctx.Done():
+				runErr = ctx.Err()
+				break produce
+			}
+		}
+		offset += len(page)
+		if len(page) < src.pageSize {
+			break
+		}
+	}
+
+	close(work)
+	workers.Wait()
+	close(results)
+	writerWG.Wait()
+	job.finish(runErr)
 }

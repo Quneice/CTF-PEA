@@ -399,7 +399,6 @@ export interface AssetProbeJob {
   alive: number;
   offline: number;
   errors: number;
-  truncated: boolean;
   startedAt: string;
   finishedAt?: string;
   lastError?: string;

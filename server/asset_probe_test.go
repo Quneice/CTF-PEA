@@ -160,3 +160,32 @@ func TestAssetProbeJobEndpoint(t *testing.T) {
 		t.Fatalf("asset status = %#v", status)
 	}
 }
+
+func TestProbeSourceHasNoCap(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	_ = s
+	ids := make([]int64, 2501)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	src, total, err := newProbeSource(d.Assets(), assetProbeRequest{IDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != len(ids) {
+		t.Fatalf("total = %d, want %d", total, len(ids))
+	}
+	first, err := src.page(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := src.page(2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Missing assets produce empty pages, but the source still exposes the full
+	// requested range: no 2000/10000 cap and no truncation flag.
+	if len(first) != 0 || len(third) != 0 {
+		t.Fatalf("unexpected assets: first=%d third=%d", len(first), len(third))
+	}
+}
