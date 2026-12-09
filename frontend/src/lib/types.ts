@@ -332,6 +332,13 @@ export interface Asset {
   sourceDetail?: Record<string, unknown>;
   batchId?: string;
   createdByBatch?: string;
+  // 内网资产模型(2026-12-09 设计)
+  segmentId?: number;
+  segmentLabel?: string;
+  segmentLayer?: string;
+  viaPivotId?: number;
+  pivotKind?: string;
+  pivotStatus?: string;
 }
 
 /** 网络空间搜索引擎归一化记录(server assetimport.EngineRecord,JSON 已是小写)。 */
@@ -388,6 +395,44 @@ export interface AssetAnnotationPatch {
   tags?: string[] | null;
   importance?: "" | "high" | "medium" | "low" | null;
   assetStatus?: "" | "alive" | "offline" | null;
+}
+
+/** 资产库树节点(GET /api/assets/tree)。 */
+export interface AssetTreeNode {
+  key: string;
+  parent?: string;
+  kind: AssetKind | "company";
+  label: string;
+  assetId?: number;
+  companyId?: number;
+  assetStatus?: string;
+  lastSeen?: string;
+  segmentId?: number;
+  segmentLabel?: string;
+  segmentLayer?: string;
+  viaPivotId?: number;
+  pivotKind?: string;
+  pivotStatus?: string;
+  services?: number;
+  endpoints?: number;
+}
+
+/** 网络分段下拉选项(GET /api/network/options)。 */
+export interface NetworkSegmentOption {
+  id: number;
+  label: string;
+  cidr: string;
+  layer: string;
+}
+
+/** 跳板下拉选项(GET /api/network/options)。 */
+export interface NetworkPivotOption {
+  id: number;
+  kind: string;
+  status: string;
+  targetCidr?: string;
+  remoteHost?: string;
+  proxyUrl?: string;
 }
 
 /** 资产批量探活任务(POST/GET /api/assets/probe)。 */

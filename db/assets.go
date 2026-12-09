@@ -74,8 +74,12 @@ type Asset struct {
 	BatchID        string         `json:"batch_id,omitempty"`
 	CreatedByBatch string         `json:"created_by_batch,omitempty"`
 	// 内网资产模型关联(见 2026-12-09 阶段智能体/内网资产设计):
-	SegmentID  *int64 `json:"segment_id,omitempty"`
-	ViaPivotID *int64 `json:"via_pivot_id,omitempty"`
+	SegmentID    *int64 `json:"segment_id,omitempty"`
+	SegmentLabel string `json:"segment_label,omitempty"`
+	SegmentLayer string `json:"segment_layer,omitempty"`
+	ViaPivotID   *int64 `json:"via_pivot_id,omitempty"`
+	PivotKind    string `json:"pivot_kind,omitempty"`
+	PivotStatus  string `json:"pivot_status,omitempty"`
 }
 
 // AuthItem is one entry in the auth array.
@@ -1656,7 +1660,11 @@ const assetSelectCols = `SELECT id, type, company_id, CAST(task_ids AS TEXT),
        COALESCE(page_title,''), CAST(technologies AS TEXT), CAST(auth AS TEXT),
        COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT),` +
 	assetImportSelectCols + `,
-       COALESCE(segment_id,0), COALESCE(via_pivot_id,0)
+       COALESCE(segment_id,0), COALESCE(via_pivot_id,0),
+       COALESCE((SELECT label FROM network_segments seg WHERE seg.id=assets.segment_id),''),
+       COALESCE((SELECT layer FROM network_segments seg WHERE seg.id=assets.segment_id),''),
+       COALESCE((SELECT kind FROM pivots p WHERE p.id=assets.via_pivot_id),''),
+       COALESCE((SELECT status FROM pivots p WHERE p.id=assets.via_pivot_id),'')
 FROM assets`
 
 // GetByIDs returns assets with the given ids (order preserved by id array order).
@@ -1787,6 +1795,7 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			&bannerVal, &a.Note, &tagsRaw, &a.Importance, &a.AssetStatus,
 			&a.SourceType, &sourceDetailRaw, &a.BatchID, &a.CreatedByBatch,
 			&segmentID, &viaPivotID,
+			&a.SegmentLabel, &a.SegmentLayer, &a.PivotKind, &a.PivotStatus,
 		); err != nil {
 			return nil, err
 		}

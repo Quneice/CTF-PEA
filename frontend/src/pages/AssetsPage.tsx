@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Eye, KeyRound, Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Eye, KeyRound, List, ListTree, Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
 import AssetDetailSections from '@/components/asset/AssetDetailSections';
+import AssetFilterBar from '@/components/asset/AssetFilterBar';
+import AssetLibraryTree from '@/components/asset/AssetLibraryTree';
 import CompanyCard from '@/components/asset/CompanyCard';
 import ImportAssetsDrawer from '@/components/asset/ImportAssetsDrawer';
 import DslSearch from '@/components/asset/DslSearch';
@@ -30,12 +32,12 @@ const PAGE_SIZE_OPTIONS = [25, 50, 100, 200].map((n) => ({ value: String(n), lab
 
 /** 每类资产的表格列(对照上游各 TabsContent 的列)。 */
 const ASSET_COLS: Record<AssetKind, string[]> = {
-  root_domain: ['存活', '域名', 'ICP 备案', '所属公司', '最近活跃'],
-  ip: ['存活', 'IP', 'C 段', '绑定域名', '开放端口'],
-  subdomain: ['存活', '子域名', '根域名', '记录类型', '记录值'],
-  app: ['存活', '应用名', 'Bundle ID', '分类', 'ICP 备案'],
-  service: ['存活', '服务', '域名 / URL', 'IP', '端口', '状态码', '页面标题', '技术栈', '认证'],
-  endpoint: ['存活', '方法', 'URL', '参数'],
+  root_domain: ['存活', '域名', 'ICP 备案', '所属公司', '最近活跃', '内网'],
+  ip: ['存活', 'IP', 'C 段', '绑定域名', '开放端口', '内网'],
+  subdomain: ['存活', '子域名', '根域名', '记录类型', '记录值', '内网'],
+  app: ['存活', '应用名', 'Bundle ID', '分类', 'ICP 备案', '内网'],
+  service: ['存活', '服务', '域名 / URL', 'IP', '端口', '状态码', '页面标题', '技术栈', '认证', '内网'],
+  endpoint: ['存活', '方法', 'URL', '参数', '内网'],
 };
 
 const METHOD_COLOR: Record<string, string> = {
@@ -113,8 +115,29 @@ export function assetLabel(a: Asset): string {
   }
 }
 
+/** 内网列:安全域与跳板(for asset library visibility). */
+function NetworkBadges({ asset }: { asset: Asset }) {
+  if (!asset.segmentLabel && !asset.pivotKind) {
+    return <span className="text-slate-400 dark:text-slate-500">—</span>;
+  }
+  return (
+    <div className="flex flex-col gap-0.5 text-[10px]">
+      {asset.segmentLabel && (
+        <span className="truncate rounded bg-sky-100 px-1 py-0.5 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300" title={`安全域 ${asset.segmentLabel}${asset.segmentLayer ? `(${asset.segmentLayer})` : ''}`}>
+          {asset.segmentLabel}{asset.segmentLayer ? ` · ${asset.segmentLayer}` : ''}
+        </span>
+      )}
+      {asset.pivotKind && (
+        <span className="truncate rounded bg-amber-100 px-1 py-0.5 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300" title={`跳板 #${asset.viaPivotId ?? ''} ${asset.pivotKind}/${asset.pivotStatus ?? ''}`}>
+          跳板 {asset.pivotKind}{asset.pivotStatus ? `/${asset.pivotStatus}` : ''}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** 各类型行的专属列(对照上游每个 TabsContent 的单元格)。 */
-function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: number) => string }) {
+function AssetKindCells({ asset, companyName }: { asset: Asset; companyName: (id?: number) => string }) {
   switch (asset.kind) {
     case 'ip':
       return (
@@ -212,10 +235,20 @@ function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: n
   }
 }
 
+function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: number) => string }) {
+  return (
+    <>
+      <AssetKindCells asset={asset} companyName={companyName} />
+      <Td><NetworkBadges asset={asset} /></Td>
+    </>
+  );
+}
+
 export default function AssetsPage() {
   const push = useToastStore((s) => s.push);
   const st = useAssetsStore();
   const [tab, setTab] = useState<string>('company');
+  const [view, setView] = useState<'tree' | 'list'>('tree');
   const [scopeTarget, setScopeTarget] = useState<{ company: Company | null; mode: ScopeWriteMode } | null>(null);
   const [detail, setDetail] = useState<Asset | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -248,6 +281,12 @@ export default function AssetsPage() {
     push(`探活完成：存活 ${job.alive}，离线 ${job.offline}`, job.offline > 0 ? 'info' : 'success');
     void useAssetsStore.getState().load();
   }, [st.probeJob?.state, st.probeJob?.id, push]);
+
+  // 资产树与列表共用 type + DSL + 结构化筛选;进入树视图或筛选变化时重拉。
+  useEffect(() => {
+    if (tab === 'company' || view !== 'tree') return;
+    void useAssetsStore.getState().loadTree();
+  }, [tab, view, st.kind, st.appliedDsl, st.filters.status, st.filters.importance, st.filters.companyId, st.filters.segmentId, st.filters.pivotId]);
 
   const companyName = useMemo(() => {
     const m = new Map<number, string>();
@@ -428,6 +467,17 @@ export default function AssetsPage() {
 
       <Tabs tabs={tabs} active={tab} onChange={handleTab} />
 
+      {!isCompanyTab && (
+        <AssetFilterBar
+          filters={st.filters}
+          companies={st.companies}
+          segments={st.segments}
+          pivots={st.pivots}
+          onChange={(patch) => void st.setFilter(patch)}
+          onClear={() => void st.clearFilters()}
+        />
+      )}
+
       {isCompanyTab ? (
         <section className="flex flex-col gap-3">
           {st.companiesError && (
@@ -461,7 +511,29 @@ export default function AssetsPage() {
         </section>
       ) : (
         <section className="flex min-h-0 flex-col gap-3">
-          <DslSearch value={st.dsl} onChange={st.setDsl} onRun={() => void st.runSearch()} />
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div className="inline-flex shrink-0 overflow-hidden rounded-md border border-slate-300 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setView('tree')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs ${view === 'tree' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+              >
+                <ListTree className="h-3.5 w-3.5" />
+                资产树
+              </button>
+              <button
+                type="button"
+                onClick={() => setView('list')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs ${view === 'list' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+              >
+                <List className="h-3.5 w-3.5" />
+                列表
+              </button>
+            </div>
+            <div className="min-w-0 flex-1">
+              <DslSearch value={st.dsl} onChange={st.setDsl} onRun={() => void st.runSearch()} />
+            </div>
+          </div>
           {st.dslError && (
             <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
               {st.dslError}
@@ -472,6 +544,16 @@ export default function AssetsPage() {
               {st.error}
             </p>
           )}
+          {view === 'tree' ? (
+            <AssetLibraryTree
+              nodes={st.treeNodes}
+              loading={st.treeLoading}
+              error={st.treeError}
+              matched={st.treeMatched}
+              total={st.treeTotal}
+            />
+          ) : (
+            <>
           {st.loading && st.assets.length === 0 ? (
             <div className="h-64 w-full animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" aria-busy="true" />
           ) : st.assets.length === 0 ? (
@@ -531,6 +613,8 @@ export default function AssetsPage() {
             <Select value={String(st.pageSize)} onChange={(v) => void st.setPageSize(Number(v))} options={PAGE_SIZE_OPTIONS} />
             <Pagination page={st.page} totalPages={totalPages} total={st.total} onPage={(p) => void st.setPage(p)} />
           </div>
+            </>
+          )}
         </section>
       )}
 
@@ -563,6 +647,22 @@ export default function AssetsPage() {
                     {detailProbe.method ? ` · ${detailProbe.method}` : ''}
                     {detailProbe.at ? ` · ${formatDate(detailProbe.at)}` : ''}
                     {detailProbe.error ? ` · ${detailProbe.error}` : ''}
+                  </dd>
+                </>
+              )}
+              {detail.segmentLabel && (
+                <>
+                  <dt className="text-slate-400 dark:text-slate-500">安全域</dt>
+                  <dd className="text-slate-600 dark:text-slate-300">
+                    {detail.segmentLabel}{detail.segmentLayer ? ` · ${detail.segmentLayer}` : ''}
+                  </dd>
+                </>
+              )}
+              {detail.pivotKind && (
+                <>
+                  <dt className="text-slate-400 dark:text-slate-500">跳板</dt>
+                  <dd className="text-slate-600 dark:text-slate-300">
+                    #{detail.viaPivotId ?? '—'} · {detail.pivotKind}{detail.pivotStatus ? `/${detail.pivotStatus}` : ''}
                   </dd>
                 </>
               )}

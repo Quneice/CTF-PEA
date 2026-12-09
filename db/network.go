@@ -394,6 +394,31 @@ func (n *NetworkStore) ListPivots(taskID int64, status string) ([]Pivot, error) 
 	return out, rows.Err()
 }
 
+// ListAllPivots returns pivots across all tasks (asset-library filter options).
+func (n *NetworkStore) ListAllPivots(status string) ([]Pivot, error) {
+	q := `SELECT ` + pivotCols + ` FROM pivots`
+	var args []any
+	if status = strings.TrimSpace(status); status != "" {
+		args = append(args, status)
+		q += ` WHERE status=?1`
+	}
+	q += ` ORDER BY id`
+	rows, err := n.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Pivot{}
+	for rows.Next() {
+		p, err := scanPivot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
 // ClosePivot marks a task's pivot closed and records the reason in evidence.
 func (n *NetworkStore) ClosePivot(taskID, id int64, reason string) error {
 	res, err := n.db.Exec(`

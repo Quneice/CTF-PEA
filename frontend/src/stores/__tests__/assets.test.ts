@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBase, setApiToken } from "../../lib/api";
 import type { ScopeRule } from "../../lib/companyScope";
-import { ASSET_KINDS, useAssetsStore } from "../useAssetsStore";
+import { ASSET_KINDS, EMPTY_ASSET_FILTERS, buildAssetQueryDsl, useAssetsStore } from "../useAssetsStore";
 
 // server 契约(server/server.go 路由注册 + server/assets.go + db/companies.go,已 grep 核实):
 // - GET /api/assets?type=&limit=&offset=        → {count,total,assets[]}(server Asset JSON 为
@@ -147,6 +147,7 @@ describe("useAssetsStore(资产库)", () => {
         `${BASE}/api/assets?type=root_domain&limit=50&offset=0`,
         `${BASE}/api/assets/counts`,
         `${BASE}/api/companies`,
+        `${BASE}/api/network/options`,
       ].sort(),
     );
   });
@@ -575,5 +576,63 @@ describe("资产批量探活", () => {
     expect(useAssetsStore.getState().probeJob).toMatchObject({
       state: "done", done: 10, alive: 7, offline: 3,
     });
+  });
+});
+
+
+describe("资产树与结构化筛选", () => {
+  it("buildAssetQueryDsl:用户 DSL 与筛选条件 AND 合并", () => {
+    expect(buildAssetQueryDsl("", { ...EMPTY_ASSET_FILTERS, status: "alive", companyId: 3 })).toBe(
+      'asset_status="alive" AND company_id=3',
+    );
+    expect(buildAssetQueryDsl("port=443", { ...EMPTY_ASSET_FILTERS, importance: "high", segmentId: 7 })).toBe(
+      '(port=443) AND importance="high" AND segment_id=7',
+    );
+    expect(buildAssetQueryDsl("", EMPTY_ASSET_FILTERS)).toBe("");
+  });
+
+  it("setFilter:筛选进入列表 DSL 并重置页码/选择", async () => {
+    mockGlobal();
+    useAssetsStore.setState({ page: 3, selected: [11] });
+    await useAssetsStore.getState().setFilter({ status: "offline" });
+    const s = useAssetsStore.getState();
+    expect(s.page).toBe(1);
+    expect(s.selected).toEqual([]);
+    expect(s.filters.status).toBe("offline");
+    expect(calls()).toContain(
+      `${BASE}/api/assets?dsl=${encodeURIComponent('asset_status="offline"')}&type=root_domain&limit=50&offset=0`,
+    );
+  });
+
+  it("loadTree:GET /assets/tree 映射节点与 parent/network 字段", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith(`${BASE}/api/assets/tree?`)) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            matched: 2,
+            total: 20,
+            nodes: [
+              { key: "a:1", kind: "ip", label: "10.0.0.5", asset_id: 1, asset_status: "alive", segment_id: 9, segment_label: "办公内网", segment_layer: "internal", services: 1, endpoints: 2 },
+              { key: "a:2", parent: "a:1", kind: "service", label: "https://10.0.0.5", asset_id: 2, via_pivot_id: 4, pivot_kind: "socks5", pivot_status: "active" },
+            ],
+          }),
+        );
+      }
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
+    useAssetsStore.setState({ kind: "ip" });
+    await useAssetsStore.getState().loadTree();
+    const s = useAssetsStore.getState();
+    expect(s.treeLoading).toBe(false);
+    expect(s.treeMatched).toBe(2);
+    expect(s.treeTotal).toBe(20);
+    expect(s.treeNodes).toHaveLength(2);
+    expect(s.treeNodes[0]).toMatchObject({
+      key: "a:1", kind: "ip", label: "10.0.0.5", assetStatus: "alive",
+      segmentId: 9, segmentLabel: "办公内网", segmentLayer: "internal", services: 1, endpoints: 2,
+    });
+    expect(s.treeNodes[1]).toMatchObject({ parent: "a:1", viaPivotId: 4, pivotKind: "socks5", pivotStatus: "active" });
+    expect(calls().some((u) => u.includes("/api/assets/tree?type=ip"))).toBe(true);
   });
 });

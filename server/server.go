@@ -993,6 +993,8 @@ func (s *Server) Handler() http.Handler {
 	// asset system
 	mux.HandleFunc("GET /api/assets", s.listAssets)
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
+	mux.HandleFunc("GET /api/assets/tree", s.assetTree)
+	mux.HandleFunc("GET /api/network/options", s.networkOptions)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
 	mux.HandleFunc("POST /api/assets/probe", s.startAssetProbe)
 	mux.HandleFunc("GET /api/assets/probe", s.getAssetProbe)

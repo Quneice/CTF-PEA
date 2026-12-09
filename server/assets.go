@@ -413,6 +413,52 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, counts)
 }
 
+// assetTree GET /api/assets/tree?type=&dsl= — the asset-library tree, with
+// ancestors of matched assets and (for a pure type filter) all descendants.
+func (s *Server) assetTree(w http.ResponseWriter, r *http.Request) {
+	if s.m == nil || s.m.pg == nil {
+		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	q := r.URL.Query()
+	dsl := strings.TrimSpace(q.Get("dsl"))
+	typ := strings.TrimSpace(q.Get("type"))
+	if dsl != "" {
+		if err := db.ValidateDSL(dsl); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	tree, err := s.m.pg.BuildAssetTree(dsl, typ)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tree)
+}
+
+// networkOptions GET /api/network/options — global segment/pivot choices for
+// the asset-library filters and network badges.
+func (s *Server) networkOptions(w http.ResponseWriter, r *http.Request) {
+	as := s.assetStore()
+	if as == nil {
+		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	n := as.Network()
+	segments, err := n.ListSegments(nil, 0)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pivots, err := n.ListAllPivots(strings.TrimSpace(r.URL.Query().Get("status")))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"segments": segments, "pivots": pivots})
+}
+
 // =====================================================================
 // DELETE /api/assets
 // =====================================================================

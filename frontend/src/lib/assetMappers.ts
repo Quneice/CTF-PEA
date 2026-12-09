@@ -69,6 +69,12 @@ export interface RawAsset {
   source_detail?: Record<string, unknown>;
   batch_id?: string;
   created_by_batch?: string;
+  segment_id?: number | null;
+  segment_label?: string;
+  segment_layer?: string;
+  via_pivot_id?: number | null;
+  pivot_kind?: string;
+  pivot_status?: string;
 }
 
 /** server Asset(snake_case,type)→ 桌面 Asset(camelCase,kind)。 */
@@ -123,5 +129,11 @@ export function mapAsset(raw: RawAsset): Asset {
     sourceDetail: raw.source_detail,
     batchId: raw.batch_id || undefined,
     createdByBatch: raw.created_by_batch || undefined,
+    segmentId: raw.segment_id != null && Number(raw.segment_id) > 0 ? Number(raw.segment_id) : undefined,
+    segmentLabel: raw.segment_label || undefined,
+    segmentLayer: raw.segment_layer || undefined,
+    viaPivotId: raw.via_pivot_id != null && Number(raw.via_pivot_id) > 0 ? Number(raw.via_pivot_id) : undefined,
+    pivotKind: raw.pivot_kind || undefined,
+    pivotStatus: raw.pivot_status || undefined,
   };
 }

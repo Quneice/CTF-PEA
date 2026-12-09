@@ -24,7 +24,13 @@ import { api, ApiError } from "../lib/api";
 // 并补 favicon_mmh3/extra 映射);页签常量兼容 re-export,既有消费方(AssetsPage 等)不动
 import { mapAsset, type RawAsset } from "../lib/assetMappers";
 import { patchAssetAnnotation } from "../lib/api";
-import type { AssetAnnotationPatch, AssetProbeJob } from "../lib/types";
+import type {
+  AssetAnnotationPatch,
+  AssetProbeJob,
+  AssetTreeNode,
+  NetworkPivotOption,
+  NetworkSegmentOption,
+} from "../lib/types";
 import type { ScopeRule } from "../lib/companyScope";
 import type { Asset, AssetCounts, AssetKind, Company, CompanyScopeKind, ScopeRow } from "../lib/types";
 
@@ -128,6 +134,93 @@ export interface AssetProbeRequest {
   all?: boolean;
 }
 
+/** 资产库结构化筛选(除 DSL 之外的常用条件)。 */
+export interface AssetFilters {
+  status: "" | "alive" | "offline";
+  importance: "" | "high" | "medium" | "low";
+  companyId: number;
+  segmentId: number;
+  pivotId: number;
+}
+
+export const EMPTY_ASSET_FILTERS: AssetFilters = {
+  status: "",
+  importance: "",
+  companyId: 0,
+  segmentId: 0,
+  pivotId: 0,
+};
+
+/** 用户 DSL + 结构化筛选 → 一个服务端 DSL 查询串。 */
+export function buildAssetQueryDsl(dsl: string, f: AssetFilters): string {
+  const user = dsl.trim();
+  const extra: string[] = [];
+  if (f.status) extra.push(`asset_status="${f.status}"`);
+  if (f.importance) extra.push(`importance="${f.importance}"`);
+  if (f.companyId > 0) extra.push(`company_id=${f.companyId}`);
+  if (f.segmentId > 0) extra.push(`segment_id=${f.segmentId}`);
+  if (f.pivotId > 0) extra.push(`via_pivot_id=${f.pivotId}`);
+  if (extra.length === 0) return user;
+  if (user) extra.unshift(`(${user})`);
+  return extra.join(" AND ");
+}
+
+interface RawAssetTreeNode {
+  key?: string;
+  parent?: string;
+  kind?: string;
+  label?: string;
+  asset_id?: number;
+  company_id?: number;
+  asset_status?: string;
+  last_seen?: string;
+  segment_id?: number;
+  segment_label?: string;
+  segment_layer?: string;
+  via_pivot_id?: number;
+  pivot_kind?: string;
+  pivot_status?: string;
+  services?: number;
+  endpoints?: number;
+}
+
+function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
+  return {
+    key: raw.key ?? "",
+    parent: raw.parent || undefined,
+    kind: (raw.kind ?? "company") as AssetTreeNode["kind"],
+    label: raw.label ?? "",
+    assetId: raw.asset_id || undefined,
+    companyId: raw.company_id || undefined,
+    assetStatus: raw.asset_status || undefined,
+    lastSeen: raw.last_seen || undefined,
+    segmentId: raw.segment_id || undefined,
+    segmentLabel: raw.segment_label || undefined,
+    segmentLayer: raw.segment_layer || undefined,
+    viaPivotId: raw.via_pivot_id || undefined,
+    pivotKind: raw.pivot_kind || undefined,
+    pivotStatus: raw.pivot_status || undefined,
+    services: raw.services || undefined,
+    endpoints: raw.endpoints || undefined,
+  };
+}
+
+interface RawSegmentOption {
+  id?: number;
+  label?: string;
+  cidr?: string;
+  layer?: string;
+}
+
+interface RawPivotOption {
+  id?: number;
+  kind?: string;
+  status?: string;
+  target_cidr?: string;
+  remote_host?: string;
+  proxy_url?: string;
+}
+
 const PAGE_SIZE = 50;
 
 const messageOf = (e: unknown): string => (e instanceof ApiError ? e.message : "请求失败");
@@ -185,6 +278,17 @@ interface AssetsState {
   companies: Company[];
   companiesLoading: boolean;
   companiesError: string | null;
+  /** 结构化筛选(status/importance/company/segment/pivot),与 DSL 叠加 */
+  filters: AssetFilters;
+  /** 内网筛选下拉选项 */
+  segments: NetworkSegmentOption[];
+  pivots: NetworkPivotOption[];
+  /** 资产树(GET /assets/tree;与列表共用筛选) */
+  treeNodes: AssetTreeNode[];
+  treeLoading: boolean;
+  treeError: string | null;
+  treeMatched: number;
+  treeTotal: number;
   /** 勾选中的资产 id(批量删除/查看情报) */
   selected: number[];
   deleting: boolean;
@@ -197,8 +301,16 @@ interface AssetsState {
   companyDeleting: boolean;
   companyDeleteError: string | null;
 
-  /** 首次进入:列表/计数/公司三路并行 */
+  /** 首次进入:列表/计数/公司/网络选项并行 */
   load: () => Promise<void>;
+  /** 拉安全域/跳板下拉选项(GET /network/options) */
+  loadNetworkOptions: () => Promise<void>;
+  /** 更新结构化筛选并重拉列表 */
+  setFilter: (patch: Partial<AssetFilters>) => Promise<void>;
+  /** 清空结构化筛选 */
+  clearFilters: () => Promise<void>;
+  /** 按当前 type + DSL + 筛选拉资产树 */
+  loadTree: () => Promise<void>;
   /** 切换类型页签:重置分页、DSL 搜索与选择(上游语义:各类型 DSL 字段不同) */
   setKind: (kind: AssetKind) => Promise<void>;
   setPage: (page: number) => Promise<void>;
@@ -237,6 +349,7 @@ interface AssetsState {
 export const useAssetsStore = create<AssetsState>()((set, get) => {
   /** 请求序号:快速切页签/翻页时丢弃过期响应(对照上游 assetsRequestRef)。 */
   let listRequest = 0;
+  let treeRequest = 0;
 
   const loadCounts = async (): Promise<void> => {
     const raw = await api<Record<string, number>>("/api/assets/counts");
@@ -257,13 +370,63 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
     }
   };
 
+  const loadNetworkOptions = async (): Promise<void> => {
+    try {
+      const r = await api<{ segments?: RawSegmentOption[]; pivots?: RawPivotOption[] }>("/api/network/options");
+      set({
+        segments: (r.segments ?? []).map((s) => ({
+          id: Number(s.id ?? 0),
+          label: s.label || s.cidr || `#${s.id ?? ""}`,
+          cidr: s.cidr ?? "",
+          layer: s.layer ?? "",
+        })),
+        pivots: (r.pivots ?? []).map((p) => ({
+          id: Number(p.id ?? 0),
+          kind: p.kind ?? "",
+          status: p.status ?? "",
+          targetCidr: p.target_cidr || undefined,
+          remoteHost: p.remote_host || undefined,
+          proxyUrl: p.proxy_url || undefined,
+        })),
+      });
+    } catch {
+      // filter options are best-effort; the asset list still works without them
+    }
+  };
+
+  const loadTree = async (): Promise<void> => {
+    const { kind, appliedDsl, filters } = get();
+    const queryDsl = buildAssetQueryDsl(appliedDsl, filters);
+    const request = ++treeRequest;
+    set({ treeLoading: true, treeError: null });
+    const params = new URLSearchParams();
+    params.set("type", kind);
+    if (queryDsl) params.set("dsl", queryDsl);
+    try {
+      const r = await api<{ nodes?: RawAssetTreeNode[]; matched?: number; total?: number }>(
+        `/api/assets/tree?${params.toString()}`,
+      );
+      if (request !== treeRequest) return;
+      set({
+        treeNodes: (r.nodes ?? []).map(mapAssetTreeNode),
+        treeMatched: Number(r.matched ?? 0),
+        treeTotal: Number(r.total ?? 0),
+        treeLoading: false,
+      });
+    } catch (e) {
+      if (request !== treeRequest) return;
+      set({ treeLoading: false, treeError: messageOf(e), treeNodes: [], treeMatched: 0, treeTotal: 0 });
+    }
+  };
+
   const loadList = async (allowClamp = true): Promise<void> => {
-    const { kind, appliedDsl, page, pageSize } = get();
+    const { kind, appliedDsl, filters, page, pageSize } = get();
+    const queryDsl = buildAssetQueryDsl(appliedDsl, filters);
     const request = ++listRequest;
     set({ loading: true, error: null });
     try {
       const r = await api<{ count?: number; total?: number; assets?: RawAsset[] }>(
-        `/api/assets?${listQuery(kind, appliedDsl, page, pageSize)}`,
+        `/api/assets?${listQuery(kind, queryDsl, page, pageSize)}`,
       );
       if (request !== listRequest) return;
       const totalNum = Number(r.total ?? 0);
@@ -282,7 +445,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
       });
     } catch (e) {
       if (request !== listRequest) return;
-      if (appliedDsl) {
+      if (queryDsl) {
         // DSL 语法错误:列表清空 + 行内报错(不打断页签浏览)
         set({ assets: [], total: 0, loading: false, dslError: messageOf(e) });
       } else {
@@ -306,6 +469,14 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
     companies: [],
     companiesLoading: false,
     companiesError: null,
+    filters: { ...EMPTY_ASSET_FILTERS },
+    segments: [],
+    pivots: [],
+    treeNodes: [],
+    treeLoading: false,
+    treeError: null,
+    treeMatched: 0,
+    treeTotal: 0,
     selected: [],
     deleting: false,
     deleteError: null,
@@ -318,9 +489,26 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
     companyDeleteError: null,
 
     load: async () => {
-      await Promise.all([loadList(), loadCounts().catch(() => undefined), loadCompanies()]);
+      await Promise.all([
+        loadList(),
+        loadCounts().catch(() => undefined),
+        loadCompanies(),
+        loadNetworkOptions(),
+      ]);
     },
 
+    loadNetworkOptions,
+    loadTree,
+
+    setFilter: async (patch) => {
+      set((s) => ({ filters: { ...s.filters, ...patch }, page: 1, selected: [] }));
+      await loadList();
+    },
+
+    clearFilters: async () => {
+      set({ filters: { ...EMPTY_ASSET_FILTERS }, page: 1, selected: [] });
+      await loadList();
+    },
 
     setKind: async (kind) => {
       if (get().kind === kind) return;
@@ -490,7 +678,8 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
 
     clearProbe: () => set({ probeJob: null, probeError: null }),
 
-    reset: () =>
+    reset: () => {
+      treeRequest++;
       set({
         kind: "root_domain",
         counts: {},
@@ -506,6 +695,14 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
         companies: [],
         companiesLoading: false,
         companiesError: null,
+        filters: { ...EMPTY_ASSET_FILTERS },
+        segments: [],
+        pivots: [],
+        treeNodes: [],
+        treeLoading: false,
+        treeError: null,
+        treeMatched: 0,
+        treeTotal: 0,
         selected: [],
         deleting: false,
         deleteError: null,
@@ -516,6 +713,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
         scopeSaving: false,
         companyDeleting: false,
         companyDeleteError: null,
-      }),
+      });
+    },
   };
 });

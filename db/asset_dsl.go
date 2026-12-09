@@ -68,10 +68,12 @@ var knownArrayFields = map[string]string{
 
 // knownNumericFields maps DSL field name → SQL column name (integer).
 var knownNumericFields = map[string]string{
-	"id":          "id",
-	"port":        "port",
-	"status_code": "status_code",
-	"status":      "status_code",
+	"id":           "id",
+	"port":         "port",
+	"status_code":  "status_code",
+	"status":       "status_code",
+	"segment_id":   "segment_id",
+	"via_pivot_id": "via_pivot_id",
 }
 
 func isKnownField(f string) bool {
@@ -550,7 +552,7 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
 	}
 	if taskID > 0 {
 		args = append(args, taskID)
-		where += fmt.Sprintf(" AND " + "EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
+		where += fmt.Sprintf(" AND "+"EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
 	}
 	var n int
 	err = s.db.QueryRow("SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
@@ -583,7 +585,7 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 	}
 	if taskID > 0 {
 		args = append(args, taskID)
-		where += fmt.Sprintf(" AND " + "EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
+		where += fmt.Sprintf(" AND "+"EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
 	}
 	args = append(args, limit, offset)
 	q := assetSelectCols + " WHERE " + where +
