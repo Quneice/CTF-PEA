@@ -59,23 +59,23 @@ type Asset struct {
 	TaskSourceSummary string         `json:"task_source_summary,omitempty"`
 	TaskSourceNodeID  *int64         `json:"task_source_node_id,omitempty"`
 	// enrichment / import provenance(见 2026-12-03 资产增强设计)
-	OS             *string         `json:"os,omitempty"`
-	Country        string          `json:"country,omitempty"`
-	City           string          `json:"city,omitempty"`
-	ASN            string          `json:"asn,omitempty"`
-	Org            string          `json:"org,omitempty"`
-	Banner         *string         `json:"banner,omitempty"`
-	Note           string          `json:"note,omitempty"`
-	Tags           []string        `json:"tags,omitempty"`
-	Importance     string          `json:"importance,omitempty"`
-	AssetStatus    string          `json:"asset_status,omitempty"`
-	SourceType     string          `json:"source_type,omitempty"`
-	SourceDetail   map[string]any  `json:"source_detail,omitempty"`
-	BatchID        string          `json:"batch_id,omitempty"`
-	CreatedByBatch string          `json:"created_by_batch,omitempty"`
+	OS             *string        `json:"os,omitempty"`
+	Country        string         `json:"country,omitempty"`
+	City           string         `json:"city,omitempty"`
+	ASN            string         `json:"asn,omitempty"`
+	Org            string         `json:"org,omitempty"`
+	Banner         *string        `json:"banner,omitempty"`
+	Note           string         `json:"note,omitempty"`
+	Tags           []string       `json:"tags,omitempty"`
+	Importance     string         `json:"importance,omitempty"`
+	AssetStatus    string         `json:"asset_status,omitempty"`
+	SourceType     string         `json:"source_type,omitempty"`
+	SourceDetail   map[string]any `json:"source_detail,omitempty"`
+	BatchID        string         `json:"batch_id,omitempty"`
+	CreatedByBatch string         `json:"created_by_batch,omitempty"`
 	// 内网资产模型关联(见 2026-12-09 阶段智能体/内网资产设计):
-	SegmentID   *int64 `json:"segment_id,omitempty"`
-	ViaPivotID  *int64 `json:"via_pivot_id,omitempty"`
+	SegmentID  *int64 `json:"segment_id,omitempty"`
+	ViaPivotID *int64 `json:"via_pivot_id,omitempty"`
 }
 
 // AuthItem is one entry in the auth array.
@@ -192,9 +192,9 @@ type assetEnrichment struct {
 
 // enrichmentArgs 是绑定进 upsert SQL 的最终形态(Extra/SourceDetail 已 marshal)。
 type enrichmentArgs struct {
-	os, country, city, asn, org, banner   any // 空串→NULL(COALESCE 语义)
-	extraJSON, sourceType                 string
-	sourceDetailJSON, batchID             string
+	os, country, city, asn, org, banner any // 空串→NULL(COALESCE 语义)
+	extraJSON, sourceType               string
+	sourceDetailJSON, batchID           string
 }
 
 func newEnrichmentArgs(os, country, city, asn, org, banner string, extra map[string]any, sourceType string, sourceDetail map[string]any, batchKey string) enrichmentArgs {
@@ -450,7 +450,7 @@ RETURNING id`, append([]any{domain, icpVal, bindCompany(companyID), companySourc
 }
 
 // AssetAnnotation is the human-annotation patch input. Every field updates
-// only when non-nil/non-slice; pointer enums accept '' (clear) plus their
+// only when non-nil/non-slice; pointer enums accept ” (clear) plus their
 // listed values when non-nil.
 type AssetAnnotation struct {
 	Note        *string
@@ -461,6 +461,40 @@ type AssetAnnotation struct {
 
 var validImportance = map[string]bool{"": true, "high": true, "medium": true, "low": true}
 var validAssetStatus = map[string]bool{"": true, "alive": true, "offline": true}
+
+// AssetProbeInfo is one liveness probe result persisted under extra.probe.
+// Status is alive/offline; Target/Method describe what was probed; Error is the
+// network error when offline (or a fallback note when alive via TCP).
+type AssetProbeInfo struct {
+	Status     string `json:"status"`
+	Target     string `json:"target,omitempty"`
+	Method     string `json:"method,omitempty"`
+	StatusCode int    `json:"status_code,omitempty"`
+	LatencyMS  int64  `json:"latency_ms,omitempty"`
+	Error      string `json:"error,omitempty"`
+	At         string `json:"at,omitempty"`
+}
+
+// RecordAssetProbe writes the automatic liveness result. alive refreshes
+// last_seen; offline leaves it at the last successful sighting. extra.probe is
+// merged via JSON1 so unrelated enrichment keys are preserved.
+func (s *AssetStore) RecordAssetProbe(id int64, p AssetProbeInfo) error {
+	if p.Status != "alive" && p.Status != "offline" {
+		return fmt.Errorf("probe status 只接受 alive|offline,收到 %q", p.Status)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE assets SET
+    asset_status = ?2,
+    last_seen    = CASE WHEN ?2='alive' THEN CURRENT_TIMESTAMP ELSE last_seen END,
+    status_code  = CASE WHEN ?4 > 0 THEN ?4 ELSE status_code END,
+    updated_at   = CURRENT_TIMESTAMP,
+    extra        = json_set(json(COALESCE(NULLIF(extra,''),'{}')), '$.probe', json(?3))
+WHERE id = ?1`, id, p.Status, string(raw), p.StatusCode)
+	return err
+}
 
 // UpdateAssetAnnotation patches the human-annotation columns of one asset.
 // Type/identity columns are intentionally unreachable through this path.
@@ -591,7 +625,7 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
     open_ports    = json_merge_ports(assets.open_ports, EXCLUDED.open_ports),
     c_segment  = COALESCE(assets.c_segment, EXCLUDED.c_segment)`+companyAttributionUpsertSet+`,
     task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
-    last_seen  = now()` + assetEnrichmentUpsertSet + `
+    last_seen  = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`, append([]any{req.IP, csegVal, boundDomains, openPortsJSON, bindCompany(companyID), companySource, taskIDs}, ea.values()...)...).Scan(&id)
 	return id, err
 }
@@ -678,10 +712,10 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 
 	// side effect 1: ensure root domain exists(批次/来源/显式公司随传播)
 	_, _ = s.UpsertRootDomain(UpsertRootDomainReq{
-		Domain: rootDomain,
-		TaskID: req.TaskID,
+		Domain:    rootDomain,
+		TaskID:    req.TaskID,
 		CompanyID: req.CompanyID,
-		BatchKey: req.BatchKey, SourceType: req.SourceType, SourceDetail: req.SourceDetail,
+		BatchKey:  req.BatchKey, SourceType: req.SourceType, SourceDetail: req.SourceDetail,
 	})
 
 	// side effect 2: if A/AAAA record, upsert each IP + bind domain.
@@ -744,7 +778,7 @@ ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDAT
     icp          = COALESCE(EXCLUDED.icp, assets.icp)`+companyAttributionUpsertSet+`,
     task_ids     = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
     record_value = json_merge_distinct(assets.record_value, EXCLUDED.record_value),
-    last_seen    = now()` + assetEnrichmentUpsertSet + `
+    last_seen    = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`, append([]any{domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, bindCompany(companyID), companySource, taskIDs}, ea.values()...)...).Scan(&id)
 	return id, err
 }
@@ -845,7 +879,7 @@ ON CONFLICT (bundle_id) WHERE type = 'app' AND bundle_id IS NOT NULL DO UPDATE S
         ELSE assets.company_source
     END,
     task_ids        = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
-    last_seen       = now()` + assetEnrichmentUpsertSet + `
+    last_seen       = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`, append([]any{bundleVal, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs}, ea.values()...)...).Scan(&id)
 	} else {
 		err = s.tx.QueryRow(`
@@ -867,7 +901,7 @@ ON CONFLICT (app_name) WHERE type = 'app' AND bundle_id IS NULL DO UPDATE SET
         ELSE assets.company_source
     END,
     task_ids        = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
-    last_seen       = now()` + assetEnrichmentUpsertSet + `
+    last_seen       = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`, append([]any{req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs}, ea.values()...)...).Scan(&id)
 	}
 	return id, err
@@ -984,8 +1018,8 @@ ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
     c_segment      = COALESCE(EXCLUDED.c_segment,      assets.c_segment),
     technologies   = json_merge_distinct(assets.technologies, EXCLUDED.technologies),
     auth           = json_merge_distinct(assets.auth, EXCLUDED.auth),
-    task_ids       = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)` + companyAttributionUpsertSet + `,
-    last_seen      = now()` + assetEnrichmentUpsertSet + `
+    task_ids       = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)`+companyAttributionUpsertSet+`,
+    last_seen      = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`,
 		append([]any{
 			normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
@@ -1127,8 +1161,8 @@ ON CONFLICT (COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE typ
     ip         = COALESCE(EXCLUDED.ip,         assets.ip),
     c_segment  = COALESCE(EXCLUDED.c_segment,  assets.c_segment),
     auth       = json_merge_distinct(assets.auth, EXCLUDED.auth),
-    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)` + companyAttributionUpsertSet + `,
-    last_seen  = now()` + assetEnrichmentUpsertSet + `
+    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)`+companyAttributionUpsertSet+`,
+    last_seen  = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`,
 		append([]any{
 			serviceName, domainVal, ipVal, req.Port, rootDomainVal,
@@ -1288,8 +1322,8 @@ ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
     params     = json_merge_params(assets.params, EXCLUDED.params),
     ip         = COALESCE(EXCLUDED.ip,        assets.ip),
     c_segment  = COALESCE(EXCLUDED.c_segment, assets.c_segment),
-    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)` + companyAttributionUpsertSet + `,
-    last_seen  = now()` + assetEnrichmentUpsertSet + `
+    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)`+companyAttributionUpsertSet+`,
+    last_seen  = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`,
 		append([]any{
 			normURL, method, domainVal, ipVal, nullableInt(port), rootDomainVal,

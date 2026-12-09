@@ -6,6 +6,8 @@
 //   不是 DSL 字段(components/asset/DslSearch 提示文案已对齐)
 // - 计数:GET /api/assets/counts → {root_domain: n, …}(裸 map,Number() 归一)
 // - 删除:DELETE /api/assets body {ids:[…]} → {deleted};ids 为空 server 400
+// - 探活:POST /api/assets/probe body {ids}|{type,dsl}|{all,limit} → 202 {job};
+//   GET /api/assets/probe → {job}(running/done/error + total/done/alive/offline)
 // - 公司:GET /api/companies → CompanyWithScope[{…,scope:[ScopeRule],asset_count}];
 //   POST /api/companies body {name, logo, scope:[{kind,value}]} → 201 {id,created,scope_added,
 //   scope_skipped,scope_invalid,scope_errors?}(重名 409「企业名称已存在」)
@@ -22,7 +24,7 @@ import { api, ApiError } from "../lib/api";
 // 并补 favicon_mmh3/extra 映射);页签常量兼容 re-export,既有消费方(AssetsPage 等)不动
 import { mapAsset, type RawAsset } from "../lib/assetMappers";
 import { patchAssetAnnotation } from "../lib/api";
-import type { AssetAnnotationPatch } from "../lib/types";
+import type { AssetAnnotationPatch, AssetProbeJob } from "../lib/types";
 import type { ScopeRule } from "../lib/companyScope";
 import type { Asset, AssetCounts, AssetKind, Company, CompanyScopeKind, ScopeRow } from "../lib/types";
 
@@ -87,6 +89,46 @@ function mapCompany(raw: RawCompany): Company {
       }),
     ),
   };
+}
+
+interface RawAssetProbeJob {
+  id?: string;
+  state?: string;
+  total?: number;
+  done?: number;
+  alive?: number;
+  offline?: number;
+  errors?: number;
+  truncated?: boolean;
+  started_at?: string;
+  finished_at?: string;
+  last_error?: string;
+}
+
+function mapProbeJob(raw: RawAssetProbeJob): AssetProbeJob {
+  const state = raw.state === "done" || raw.state === "error" ? raw.state : "running";
+  return {
+    id: raw.id ?? "",
+    state,
+    total: Number(raw.total ?? 0),
+    done: Number(raw.done ?? 0),
+    alive: Number(raw.alive ?? 0),
+    offline: Number(raw.offline ?? 0),
+    errors: Number(raw.errors ?? 0),
+    truncated: !!raw.truncated,
+    startedAt: raw.started_at ?? "",
+    finishedAt: raw.finished_at || undefined,
+    lastError: raw.last_error || undefined,
+  };
+}
+
+/** 批量探活请求:ids 与 type/dsl/all 二选一。 */
+export interface AssetProbeRequest {
+  ids?: number[];
+  type?: string;
+  dsl?: string;
+  all?: boolean;
+  limit?: number;
 }
 
 const PAGE_SIZE = 50;
@@ -182,6 +224,15 @@ interface AssetsState {
   deleteCompany: (id: number, deleteAssets: boolean) => Promise<number | null>;
   /** 人工标注 PATCH(PATCH /assets/{id});成功后重拉当前列表与计数 */
   patchAnnotation: (id: number, ann: AssetAnnotationPatch) => Promise<boolean>;
+  /** 批量探活任务(当前/最近一次);页面轮询 refreshProbe */
+  probeJob: AssetProbeJob | null;
+  probeStarting: boolean;
+  probeError: string | null;
+  /** 启动批量探活(POST /assets/probe);同一时间 server 只允许一个任务 */
+  startProbe: (req: AssetProbeRequest) => Promise<boolean>;
+  /** 读当前/最近探活任务(GET /assets/probe) */
+  refreshProbe: () => Promise<void>;
+  clearProbe: () => void;
   /** 回到初始态(页面卸载/测试复位用) */
   reset: () => void;
 }
@@ -261,6 +312,9 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
     selected: [],
     deleting: false,
     deleteError: null,
+    probeJob: null,
+    probeStarting: false,
+    probeError: null,
     companyBusy: false,
     scopeSaving: false,
     companyDeleting: false,
@@ -269,6 +323,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
     load: async () => {
       await Promise.all([loadList(), loadCounts().catch(() => undefined), loadCompanies()]);
     },
+
 
     setKind: async (kind) => {
       if (get().kind === kind) return;
@@ -412,6 +467,32 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
       }
     },
 
+    startProbe: async (req) => {
+      set({ probeStarting: true, probeError: null });
+      try {
+        const r = await api<{ job?: RawAssetProbeJob | null }>("/api/assets/probe", {
+          method: "POST",
+          body: JSON.stringify(req),
+        });
+        set({ probeJob: r.job ? mapProbeJob(r.job) : null, probeStarting: false });
+        return true;
+      } catch (e) {
+        set({ probeStarting: false, probeError: messageOf(e) });
+        return false;
+      }
+    },
+
+    refreshProbe: async () => {
+      try {
+        const r = await api<{ job?: RawAssetProbeJob | null }>("/api/assets/probe");
+        set({ probeJob: r.job ? mapProbeJob(r.job) : null });
+      } catch {
+        // best-effort polling: keep the last snapshot rather than surfacing noise
+      }
+    },
+
+    clearProbe: () => set({ probeJob: null, probeError: null }),
+
     reset: () =>
       set({
         kind: "root_domain",
@@ -431,6 +512,9 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
         selected: [],
         deleting: false,
         deleteError: null,
+        probeJob: null,
+        probeStarting: false,
+        probeError: null,
         companyBusy: false,
         scopeSaving: false,
         companyDeleting: false,

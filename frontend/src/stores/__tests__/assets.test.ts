@@ -535,3 +535,45 @@ describe("useAssetsStore(资产库)", () => {
     expect(fail).toBe(false);
     expect(useAssetsStore.getState().error).toContain("importance");
   });
+
+describe("资产批量探活", () => {
+  it("startProbe POST /api/assets/probe 并映射 job;refreshProbe GET 更新进度", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === `${BASE}/api/assets/probe` && method === "POST") {
+        return Promise.resolve(
+          jsonResponse(202, {
+            job: {
+              id: "probe-1", state: "running", total: 10, done: 0,
+              alive: 0, offline: 0, errors: 0, truncated: false,
+              started_at: "2026-12-10T07:00:00Z",
+            },
+          }),
+        );
+      }
+      if (url === `${BASE}/api/assets/probe` && method === "GET") {
+        return Promise.resolve(
+          jsonResponse(200, {
+            job: {
+              id: "probe-1", state: "done", total: 10, done: 10,
+              alive: 7, offline: 3, errors: 0, truncated: true,
+              started_at: "2026-12-10T07:00:00Z", finished_at: "2026-12-10T07:00:10Z",
+            },
+          }),
+        );
+      }
+      return Promise.reject(new TypeError("unexpected " + method + " " + url));
+    });
+    const ok = await useAssetsStore.getState().startProbe({ ids: [11, 12] });
+    expect(ok).toBe(true);
+    const post = fetchMock.mock.calls.find((c) => (c[1]?.method ?? "GET") === "POST");
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ ids: [11, 12] });
+    expect(useAssetsStore.getState().probeJob).toMatchObject({ id: "probe-1", state: "running", total: 10 });
+
+    await useAssetsStore.getState().refreshProbe();
+    expect(useAssetsStore.getState().probeJob).toMatchObject({
+      state: "done", done: 10, alive: 7, offline: 3, truncated: true,
+    });
+  });
+});

@@ -390,6 +390,21 @@ export interface AssetAnnotationPatch {
   assetStatus?: "" | "alive" | "offline" | null;
 }
 
+/** 资产批量探活任务(POST/GET /api/assets/probe)。 */
+export interface AssetProbeJob {
+  id: string;
+  state: "running" | "done" | "error";
+  total: number;
+  done: number;
+  alive: number;
+  offline: number;
+  errors: number;
+  truncated: boolean;
+  startedAt: string;
+  finishedAt?: string;
+  lastError?: string;
+}
+
 /** 资产计数(资产库/dashboard 顶部统计;键为 AssetKind,兼容未知键)。 */
 export type AssetCounts = Partial<Record<AssetKind, number>> & Record<string, number>;
 

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Eye, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Eye, KeyRound, Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
 import AssetDetailSections from '@/components/asset/AssetDetailSections';
 import CompanyCard from '@/components/asset/CompanyCard';
 import ImportAssetsDrawer from '@/components/asset/ImportAssetsDrawer';
@@ -15,7 +15,7 @@ import Tabs from '@/components/common/Tabs';
 import IntelligencePanel from '@/components/intelligence/IntelligencePanel';
 import { formatDate } from '@/lib/formatters';
 import type { Asset, AssetKind, Company } from '@/lib/types';
-import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type ScopeWriteMode } from '@/stores/useAssetsStore';
+import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type AssetProbeRequest, type ScopeWriteMode } from '@/stores/useAssetsStore';
 import { useToastStore } from '@/stores/useToastStore';
 
 // 资产库页。语义对照 up:web/src/app/(main)/function/assets/page.tsx(6997a46,1344 行):
@@ -30,12 +30,12 @@ const PAGE_SIZE_OPTIONS = [25, 50, 100, 200].map((n) => ({ value: String(n), lab
 
 /** 每类资产的表格列(对照上游各 TabsContent 的列)。 */
 const ASSET_COLS: Record<AssetKind, string[]> = {
-  root_domain: ['域名', 'ICP 备案', '所属公司', '最近活跃'],
-  ip: ['IP', 'C 段', '绑定域名', '开放端口'],
-  subdomain: ['子域名', '根域名', '记录类型', '记录值'],
-  app: ['应用名', 'Bundle ID', '分类', 'ICP 备案'],
-  service: ['服务', '域名 / URL', 'IP', '端口', '状态码', '页面标题', '技术栈', '认证'],
-  endpoint: ['方法', 'URL', '参数'],
+  root_domain: ['存活', '域名', 'ICP 备案', '所属公司', '最近活跃'],
+  ip: ['存活', 'IP', 'C 段', '绑定域名', '开放端口'],
+  subdomain: ['存活', '子域名', '根域名', '记录类型', '记录值'],
+  app: ['存活', '应用名', 'Bundle ID', '分类', 'ICP 备案'],
+  service: ['存活', '服务', '域名 / URL', 'IP', '端口', '状态码', '页面标题', '技术栈', '认证'],
+  endpoint: ['存活', '方法', 'URL', '参数'],
 };
 
 const METHOD_COLOR: Record<string, string> = {
@@ -73,6 +73,17 @@ function Td({ children, mono, title, wide }: { children: ReactNode; mono?: boole
   );
 }
 
+/** 存活状态徽标:alive=绿、offline=红、未检测=灰。 */
+function AssetStatusBadge({ status }: { status?: string }) {
+  const map: Record<string, { label: string; cls: string }> = {
+    alive: { label: '存活', cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300' },
+    offline: { label: '离线', cls: 'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300' },
+    '': { label: '未检测', cls: 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400' },
+  };
+  const it = map[status ?? ''] ?? map[''];
+  return <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${it.cls}`}>{it.label}</span>;
+}
+
 function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
   if (items.length === 0) return <span className="text-slate-400 dark:text-slate-500">—</span>;
   return (
@@ -108,6 +119,7 @@ function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: n
     case 'ip':
       return (
         <>
+          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
           <Td mono>{asset.ip || '—'}</Td>
           <Td mono>{asset.cSegment || '—'}</Td>
           <Td>
@@ -121,6 +133,7 @@ function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: n
     case 'subdomain':
       return (
         <>
+          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
           <Td mono>{asset.domain || '—'}</Td>
           <Td mono>{asset.rootDomain || '—'}</Td>
           <Td>{asset.recordType || '—'}</Td>
@@ -132,6 +145,7 @@ function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: n
     case 'app':
       return (
         <>
+          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
           <Td>{asset.appName || '—'}</Td>
           <Td mono>{asset.bundleId || '—'}</Td>
           <Td>{asset.category || '—'}</Td>
@@ -143,6 +157,7 @@ function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: n
       const svc = asset.serviceName || (isHttp ? 'http' : '') || asset.serviceType || '';
       return (
         <>
+          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
           <Td>
             <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${isHttp ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>{svc || '—'}</span>
           </Td>
@@ -174,6 +189,7 @@ function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: n
     case 'endpoint':
       return (
         <>
+          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
           <Td>
             <MethodBadge method={asset.method || ''} />
           </Td>
@@ -186,6 +202,7 @@ function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: n
     default:
       return (
         <>
+          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
           <Td mono>{asset.domain || '—'}</Td>
           <Td>{asset.icp || '—'}</Td>
           <Td>{companyName(asset.companyId) || <span className="text-slate-400 dark:text-slate-500">未归属</span>}</Td>
@@ -205,16 +222,51 @@ export default function AssetsPage() {
   const [assetDeleteIds, setAssetDeleteIds] = useState<number[] | null>(null);
   const [companyDeleteTarget, setCompanyDeleteTarget] = useState<Company | null>(null);
   const [deleteCompanyAssets, setDeleteCompanyAssets] = useState(false);
+  const [probeConfirm, setProbeConfirm] = useState<(AssetProbeRequest & { label: string }) | null>(null);
+  const probeDoneRef = useRef<string | null>(null);
+  const probeObservedRunningRef = useRef(false);
 
   useEffect(() => {
     void useAssetsStore.getState().load();
+    void useAssetsStore.getState().refreshProbe();
   }, []);
+
+  // 探活进行中:每秒拉一次进度;完成后刷新列表/计数,并提示一次。
+  useEffect(() => {
+    if (st.probeJob?.state !== 'running') return;
+    probeObservedRunningRef.current = true;
+    const t = window.setInterval(() => void useAssetsStore.getState().refreshProbe(), 1000);
+    return () => window.clearInterval(t);
+  }, [st.probeJob?.state]);
+
+  useEffect(() => {
+    const job = st.probeJob;
+    if (!job || job.state !== 'done' || probeDoneRef.current === job.id) return;
+    if (!probeObservedRunningRef.current) return; // 打开页面时看到的是历史任务,不重复提示
+    probeDoneRef.current = job.id;
+    probeObservedRunningRef.current = false;
+    push(`探活完成：存活 ${job.alive}，离线 ${job.offline}`, job.offline > 0 ? 'info' : 'success');
+    void useAssetsStore.getState().load();
+  }, [st.probeJob?.state, st.probeJob?.id, push]);
 
   const companyName = useMemo(() => {
     const m = new Map<number, string>();
     for (const c of st.companies) m.set(c.id, c.name);
     return (id?: number) => (id ? (m.get(id) ?? '') : '');
   }, [st.companies]);
+
+  const detailProbe = useMemo(() => {
+    const p = detail?.extra?.probe;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    const o = p as Record<string, unknown>;
+    return {
+      status: String(o.status ?? ''),
+      method: String(o.method ?? ''),
+      target: String(o.target ?? ''),
+      error: String(o.error ?? ''),
+      at: String(o.at ?? ''),
+    };
+  }, [detail]);
 
   const totalAssets = useMemo(() => Object.values(st.counts).reduce((a, b) => a + b, 0), [st.counts]);
   const totalPages = Math.max(1, Math.ceil(st.total / st.pageSize));
@@ -251,6 +303,34 @@ export default function AssetsPage() {
     else push('公司已删除', 'success');
   };
 
+  const requestProbe = () => {
+    if (st.selected.length > 0) {
+      setProbeConfirm({ ids: [...st.selected], label: `已选 ${st.selected.length} 项资产` });
+      return;
+    }
+    if (isCompanyTab) {
+      setProbeConfirm({ all: true, label: '全部资产' });
+      return;
+    }
+    setProbeConfirm({
+      type: st.kind,
+      dsl: st.appliedDsl || undefined,
+      label: st.appliedDsl ? `当前搜索命中的${ASSET_KIND_LABEL[st.kind]}资产` : `当前「${ASSET_KIND_LABEL[st.kind]}」页签的全部资产`,
+    });
+  };
+
+  const confirmProbe = async () => {
+    const req = probeConfirm;
+    setProbeConfirm(null);
+    if (!req) return;
+    const body: AssetProbeRequest = { ids: req.ids, type: req.type, dsl: req.dsl, all: req.all };
+    const ok = await useAssetsStore.getState().startProbe(body);
+    if (!ok) push(useAssetsStore.getState().probeError || '探活启动失败', 'error');
+    else push('探活任务已启动，结果会实时写回资产状态', 'info');
+  };
+
+  const probeRunning = st.probeJob?.state === 'running';
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -268,6 +348,19 @@ export default function AssetsPage() {
               删除选中 ({st.selected.length})
             </button>
           )}
+          <button
+            type="button"
+            disabled={probeRunning || st.probeStarting}
+            className="inline-flex items-center gap-1 rounded-md border border-violet-300 px-3 py-1.5 text-sm text-violet-700 hover:bg-violet-50 disabled:opacity-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950/40"
+            onClick={requestProbe}
+          >
+            <Radar className={`h-4 w-4 ${probeRunning ? 'animate-pulse' : ''}`} />
+            {probeRunning
+              ? `探活中 ${st.probeJob?.done ?? 0}/${st.probeJob?.total ?? 0}`
+              : st.selected.length > 0
+                ? `探活选中 (${st.selected.length})`
+                : '资产探活'}
+          </button>
           <button
             type="button"
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
@@ -297,6 +390,42 @@ export default function AssetsPage() {
           </button>
         </div>
       </div>
+
+      {(st.probeJob || st.probeError) && (
+        <div className="shrink-0 rounded-lg border border-violet-200 bg-violet-50/60 px-3 py-2 text-xs text-violet-800 dark:border-violet-900/60 dark:bg-violet-950/20 dark:text-violet-200">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">
+              {st.probeJob
+                ? st.probeJob.state === 'running'
+                  ? `资产探活中：${st.probeJob.done}/${st.probeJob.total}`
+                  : st.probeJob.state === 'error'
+                    ? '资产探活失败'
+                    : `探活完成：存活 ${st.probeJob.alive}，离线 ${st.probeJob.offline}`
+                : '探活失败'}
+            </span>
+            <button type="button" className="text-violet-500 hover:text-violet-700 dark:text-violet-400" onClick={() => st.clearProbe()}>
+              关闭
+            </button>
+          </div>
+          {st.probeError && <p className="mt-1 text-red-600 dark:text-red-400">{st.probeError}</p>}
+          {st.probeJob && (
+            <>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-violet-200/70 dark:bg-violet-900/50">
+                <div
+                  className={`h-full rounded-full ${st.probeJob.state === 'error' ? 'bg-red-500' : 'bg-violet-500'}`}
+                  style={{ width: `${st.probeJob.total > 0 ? Math.round((st.probeJob.done / st.probeJob.total) * 100) : 100}%` }}
+                />
+              </div>
+              <p className="mt-1 text-[11px] text-violet-600/80 dark:text-violet-300/80">
+                {st.probeJob.state === 'running' ? '探测中…' : `存活 ${st.probeJob.alive} · 离线 ${st.probeJob.offline}`}
+                {st.probeJob.errors > 0 ? ` · 写入失败 ${st.probeJob.errors}` : ''}
+                {st.probeJob.truncated ? ' · 已达到本次上限' : ''}
+                {st.probeJob.lastError ? ` · ${st.probeJob.lastError}` : ''}
+              </p>
+            </>
+          )}
+        </div>
+      )}
 
       <Tabs tabs={tabs} active={tab} onChange={handleTab} />
 
@@ -427,6 +556,17 @@ export default function AssetsPage() {
               <dd className="text-slate-600 dark:text-slate-300">{detail.taskIds.length > 0 ? detail.taskIds.map((id) => `#${id}`).join(' ') : '—'}</dd>
               <dt className="text-slate-400 dark:text-slate-500">最近活跃</dt>
               <dd className="text-slate-600 dark:text-slate-300">{formatDate(detail.lastSeen)}</dd>
+              {detailProbe && (
+                <>
+                  <dt className="text-slate-400 dark:text-slate-500">最近探活</dt>
+                  <dd className="break-all text-slate-600 dark:text-slate-300" title={detailProbe.error || detailProbe.target}>
+                    {detailProbe.status === 'alive' ? '存活' : detailProbe.status === 'offline' ? '离线' : '未知'}
+                    {detailProbe.method ? ` · ${detailProbe.method}` : ''}
+                    {detailProbe.at ? ` · ${formatDate(detailProbe.at)}` : ''}
+                    {detailProbe.error ? ` · ${detailProbe.error}` : ''}
+                  </dd>
+                </>
+              )}
             </dl>
             {/* 资产增强区块:结构化字段 / 人工标注(保存后重拉)/ 来源批次 */}
             <AssetDetailSections asset={detail} onSaved={() => void useAssetsStore.getState().load()} />
@@ -449,6 +589,14 @@ export default function AssetsPage() {
         message={`将从资产库中删除 ${assetDeleteIds?.length ?? 0} 项资产,删除后相关任务不再归属这些资产。此操作不可恢复。`}
         onConfirm={() => void confirmDeleteAssets()}
         onCancel={() => setAssetDeleteIds(null)}
+      />
+
+      <ConfirmDialog
+        open={probeConfirm !== null}
+        title="资产探活"
+        message={`将对${probeConfirm?.label ?? ''}发起 HTTP/TCP/DNS 存活探测，并更新资产的存活状态与最近活跃时间。探测会产生真实网络请求，请确认目标在授权范围内。`}
+        onConfirm={() => void confirmProbe()}
+        onCancel={() => setProbeConfirm(null)}
       />
 
       {/* 公司删除确认:可选连带删除名下资产(server delete_assets) */}

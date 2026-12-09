@@ -82,6 +82,11 @@ type Server struct {
 	// creation it guards cannot interleave with another request on the same token.
 	mcpCreateMu sync.Mutex
 
+	// asset probe: one batch liveness job at a time; the UI polls GET
+	// /api/assets/probe for progress. Guarded by probeMu.
+	probeMu  sync.Mutex
+	probeJob *assetProbeJob
+
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
@@ -989,6 +994,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/assets", s.listAssets)
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
+	mux.HandleFunc("POST /api/assets/probe", s.startAssetProbe)
+	mux.HandleFunc("GET /api/assets/probe", s.getAssetProbe)
 	mux.HandleFunc("PATCH /api/assets/{id}", s.patchAssetAnnotation)
 	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
 	mux.HandleFunc("POST /api/asset-imports/engines/{engine}/search", s.importEngineSearch)
