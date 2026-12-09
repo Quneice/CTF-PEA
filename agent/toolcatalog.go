@@ -48,6 +48,41 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业。
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
 		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies()},
+		// 阶段智能体：按阶段隔离工具面。共享写回工具（record_fact/insert_assets/
+		// list_findings/node_detail/回看）所有阶段都有；report_finding 只给验证/利用/
+		// 提权/横向；网络写工具按阶段职责分配（见 spec §4.5）。
+		"recon": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.registerNetworkSegment(), ts.listNetworkMap(),
+		},
+		"vuln_test": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.listNetworkMap(),
+		},
+		"exploit": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.recordIntelligence(), ts.registerPivot(), ts.upsertHostAccess(),
+			ts.listNetworkMap(),
+		},
+		"privesc": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.recordIntelligence(), ts.upsertHostAccess(), ts.listNetworkMap(),
+		},
+		"lateral": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.recordIntelligence(), ts.registerNetworkSegment(), ts.registerPivot(),
+			ts.closePivot(), ts.upsertHostAccess(), ts.listNetworkMap(), ts.linkNetworkPath(),
+		},
+		"cleanup": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(),
+			ts.upsertHostAccess(), ts.closePivot(), ts.listNetworkMap(),
+		},
 	}
 }
 
@@ -64,7 +99,8 @@ var defaultUnbound = map[string]bool{"goal_met": true}
 // 多个 agent 都有）合成一条，Agents 取并集；defaultUnbound 里的工具则强制绑定为空。
 func BuiltinToolSeeds() []ToolSeed {
 	byAgent := builtinToolsByAgent()
-	order := []string{"mainagent", "goals", "planner", "worker", "auto", "asset_mapper", "pentest"}
+	order := []string{"mainagent", "goals", "planner", "worker", "auto", "asset_mapper", "pentest",
+		"recon", "vuln_test", "exploit", "privesc", "lateral", "cleanup"}
 
 	type acc struct {
 		tool   actool.CoreTool

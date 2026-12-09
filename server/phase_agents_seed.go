@@ -1,0 +1,221 @@
+package server
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// 本文件把 6 个阶段 agent 的默认工具/技能/清理技能播种到 DB 和磁盘。
+// 所有播种都是一次性 + flag 守卫：用户后续的增删改不会被重启复活。
+// 见 docs/superpowers/specs/2026-12-09-phase-agents-and-internal-network-design.md §4.5/§4.6/§7。
+
+// phaseAgentToolKeys 是阶段 agent 的内置工具默认绑定（tools.agents）。
+// 与 toolcatalog.go 的 builtinToolsByAgent 保持一致；这里用 key 列表是为了给
+// 老库做 AddAgentToToolBinding 迁移（新库由 BuiltinToolSeeds 直接写入）。
+var phaseAgentToolKeys = map[string][]string{
+	"recon": {
+		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"register_network_segment", "list_network_map",
+	},
+	"vuln_test": {
+		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"report_finding", "list_network_map",
+	},
+	"exploit": {
+		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"report_finding", "record_intelligence", "register_pivot", "upsert_host_access",
+		"list_network_map",
+	},
+	"privesc": {
+		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"report_finding", "record_intelligence", "upsert_host_access", "list_network_map",
+	},
+	"lateral": {
+		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"report_finding", "record_intelligence", "register_network_segment", "register_pivot",
+		"close_pivot", "upsert_host_access", "list_network_map", "link_network_path",
+	},
+	"cleanup": {
+		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
+		"search_all_worker_traces", "get_worker_trace", "upsert_host_access", "close_pivot",
+		"list_network_map",
+	},
+}
+
+// phaseAgentSkillVisibility 是阶段 agent 的默认技能可见性（agent_skill_visibility）。
+// 技能目录名必须与 desktop/skills 下的目录名一致；一个技能可以跨阶段共享。
+var phaseAgentSkillVisibility = map[string][]string{
+	"recon": {
+		"recon-and-methodology", "recon-for-sec", "attack-surface-mapping", "api-recon",
+		"api-recon-and-docs", "subdomain-takeover", "network-protocol-attacks",
+		"insecure-source-code-management", "traffic-analysis-pcap",
+	},
+	"vuln_test": {
+		"injection-checking", "sqli-sql-injection", "xss-cross-site-scripting",
+		"ssrf-server-side-request-forgery", "xxe-xml-external-entity",
+		"ssti-server-side-template-injection", "cmdi-command-injection", "nosql-injection",
+		"path-traversal-lfi", "upload-insecure-files", "file-access-vuln", "auth-sec",
+		"authbypass-authentication-flaws", "api-sec", "api-auth-and-jwt-abuse",
+		"api-authorization-and-bola", "idor-broken-object-authorization",
+		"jwt-oauth-token-attacks", "oauth-oidc-misconfiguration",
+		"saml-sso-assertion-attacks", "cors-cross-origin-misconfiguration",
+		"csrf-cross-site-request-forgery", "clickjacking", "business-logic-vuln",
+		"business-logic-vulnerabilities", "race-condition", "request-smuggling",
+		"http-parameter-pollution", "http-host-header-attacks", "crlf-injection",
+		"open-redirect", "web-cache-deception", "prototype-pollution",
+		"prototype-pollution-advanced", "graphql-and-hidden-parameters", "websocket-security",
+		"xslt-injection", "email-header-injection", "csv-formula-injection",
+		"dependency-confusion", "waf-bypass-techniques", "ghost-bits-cast-attack",
+		"401-403-bypass-techniques", "dangling-markup-injection", "csp-bypass-advanced",
+		"dns-rebinding-attacks", "deserialization-insecure", "expression-language-injection",
+	},
+	"exploit": {
+		"reverse-shell-techniques", "deserialization-insecure", "jndi-injection",
+		"expression-language-injection", "arbitrary-write-to-rce", "format-string-exploitation",
+		"stack-overflow-and-rop", "heap-exploitation", "kernel-exploitation",
+		"browser-exploitation-v8", "binary-protection-bypass", "container-escape-techniques",
+		"sandbox-escape-techniques", "upload-insecure-files", "cmdi-command-injection",
+		"ssrf-server-side-request-forgery",
+	},
+	"privesc": {
+		"linux-privilege-escalation", "windows-privilege-escalation", "linux-security-bypass",
+		"windows-av-evasion", "kernel-exploitation", "container-escape-techniques",
+		"active-directory-certificate-services", "active-directory-kerberos-attacks",
+		"active-directory-acl-abuse", "macos-security-bypass",
+	},
+	"lateral": {
+		"linux-lateral-movement", "windows-lateral-movement", "tunneling-and-pivoting",
+		"ntlm-relay-coercion", "active-directory-acl-abuse",
+		"active-directory-kerberos-attacks", "kubernetes-pentesting",
+		"network-protocol-attacks", "reverse-shell-techniques",
+	},
+	"cleanup": {"pentest-cleanup"},
+}
+
+// seedPhaseAgents runs the one-shot phase-agent seeds. Called from server.New
+// after the builtin tool/skill catalogs are wired.
+func (s *Server) seedPhaseAgents() error {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return nil
+	}
+	if err := s.seedPhaseAgentToolBindings(); err != nil {
+		return err
+	}
+	if err := s.seedPhaseAgentSkills(); err != nil {
+		return err
+	}
+	return s.seedCleanupSkill()
+}
+
+// seedPhaseAgentToolBindings backfills tools.agents for existing DBs. Fresh DBs
+// already get the same bindings from BuiltinToolSeeds.
+func (s *Server) seedPhaseAgentToolBindings() error {
+	const flag = "phase_agents_tool_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	for phase, keys := range phaseAgentToolKeys {
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			continue
+		}
+		if err := s.m.pg.AddAgentToToolBinding(phase, keys); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// seedPhaseAgentSkills binds the shipped skill directories to their phases. It
+// is insert-if-absent, so a user's later toggle-off is never resurrected.
+func (s *Server) seedPhaseAgentSkills() error {
+	const flag = "phase_agents_skills_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	for phase, skills := range phaseAgentSkillVisibility {
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			continue
+		}
+		for _, skill := range skills {
+			if err := s.m.pg.SeedAgentSkillVisibilityIfAbsent(a.ID, skill); err != nil {
+				return err
+			}
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// phaseCleanupSkillMD is the bundled cleanup skill. It deliberately excludes
+// log wiping / timestamp forgery / anti-forensics: cleanup only removes what
+// this engagement's own tooling created.
+const phaseCleanupSkillMD = `---
+name: pentest-cleanup
+description: 授权渗透测试收尾清理：只回收本平台/本次测试产生的文件、账号、服务与隧道，不碰目标日志/审计/取证数据。
+---
+
+# 渗透测试痕迹清理（本平台产物）
+
+## 适用范围
+
+只清理本平台、本次测试自己产生的东西：
+
+- 上传的文件、webshell、临时脚本、工具二进制、测试数据；
+- 本平台创建的临时账号、计划任务、服务、启动项；
+- 本任务建立的 FRP/端口转发/SOCKS/反向代理隧道；
+- 被测试改动的配置（恢复原值）。
+
+## 绝对禁止
+
+- 删除/篡改目标日志、审计记录、取证数据；
+- 伪造时间戳或清除与本次测试无关的内容；
+- 在未获得清理审批时自行执行清理。
+
+## 流程
+
+1. 读 list_network_map 盘点本任务的 pivots / accesses。
+2. 对每个 FRP 隧道执行 ` + "`pentest_frp`" + ` 的 stop_frps，再 close_pivot。
+3. 删除本平台上传的文件/webshell、临时账号、计划任务、服务。
+4. 恢复被改配置；不确定归属的保留并写进残留清单。
+5. 把 host_access 标 closed/lost，record_fact 记录每条动作和结果。
+6. 输出：已清理、保留原因、残留风险。
+
+## 证据
+
+每条清理动作保留命令与输出；无法清理的说明原因，不假装清理完成。
+`
+
+// seedCleanupSkill writes the cleanup skill only when the directory has no
+// SKILL.md. Existing user-edited skills are never overwritten.
+func (s *Server) seedCleanupSkill() error {
+	const flag = "phase_agents_cleanup_skill_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	if s.skillDir == "" {
+		return nil // no skill dir configured; do not burn the one-shot flag
+	}
+	path := filepath.Join(s.skillDir, "pentest-cleanup", "SKILL.md")
+	if _, err := os.Stat(path); err == nil {
+		return s.m.pg.SetSetting(flag, "true")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(phaseCleanupSkillMD), 0o644); err != nil {
+		return err
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}

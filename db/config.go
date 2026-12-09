@@ -1039,6 +1039,15 @@ ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=true`, agentID, skillNam
 	return err
 }
 
+// SeedAgentSkillVisibilityIfAbsent inserts a default visibility row only when
+// none exists. Unlike ToggleSkillVisibility's upsert, a user's later toggle-off
+// is never re-enabled by a repeated seed.
+func (d *DB) SeedAgentSkillVisibilityIfAbsent(agentID int64, skillName string) error {
+	_, err := d.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES (?1,?2,true)
+ON CONFLICT (agent_id,skill_name) DO NOTHING`, agentID, skillName)
+	return err
+}
+
 // DeleteSkillVisibility removes all visibility rows for a skill (called on skill delete).
 func (d *DB) DeleteSkillVisibility(skillName string) error {
 	_, err := d.Exec(`DELETE FROM agent_skill_visibility WHERE skill_name=?1`, skillName)
