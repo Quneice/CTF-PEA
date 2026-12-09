@@ -367,7 +367,7 @@ FROM target t GROUP BY t.type ORDER BY t.type`, taskID, expID)
 // above them) carry InScope=false and are rendered gray.
 type CoverageGraphNode struct {
 	Key         string `json:"key"`
-	Kind        string `json:"kind"` // company|root_domain|subdomain|ip|service|app|endpoint
+	Kind        string `json:"kind"` // company|root_domain|subdomain|ip|service|app|endpoint|segment|pivot
 	Label       string `json:"label"`
 	Tested      bool   `json:"tested"`
 	InScope     bool   `json:"in_scope"`
@@ -384,13 +384,24 @@ type CoverageGraphNode struct {
 	StatusCode  int    `json:"status_code,omitempty"`
 	Zone        string `json:"zone,omitempty"` // internet|boundary|internal
 	ZoneReason  string `json:"zone_reason,omitempty"`
+	// 内网资产模型(见 2026-12-09 阶段智能体/内网资产设计):
+	SegmentID       int64  `json:"segment_id,omitempty"`
+	SegmentLayer    string `json:"segment_layer,omitempty"`
+	SegmentLabel    string `json:"segment_label,omitempty"`
+	ViaPivotID      int64  `json:"via_pivot_id,omitempty"`
+	PivotKind       string `json:"pivot_kind,omitempty"`
+	PivotStatus     string `json:"pivot_status,omitempty"`
+	AccessKind      string `json:"access_kind,omitempty"`
+	AccessPrivilege string `json:"access_privilege,omitempty"`
 }
 
 // CoverageGraphEdge is a child→parent containment link (endpoint→service→
-// subdomain/ip→root_domain→company, app→company).
+// subdomain/ip→root_domain→company, app→company) or, when Rel is set, a
+// network reachability/trust edge from the internal-network model.
 type CoverageGraphEdge struct {
 	Src string `json:"src"`
 	Dst string `json:"dst"`
+	Rel string `json:"rel,omitempty"`
 }
 
 // CoverageGraphData is the whole graph for one task.
@@ -426,6 +437,26 @@ func hostPortOf(n *CoverageGraphNode) (string, int) {
 // the internal zone merely because its kind is "endpoint".
 func coverageZone(n *CoverageGraphNode) {
 	if n == nil {
+		return
+	}
+	// 网络分段是最高优先级的证据:资产属于哪个安全域由 segment 决定,而不是
+	// 它的 IP 是否私有。segment 的 layer 固定三层,label 是安全域名称。
+	if n.SegmentLayer != "" {
+		n.Zone = n.SegmentLayer
+		reason := "所属网段"
+		if n.SegmentLabel != "" {
+			reason += " " + n.SegmentLabel
+		}
+		if n.SegmentID > 0 {
+			reason += " #" + strconv.FormatInt(n.SegmentID, 10)
+		}
+		n.ZoneReason = reason
+		return
+	}
+	// 经跳板发现/访问的资产默认按内网处理,即使目标是公网地址——它是在内网
+	// 拓扑里被跳板带到的事实。
+	if n.ViaPivotID > 0 {
+		n.Zone, n.ZoneReason = "internal", "经跳板可达的内网资产"
 		return
 	}
 	host := strings.TrimSpace(n.IP)
@@ -472,8 +503,10 @@ SELECT a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.page_title,''), COALESCE(a.status_code,0),
-       (a.id IN (SELECT asset_id FROM tested)) AS tested
+       (a.id IN (SELECT asset_id FROM tested)) AS tested,
+       COALESCE(a.segment_id,0), COALESCE(s.layer,''), COALESCE(s.label,''), COALESCE(a.via_pivot_id,0)
 FROM assets a JOIN target t ON t.id = a.id
+LEFT JOIN network_segments s ON s.id = a.segment_id
 ORDER BY a.id`, taskID)
 	if err != nil {
 		return nil, err
@@ -506,7 +539,8 @@ ORDER BY a.id`, taskID)
 		var companyID int64
 		if err := rows.Scan(&n.AssetID, &n.Kind, &companyID,
 			&n.Domain, &n.RootDomain, &n.IP, &n.URL, &n.Port, &n.ServiceType,
-			&n.AppName, &n.PageTitle, &n.StatusCode, &n.Tested); err != nil {
+			&n.AppName, &n.PageTitle, &n.StatusCode, &n.Tested,
+			&n.SegmentID, &n.SegmentLayer, &n.SegmentLabel, &n.ViaPivotID); err != nil {
 			return nil, err
 		}
 		n.Key = assetKey(n.AssetID)
@@ -630,7 +664,138 @@ WHERE type='root_domain' AND domain=?2 AND id IN (SELECT id FROM target) LIMIT 1
 			link(n.Key, parent)
 		}
 	}
+
+	// --- 内网资产模型:分段 / 跳板 / 主机访问 / 可达路径 ---
+	linkRel := func(src, dst, rel string) {
+		if src == "" || dst == "" || src == dst {
+			return
+		}
+		if _, ok := byKey[dst]; !ok {
+			return
+		}
+		for _, e := range g.Edges {
+			if e.Src == src && e.Dst == dst && e.Rel == rel {
+				return
+			}
+		}
+		g.Edges = append(g.Edges, CoverageGraphEdge{Src: src, Dst: dst, Rel: rel})
+	}
+
+	segments, _ := s.Network().ListSegments(nil, taskID)
+	for _, seg := range segments {
+		key := "s:" + strconv.FormatInt(seg.ID, 10)
+		label := seg.Label
+		if label == "" {
+			label = seg.CIDR
+		}
+		zone := seg.Layer
+		if zone == "" {
+			zone = "internal"
+		}
+		add(CoverageGraphNode{
+			Key: key, Kind: "segment", Label: label,
+			SegmentID: seg.ID, SegmentLayer: seg.Layer, SegmentLabel: seg.Label,
+			Zone: zone, ZoneReason: "网段 " + seg.CIDR,
+		})
+	}
+
+	// asset → segment membership
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		if n.SegmentID > 0 {
+			link(n.Key, "s:"+strconv.FormatInt(n.SegmentID, 10))
+		}
+	}
+
+	pivots, _ := s.Network().ListPivots(taskID, "")
+	for _, p := range pivots {
+		key := "p:" + strconv.FormatInt(p.ID, 10)
+		label := p.Kind
+		if p.ProxyURL != "" {
+			label += " " + p.ProxyURL
+		} else if p.ListenHost != "" {
+			label += " " + p.ListenHost
+		}
+		zone := "internal"
+		if p.EntryAssetID != nil {
+			entryKey := assetKey(*p.EntryAssetID)
+			for i := range g.Nodes {
+				if g.Nodes[i].Key == entryKey {
+					if g.Nodes[i].Zone != "" {
+						zone = g.Nodes[i].Zone
+					}
+					break
+				}
+			}
+		}
+		add(CoverageGraphNode{
+			Key: key, Kind: "pivot", Label: label,
+			PivotKind: p.Kind, PivotStatus: p.Status,
+			Zone: zone, ZoneReason: "跳板 " + p.Kind,
+		})
+		if p.EntryAssetID != nil {
+			link(key, assetKey(*p.EntryAssetID))
+		}
+		if p.TargetSegmentID != nil {
+			linkRel(key, "s:"+strconv.FormatInt(*p.TargetSegmentID, 10), "reaches")
+		}
+	}
+
+	// active host access → asset node badges (highest privilege wins)
+	accesses, _ := s.Network().ListHostAccess(taskID, 0, "")
+	for _, a := range accesses {
+		if a.Status != "active" {
+			continue
+		}
+		rank := coverageAccessRank(a.Privilege)
+		for i := range g.Nodes {
+			if g.Nodes[i].AssetID != a.AssetID {
+				continue
+			}
+			if rank >= coverageAccessRank(g.Nodes[i].AccessPrivilege) {
+				g.Nodes[i].AccessKind = a.Kind
+				g.Nodes[i].AccessPrivilege = a.Privilege
+			}
+		}
+	}
+
+	paths, _ := s.Network().ListPaths(taskID)
+	for _, p := range paths {
+		linkRel(networkNodeKey(p.SrcKind, p.SrcID), networkNodeKey(p.DstKind, p.DstID), p.Rel)
+	}
 	return g, nil
+}
+
+// networkNodeKey maps a polymorphic network_paths endpoint to a coverage-graph key.
+func networkNodeKey(kind string, id int64) string {
+	switch kind {
+	case "asset":
+		return assetKey(id)
+	case "segment":
+		return "s:" + strconv.FormatInt(id, 10)
+	case "pivot":
+		return "p:" + strconv.FormatInt(id, 10)
+	}
+	return ""
+}
+
+// coverageAccessRank orders host_access privileges so the strongest active
+// foothold wins when an asset has several rows.
+func coverageAccessRank(privilege string) int {
+	switch privilege {
+	case "domain_admin":
+		return 5
+	case "system":
+		return 4
+	case "admin":
+		return 3
+	case "user":
+		return 2
+	case "":
+		return 0
+	default:
+		return 1
+	}
 }
 
 // coverageNodeLabel picks the human label for a coverage-graph node.
