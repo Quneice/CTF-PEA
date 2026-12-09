@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -1072,6 +1073,72 @@ func (d *DB) AgentVisible(agentID int64, kind string) ([]int64, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// AgentVisibleMCPTools returns the tool-level names explicitly visible to an
+// agent for one MCP server, plus whether any tool-level rows exist. A row with
+// an empty mcp_tool_name is server-level visibility and is not returned here.
+func (d *DB) AgentVisibleMCPTools(agentID, serverID int64) ([]string, bool, error) {
+	rows, err := d.Query(`SELECT mcp_tool_name FROM agent_visibility
+WHERE agent_id=?1 AND resource_kind='mcp' AND resource_id=?2 AND enabled AND mcp_tool_name<>''
+ORDER BY mcp_tool_name`, agentID, serverID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, false, err
+		}
+		out = append(out, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, len(out) > 0, nil
+}
+
+// SetAgentMCPToolVisibility replaces the agent's tool-level visibility rows for
+// one MCP server. The server-level (empty mcp_tool_name) row is left untouched,
+// so clearing the list falls back to "all tools".
+func (d *DB) SetAgentMCPToolVisibility(agentID, serverID int64, toolNames []string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM agent_visibility
+WHERE agent_id=?1 AND resource_kind='mcp' AND resource_id=?2 AND mcp_tool_name<>''`, agentID, serverID); err != nil {
+		return err
+	}
+	for _, name := range toolNames {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled)
+VALUES (?1,'mcp',?2,?3,true)
+ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`,
+			agentID, serverID, name); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AddAgentMCPToolVisibility adds one tool-level row without touching existing
+// rows. Used by one-shot seeds so a user's later removal is never resurrected.
+func (d *DB) AddAgentMCPToolVisibility(agentID, serverID int64, toolName string) error {
+	toolName = strings.TrimSpace(toolName)
+	if toolName == "" {
+		return nil
+	}
+	_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled)
+VALUES (?1,'mcp',?2,?3,true)
+ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO NOTHING`, agentID, serverID, toolName)
+	return err
 }
 
 // ResourceAgents returns the agent ids that can see a resource.

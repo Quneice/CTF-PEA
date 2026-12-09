@@ -97,6 +97,42 @@ var phaseAgentSkillVisibility = map[string][]string{
 	"cleanup": {"pentest-cleanup"},
 }
 
+// phaseAgentMCPTools is the default Pentest Tools MCP tool visibility per phase.
+// Tool names must match the sidecar's MCP names (docs/pentest-tools.md).
+var phaseAgentMCPTools = map[string][]string{
+	"recon": {
+		"pentest_http_headers", "pentest_web_fingerprint", "pentest_dir_enum",
+		"pentest_jsfinder", "pentest_subdomain_enum", "pentest_port_scan",
+		"pentest_packer_fuzzer",
+	},
+	"vuln_test": {
+		"pentest_http_headers", "pentest_web_fingerprint", "pentest_dir_enum",
+		"pentest_sqlmap", "pentest_ssti_jinja2", "pentest_packer_fuzzer",
+		"pentest_service_conn", "pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
+		"pentest_ssti_angularjs", "pentest_ssti_django", "pentest_ssti_ejs",
+		"pentest_ssti_erb", "pentest_ssti_fingerprint", "pentest_ssti_freemarker",
+		"pentest_ssti_go", "pentest_ssti_groovy", "pentest_ssti_handlebars",
+		"pentest_ssti_mako", "pentest_ssti_nunjucks", "pentest_ssti_pug",
+		"pentest_ssti_razor", "pentest_ssti_slim", "pentest_ssti_smarty",
+		"pentest_ssti_thymeleaf", "pentest_ssti_tornado", "pentest_ssti_twig",
+		"pentest_ssti_velocity",
+	},
+	"exploit": {
+		"pentest_jndi", "pentest_frp", "pentest_service_conn",
+		"pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
+	},
+	"privesc": {
+		"pentest_service_conn", "pentest_get_job", "pentest_read_artifact",
+	},
+	"lateral": {
+		"pentest_frp", "pentest_port_scan", "pentest_service_conn",
+		"pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
+	},
+	"cleanup": {
+		"pentest_frp", "pentest_get_job", "pentest_read_artifact",
+	},
+}
+
 // seedPhaseAgents runs the one-shot phase-agent seeds. Called from server.New
 // after the builtin tool/skill catalogs are wired.
 func (s *Server) seedPhaseAgents() error {
@@ -107,6 +143,9 @@ func (s *Server) seedPhaseAgents() error {
 		return err
 	}
 	if err := s.seedPhaseAgentSkills(); err != nil {
+		return err
+	}
+	if err := s.seedPhaseAgentMCPTools(); err != nil {
 		return err
 	}
 	return s.seedCleanupSkill()
@@ -151,6 +190,50 @@ func (s *Server) seedPhaseAgentSkills() error {
 		}
 		for _, skill := range skills {
 			if err := s.m.pg.SeedAgentSkillVisibilityIfAbsent(a.ID, skill); err != nil {
+				return err
+			}
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// seedPhaseAgentMCPTools grants each phase its Pentest Tools subset. The seed is
+// add-only (never replaces rows a user already has) and does not set its flag
+// when the sidecar server is absent, so a later first run still gets seeded.
+func (s *Server) seedPhaseAgentMCPTools() error {
+	const flag = "phase_agents_mcp_tools_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	rows, err := s.m.pg.ListMCP()
+	if err != nil {
+		return err
+	}
+	var serverID int64
+	for _, m := range rows {
+		if m.Name == pentestToolsMCPName {
+			serverID = m.ID
+			break
+		}
+	}
+	if serverID == 0 {
+		return nil // sidecar not registered yet; retry next startup / EnsurePentestToolsMCP
+	}
+	for phase, tools := range phaseAgentMCPTools {
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			continue
+		}
+		// Server-level row so the UI shows the server as visible; tool-level rows
+		// then narrow the callable set.
+		if err := s.m.pg.ToggleVisibility(a.ID, "mcp", serverID, true); err != nil {
+			return err
+		}
+		for _, tool := range tools {
+			if err := s.m.pg.AddAgentMCPToolVisibility(a.ID, serverID, tool); err != nil {
 				return err
 			}
 		}

@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -89,5 +92,111 @@ func TestAssembleVisibleSkill(t *testing.T) {
 	defer c2()
 	if !hasSkillTool(combined) {
 		t.Fatalf("AugmentTools should surface the Skill meta-tool")
+	}
+}
+
+// fakeMCPToolsServer is a minimal Streamable HTTP MCP endpoint exposing the
+// given tool names. It answers initialize / notifications/initialized /
+// tools/list, which is all wireAgentAugment needs.
+func fakeMCPToolsServer(t *testing.T, tools []string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2025-06-18",
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "fake-mcp", "version": "1"},
+				},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			list := make([]map[string]any, 0, len(tools))
+			for _, name := range tools {
+				list = append(list, map[string]any{
+					"name": name, "description": "fake " + name,
+					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"tools": list},
+			})
+		default:
+			http.Error(w, "unknown method", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func testMCPToolNames(tools []actool.CoreTool) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range tools {
+		out[t.Name()] = true
+	}
+	return out
+}
+
+func TestAugmentToolsMCPToolFilter(t *testing.T) {
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "mcp-filter.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer pg.Close()
+	srv := fakeMCPToolsServer(t, []string{"t1", "t2", "t3"})
+	serverID, err := pg.SaveMCP(&db.MCPServer{Name: "fake-mcp", Transport: "http", URL: srv.URL, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := pg.GetAgentByKey("recon")
+	if err != nil || a == nil {
+		t.Fatalf("recon agent: %v", err)
+	}
+	if err := pg.ToggleVisibility(a.ID, "mcp", serverID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetAgentMCPToolVisibility(a.ID, serverID, []string{"t1"}); err != nil {
+		t.Fatal(err)
+	}
+	wireAgentAugment(pg, t.TempDir(), nil)
+	t.Cleanup(func() { agent.ToolAugment = nil })
+
+	extra, _, cleanup := agent.ToolAugment(context.Background(), "recon")
+	defer cleanup()
+	names := testMCPToolNames(extra)
+	if !names["mcp__fake-mcp__t1"] {
+		t.Fatalf("t1 missing: %v", names)
+	}
+	if names["mcp__fake-mcp__t2"] || names["mcp__fake-mcp__t3"] {
+		t.Fatalf("unlisted tools exposed: %v", names)
+	}
+
+	// Clearing tool rows keeps the server-level row: all tools are visible again.
+	if err := pg.SetAgentMCPToolVisibility(a.ID, serverID, nil); err != nil {
+		t.Fatal(err)
+	}
+	extra, _, cleanup2 := agent.ToolAugment(context.Background(), "recon")
+	defer cleanup2()
+	names = testMCPToolNames(extra)
+	for _, want := range []string{"mcp__fake-mcp__t1", "mcp__fake-mcp__t2", "mcp__fake-mcp__t3"} {
+		if !names[want] {
+			t.Fatalf("%s missing after clearing tool rows: %v", want, names)
+		}
 	}
 }

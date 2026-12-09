@@ -79,7 +79,15 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				if !m.Enabled {
 					continue
 				}
-				directVisible := want[m.ID]
+				// Tool-level visibility: rows with a non-empty mcp_tool_name narrow
+				// the server to those tools. No such rows = the old server-level
+				// behavior (all tools). Tool rows also imply direct visibility.
+				allowedTools, hasToolRows, _ := pg.AgentVisibleMCPTools(a.ID, m.ID)
+				allowed := make(map[string]bool, len(allowedTools))
+				for _, n := range allowedTools {
+					allowed[n] = true
+				}
+				directVisible := want[m.ID] || hasToolRows
 				skillGated := gated[m.Name]
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
@@ -101,6 +109,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					// image payloads to the model or consume extra tokens.
 					if m.Name == browserMCPName && isBrowserScreenshotTool(t.Name()) &&
 						(agentKey != "reporter" || !pg.GetBool(settingBrowserScreenshot, false)) {
+						continue
+					}
+					// MCP tool names are exposed as mcp__<server>__<tool>; the
+					// visibility rows store the server's raw tool name.
+					rawName := strings.TrimPrefix(t.Name(), "mcp__"+m.Name+"__")
+					if hasToolRows && !allowed[rawName] && !allowed[t.Name()] {
 						continue
 					}
 					extra = append(extra, t)
