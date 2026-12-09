@@ -65,6 +65,12 @@ function sortNodes(nodes: TreeNode[]): void {
   for (const n of nodes) if (n.children.length > 0) sortNodes(n.children);
 }
 
+/** 按阶段过滤技能;phase="" 返回全部(含未分类)。 */
+export function filterSkillsByPhase<T extends { phases?: string[] }>(skills: T[], phase: string): T[] {
+  if (!phase) return skills;
+  return skills.filter((s) => (s.phases ?? []).includes(phase));
+}
+
 // ---- 文件路径 URL 编码 ----
 
 /**
@@ -156,6 +162,7 @@ export interface RawSkillNode {
   license?: string;
   compatibility?: string;
   mcps?: string[];
+  phases?: string[];
   files?: string[];
   calls?: number;
   tasks?: number;
@@ -216,6 +223,7 @@ export function mapSkillMeta(s: RawSkillNode): SkillMeta {
     license: s.license,
     compatibility: s.compatibility,
     mcps: s.mcps ?? [],
+    phases: s.phases ?? [],
     files: s.files ?? [],
     calls: s.calls ?? 0,
     tasks: s.tasks ?? 0,

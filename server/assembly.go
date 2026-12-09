@@ -34,6 +34,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		// --- skills: load visible skills into reg (used for the Skill meta-tool
 		// and to know which MCP servers are skill-gated). ---
 		var reg *skill.Registry
+		var visibleSkills []string
 		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 			nameSet := make(map[string]bool, len(names))
 			for _, n := range names {
@@ -45,10 +46,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					// match by directory name (Base of Dir), not by skill display Name
 					if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
 						reg.Add(s)
+						visibleSkills = append(visibleSkills, s.Name)
 					}
 				}
 				if len(reg.List()) == 0 {
 					reg = nil
+					visibleSkills = nil
 				}
 			}
 		}
@@ -195,10 +198,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			}
 		}
 		def := agent.DeferredInfo{
-			Deferred:    allNames,
-			GlobalNames: globalNames,
-			Unlock:      unlock,
-			UnlockSkill: unlockSkill,
+			Deferred:      allNames,
+			GlobalNames:   globalNames,
+			Unlock:        unlock,
+			UnlockSkill:   unlockSkill,
+			SkillGuidance: agent.PhaseSkillPolicy(a.Key, visibleSkills),
 		}
 		return extra, def, cleanup
 	}

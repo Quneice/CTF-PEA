@@ -10,10 +10,15 @@ import (
 )
 
 func TestDeferredSystem_NoGlobal(t *testing.T) {
-	// No global MCP names → plain single-segment system, no cache boundary.
+	// No global MCP names → single-segment system, but the cache boundary is
+	// still set so the (session-fixed) system+tools prefix is prompt-cached.
+	// boundary=0 left every turn's 8-15K token static prefix fully uncached.
 	sys, boundary := deferredSystem("SYS", DeferredInfo{})
-	if len(sys) != 1 || sys[0] != "SYS" || boundary != 0 {
-		t.Fatalf("expected [SYS],0 — got %v,%d", sys, boundary)
+	if len(sys) != 1 || sys[0] != "SYS" {
+		t.Fatalf("expected [SYS] — got %v", sys)
+	}
+	if boundary != len(sys) {
+		t.Fatalf("boundary=%d want %d (whole prompt cached even without deferred block)", boundary, len(sys))
 	}
 }
 
@@ -154,5 +159,17 @@ func TestBuiltinPentestPromptsMentionDirEnum(t *testing.T) {
 		if !strings.Contains(seeds[key], "pentest_dir_enum") {
 			t.Fatalf("%s prompt does not mention pentest_dir_enum", key)
 		}
+	}
+}
+
+func TestDeferredSystem_AppendsSkillGuidance(t *testing.T) {
+	const guidance = "<phase-knowledge-base phase=\"recon\">load a skill</phase-knowledge-base>"
+	sys, boundary := deferredSystem("SYS", DeferredInfo{SkillGuidance: guidance})
+	if boundary != len(sys) {
+		t.Fatalf("boundary=%d want %d", boundary, len(sys))
+	}
+	joined := strings.Join(sys, "\n")
+	if !strings.Contains(joined, guidance) {
+		t.Fatalf("skill guidance missing from system prompt:\n%s", joined)
 	}
 }

@@ -21,6 +21,7 @@ type DeferredInfo struct {
 	NdayGuidance         string // present only when nday_search/nday_get_doc are bound
 
 	FindingGuidance string            // derived from the final permitted tools, including DB overrides
+	SkillGuidance   string            // phase knowledge-base / proactive Skill() policy
 	Deferred        []string          // all MCP tool names (schema withheld)
 	GlobalNames     []string          // MCP names to list in the system-prompt block
 	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools

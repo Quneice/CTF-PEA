@@ -1,6 +1,7 @@
 import { AlertTriangle, Folder, FolderPlus, FilePlus } from 'lucide-react';
 import EmptyState from '@/components/common/EmptyState';
 import { formatDate } from '@/lib/formatters';
+import { phaseLabel } from '@/lib/skillPhases';
 import type { SkillMeta } from '@/lib/types';
 import type { AgentOption, MissingSkillStat, SkillCall } from '@/stores/useSkillsStore';
 
@@ -224,6 +225,14 @@ export function SkillDetail({
               {meta.compatibility}
             </span>
           )}
+          {(meta.phases ?? []).map((p) => (
+            <span
+              key={p}
+              className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300"
+            >
+              {phaseLabel(p)}
+            </span>
+          ))}
           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500 dark:bg-slate-800 dark:text-slate-400">
             {meta.files.length} 个文件
           </span>

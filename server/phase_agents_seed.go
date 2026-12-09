@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
 )
 
@@ -58,56 +59,6 @@ var phaseAgentToolKeys = map[string][]string{
 	},
 }
 
-// phaseAgentSkillVisibility 是阶段 agent 的默认技能可见性（agent_skill_visibility）。
-// 技能目录名必须与 desktop/skills 下的目录名一致；一个技能可以跨阶段共享。
-var phaseAgentSkillVisibility = map[string][]string{
-	"recon": {
-		"recon-and-methodology", "recon-for-sec", "attack-surface-mapping", "api-recon",
-		"api-recon-and-docs", "subdomain-takeover", "network-protocol-attacks",
-		"insecure-source-code-management", "traffic-analysis-pcap",
-	},
-	"vuln_test": {
-		"injection-checking", "sqli-sql-injection", "xss-cross-site-scripting",
-		"ssrf-server-side-request-forgery", "xxe-xml-external-entity",
-		"ssti-server-side-template-injection", "cmdi-command-injection", "nosql-injection",
-		"path-traversal-lfi", "upload-insecure-files", "file-access-vuln", "auth-sec",
-		"authbypass-authentication-flaws", "api-sec", "api-auth-and-jwt-abuse",
-		"api-authorization-and-bola", "idor-broken-object-authorization",
-		"jwt-oauth-token-attacks", "oauth-oidc-misconfiguration",
-		"saml-sso-assertion-attacks", "cors-cross-origin-misconfiguration",
-		"csrf-cross-site-request-forgery", "clickjacking", "business-logic-vuln",
-		"business-logic-vulnerabilities", "race-condition", "request-smuggling",
-		"http-parameter-pollution", "http-host-header-attacks", "crlf-injection",
-		"open-redirect", "web-cache-deception", "prototype-pollution",
-		"prototype-pollution-advanced", "graphql-and-hidden-parameters", "websocket-security",
-		"xslt-injection", "email-header-injection", "csv-formula-injection",
-		"dependency-confusion", "waf-bypass-techniques", "ghost-bits-cast-attack",
-		"401-403-bypass-techniques", "dangling-markup-injection", "csp-bypass-advanced",
-		"dns-rebinding-attacks", "deserialization-insecure", "expression-language-injection",
-	},
-	"exploit": {
-		"reverse-shell-techniques", "deserialization-insecure", "jndi-injection",
-		"expression-language-injection", "arbitrary-write-to-rce", "format-string-exploitation",
-		"stack-overflow-and-rop", "heap-exploitation", "kernel-exploitation",
-		"browser-exploitation-v8", "binary-protection-bypass", "container-escape-techniques",
-		"sandbox-escape-techniques", "upload-insecure-files", "cmdi-command-injection",
-		"ssrf-server-side-request-forgery",
-	},
-	"privesc": {
-		"linux-privilege-escalation", "windows-privilege-escalation", "linux-security-bypass",
-		"windows-av-evasion", "kernel-exploitation", "container-escape-techniques",
-		"active-directory-certificate-services", "active-directory-kerberos-attacks",
-		"active-directory-acl-abuse", "macos-security-bypass",
-	},
-	"lateral": {
-		"linux-lateral-movement", "windows-lateral-movement", "tunneling-and-pivoting",
-		"ntlm-relay-coercion", "active-directory-acl-abuse",
-		"active-directory-kerberos-attacks", "kubernetes-pentesting",
-		"network-protocol-attacks", "reverse-shell-techniques",
-	},
-	"cleanup": {"pentest-cleanup"},
-}
-
 // phaseAgentMCPTools is the default Pentest Tools MCP tool visibility per phase.
 // Tool names must match the sidecar's MCP names (docs/pentest-tools.md).
 var phaseAgentMCPTools = map[string][]string{
@@ -151,6 +102,9 @@ func (s *Server) seedPhaseAgents() error {
 		return nil
 	}
 	if err := s.seedPhaseAgentToolBindings(); err != nil {
+		return err
+	}
+	if err := s.seedPhaseKnowledgeBases(); err != nil {
 		return err
 	}
 	if err := s.seedPhaseAgentSkills(); err != nil {
@@ -205,24 +159,66 @@ func (s *Server) seedPhaseAgentToolBindings() error {
 	return s.m.pg.SetSetting(flag, "true")
 }
 
-// seedPhaseAgentSkills binds the shipped skill directories to their phases. It
-// is insert-if-absent, so a user's later toggle-off is never resurrected.
-func (s *Server) seedPhaseAgentSkills() error {
-	const flag = "phase_agents_skills_v1"
+// seedPhaseKnowledgeBases writes one generated index skill per phase. The file
+// is only created when missing, so a user can edit it without it being
+// overwritten on the next boot. The flag is not burned if no skill dir exists.
+func (s *Server) seedPhaseKnowledgeBases() error {
+	const flag = "phase_agents_skill_kb_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return nil
 	}
-	for phase, skills := range phaseAgentSkillVisibility {
-		a, err := s.m.pg.GetAgentByKey(phase)
-		if err != nil {
-			return err
-		}
-		if a == nil {
+	if s.skillDir == "" {
+		return nil
+	}
+	for _, phase := range agent.PhaseOrder {
+		kb := agent.PhaseKBName(phase)
+		if kb == "" {
 			continue
 		}
-		for _, skill := range skills {
-			if err := s.m.pg.SeedAgentSkillVisibilityIfAbsent(a.ID, skill); err != nil {
+		path := filepath.Join(s.skillDir, kb, "SKILL.md")
+		if _, err := os.Stat(path); err == nil {
+			continue // user's copy wins
+		}
+		md := agent.PhaseKBMarkdown(phase)
+		if md == "" {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(md), 0o644); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// seedPhaseAgentSkills binds the full phase skill catalog to the phase agents.
+// Shared-bucket skills are granted to every phase. It is insert-if-absent, so a
+// user's later toggle-off is never resurrected; the v2 flag lets existing DBs
+// receive the expanded catalog once.
+func (s *Server) seedPhaseAgentSkills() error {
+	const flag = "phase_agents_skills_v2"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	for phase, skills := range agent.PhaseSkillCatalog {
+		targets := []string{phase}
+		if phase == agent.PhaseShared {
+			targets = agent.PhaseAgentKeys
+		}
+		for _, key := range targets {
+			a, err := s.m.pg.GetAgentByKey(key)
+			if err != nil {
 				return err
+			}
+			if a == nil {
+				continue
+			}
+			for _, skill := range skills {
+				if err := s.m.pg.SeedAgentSkillVisibilityIfAbsent(a.ID, skill); err != nil {
+					return err
+				}
 			}
 		}
 	}

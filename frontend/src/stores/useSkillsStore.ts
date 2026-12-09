@@ -1,7 +1,7 @@
 // stores/useSkillsStore.ts — 技能文件管理(列表/目录树/文件读写删/新建/zip 上传/调用统计/可见性)。
 // 纯函数与映射拆在同目录 skills/skillsDomain.ts(树构建/路径编码/名称校验/DTO 映射)。
 // server 契约(逐一 grep 核实:server/server.go 路由注册 + server/server_mgmt.go):
-// - GET    /api/skills → {skills:[{name,description?,license?,compatibility?,mcps?,files,calls,tasks,usage_agents,last_used?}]}
+// - GET    /api/skills → {skills:[{name,description?,license?,compatibility?,mcps?,phases?,files,calls,tasks,usage_agents,last_used?}]}
 //   files 由 walkSkillFiles 生成:目录带尾 "/"(前端树构建依据)、文件不带
 // - GET    /api/skills/missing → {missing:[{skill,calls,agents,last_used}]}(被点名但不存在的技能)
 // - GET    /api/skills/{name}/usage?limit=N → {calls:[{ts,agent_key,task_id,session_id,args_len}]}
@@ -445,7 +445,7 @@ export const useSkillsStore = create<SkillsState>()((set, get) => {
 });
 
 // ---- 公共 API 再导出(组件/测试统一从 useSkillsStore 导入)----
-export { buildTree, fileUrlPath, validateSkillName } from "./skills/skillsDomain";
+export { buildTree, fileUrlPath, filterSkillsByPhase, validateSkillName } from "./skills/skillsDomain";
 export type {
   AgentOption,
   MissingSkillStat,

@@ -1,6 +1,6 @@
 // skills store 测试 — 技能文件管理域。
 // server 契约已逐一 grep 核实(server/server.go 路由注册 + server/server_mgmt.go):
-// - GET    /api/skills → {skills:[{name,description?,license?,compatibility?,mcps?,files,calls,tasks,usage_agents,last_used?}]}
+// - GET    /api/skills → {skills:[{name,description?,license?,compatibility?,mcps?,phases?,files,calls,tasks,usage_agents,last_used?}]}
 //   files:目录带尾 "/"、文件不带(server walkSkillFiles);calls/tasks/usage_agents 为调用账本聚合
 // - GET    /api/skills/missing → {missing:[{skill,calls,agents,last_used}]}(被点名但不存在)
 // - GET    /api/skills/{name}/usage?limit=N → {calls:[{ts,agent_key,task_id,session_id,args_len}]}
@@ -17,7 +17,7 @@
 // - 侧列表:GET /api/agents、GET /api/mcp(新建技能的 MCP/可见性勾选)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBase, setApiToken } from "../../lib/api";
-import { buildTree, fileUrlPath, validateSkillName, useSkillsStore } from "../useSkillsStore";
+import { buildTree, fileUrlPath, filterSkillsByPhase, validateSkillName, useSkillsStore } from "../useSkillsStore";
 
 const BASE = "http://127.0.0.1:18787";
 
@@ -35,6 +35,7 @@ function skillDto(overrides: Record<string, unknown> = {}) {
     license: "MIT",
     compatibility: "linux",
     mcps: ["nuclei"],
+    phases: ["recon", "shared"],
     files: ["SKILL.md", "scripts/", "scripts/recon.py", "references/"],
     calls: 7,
     tasks: 3,
@@ -135,6 +136,18 @@ describe("纯函数(树构建/路径编码/名称校验)", () => {
     expect(assets.children[0].children[0]).toMatchObject({ name: "logo.png", type: "file", path: "assets/img/logo.png" });
   });
 
+  it("filterSkillsByPhase:空 phase=全部;否则按 phases 包含过滤", () => {
+    const list = [
+      { name: "a", phases: ["recon"] },
+      { name: "b", phases: ["vuln_test", "shared"] },
+      { name: "c" },
+    ];
+    expect(filterSkillsByPhase(list, "").map((s) => s.name)).toEqual(["a", "b", "c"]);
+    expect(filterSkillsByPhase(list, "shared").map((s) => s.name)).toEqual(["b"]);
+    expect(filterSkillsByPhase(list, "recon").map((s) => s.name)).toEqual(["a"]);
+    expect(filterSkillsByPhase(list, "lateral")).toEqual([]);
+  });
+
   it("fileUrlPath:逐段 encodeURIComponent 后按 / 拼(中文/空格编码,斜杠保留)", () => {
     expect(fileUrlPath("SKILL.md")).toBe("SKILL.md");
     expect(fileUrlPath("scripts/中文 说明.py")).toBe(
@@ -169,6 +182,7 @@ describe("load(列表 + 缺失 + 侧列表 + 可见性)", () => {
       license: "MIT",
       compatibility: "linux",
       mcps: ["nuclei"],
+      phases: ["recon", "shared"],
       calls: 7,
       tasks: 3,
       usageAgents: ["worker", "planner"],

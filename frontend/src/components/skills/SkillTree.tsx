@@ -11,6 +11,8 @@ import { buildTree, type TreeNode } from '@/stores/useSkillsStore';
 
 interface SkillTreeProps {
   skills: SkillMeta[];
+  /** 列表为空时的提示(阶段过滤后无匹配时使用)。 */
+  emptyHint?: string;
   selectedSkill: string | null;
   selectedPath: string | null;
   onSelectSkill: (name: string) => void;
@@ -34,6 +36,7 @@ function dirKey(skill: string, dirPath: string): string {
 
 export default function SkillTree({
   skills,
+  emptyHint,
   selectedSkill,
   selectedPath,
   onSelectSkill,
@@ -264,7 +267,7 @@ export default function SkillTree({
         );
       })}
       {skills.length === 0 && (
-        <p className="p-3 text-xs text-slate-400 dark:text-slate-500">暂无技能;可新建或上传 zip 安装。</p>
+        <p className="p-3 text-xs text-slate-400 dark:text-slate-500">{emptyHint ?? '暂无技能;可新建或上传 zip 安装。'}</p>
       )}
     </div>
   );

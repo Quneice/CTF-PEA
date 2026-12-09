@@ -14,8 +14,8 @@ import (
 // placed as the LAST system-prompt segment, with DynamicBoundary set so the whole
 // (session-fixed) system prompt — including the block — is cached (design doc
 // §2.1 / C1). Skill-gated MCP names are NOT in this block; they surface when their
-// skill loads. Returns a single plain segment + boundary 0 when there is no global
-// block to add.
+// skill loads. The boundary is always set to len(system) so the static prefix is
+// prompt-cached even when there is no global block to add.
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
 	sysText += def.FindingGuidance + def.CaseGuidance + def.IntelligenceGuidance + def.NdayGuidance
 	system = []string{sysText}
@@ -30,10 +30,16 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 	if hasGlobalPentestTools(def.GlobalNames) {
 		system = append(system, pentestToolsPolicy)
 	}
-	if len(system) == 1 {
-		return system, 0
+	// Phase knowledge-base / proactive Skill() guidance. Appended last so it is
+	// the most recent instruction and can override generic "use tools directly"
+	// habits; the phase block explicitly tells the worker to load a skill first.
+	if def.SkillGuidance != "" {
+		system = append(system, def.SkillGuidance)
 	}
-	boundary = len(system) // b >= len → whole system prompt cached (SDK guard)
+	// boundary 恒为 len(system):即使没有 deferred/MCP 块,也要给 SDK 一个缓存
+	// 断点,把 session 内稳定的 system+tools 前缀标成 prompt-cache(曾返回 0,
+	// 每轮 8-15K token 的静态前缀全价计费)。b >= len 时 SDK 缓存整体单块。
+	boundary = len(system)
 	return system, boundary
 }
 

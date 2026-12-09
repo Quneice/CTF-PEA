@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -262,5 +263,52 @@ func TestDiscoverMCPCachesFilteredTools(t *testing.T) {
 	}
 	if len(names) != 1 || names[0] != "t2" {
 		t.Fatalf("cached tools = %v", names)
+	}
+}
+
+// TestToolAugmentEmitsPhaseSkillGuidance verifies the phase worker's system
+// prompt gets a knowledge-base block naming the actual visible skills and the
+// generated phase KB entry skill.
+func TestToolAugmentEmitsPhaseSkillGuidance(t *testing.T) {
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "phase-skill-guidance.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer pg.Close()
+	skillDir := t.TempDir()
+	for _, name := range []string{"phase-recon-kb", "recon-and-methodology"} {
+		dir := filepath.Join(skillDir, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		md := "---\nname: " + name + "\ndescription: test skill\n---\nbody"
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(md), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := pg.GetAgentByKey("recon")
+	if err != nil || a == nil {
+		t.Fatalf("recon agent: %v", err)
+	}
+	for _, name := range []string{"phase-recon-kb", "recon-and-methodology"} {
+		if err := pg.ToggleSkillVisibility(a.ID, name, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wireAgentAugment(pg, skillDir, nil)
+	t.Cleanup(func() { agent.ToolAugment = nil })
+
+	_, def, cleanup := agent.ToolAugment(context.Background(), "recon")
+	defer cleanup()
+	for _, want := range []string{
+		`<phase-knowledge-base phase="recon">`,
+		`Skill("phase-recon-kb")`,
+		"recon-and-methodology",
+	} {
+		if !strings.Contains(def.SkillGuidance, want) {
+			t.Fatalf("SkillGuidance missing %q:\n%s", want, def.SkillGuidance)
+		}
 	}
 }

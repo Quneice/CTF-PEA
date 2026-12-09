@@ -818,6 +818,7 @@ export interface SkillMeta {
   license?: string;
   compatibility?: string;
   mcps?: string[]; // 加载后解锁的 MCP server 名
+  phases?: string[]; // 所属阶段(recon/vuln_test/.../shared);空=未分类
   files: string[]; // 技能目录内文件
   calls: number;
   tasks: number; // 加载过它的任务数

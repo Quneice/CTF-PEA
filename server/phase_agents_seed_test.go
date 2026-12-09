@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/norma/skill"
+	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
 )
 
@@ -85,6 +87,15 @@ func TestSeedPhaseAgentSkillsIdempotent(t *testing.T) {
 	}
 	if visible != 1 {
 		t.Fatal("recon-and-methodology not visible to recon")
+	}
+	for _, skill := range []string{"phase-recon-kb", "scopesentry", "ctf-web"} {
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id WHERE a.key='recon' AND v.skill_name=?1`, skill).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("%s not visible to recon", skill)
+		}
 	}
 }
 
@@ -209,4 +220,78 @@ func TestSeedPhaseAgentMCPGroupsSyncsEndpoint(t *testing.T) {
 		}
 	}
 	t.Fatal("recon group missing")
+}
+
+func TestSeedPhaseKnowledgeBasesOnlyIfMissing(t *testing.T) {
+	s, d, dir := newPhaseSeedServer(t)
+	if err := s.seedPhaseKnowledgeBases(); err != nil {
+		t.Fatalf("first seed: %v", err)
+	}
+	path := filepath.Join(dir, "phase-recon-kb", "SKILL.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("recon KB not written: %v", err)
+	}
+	text := string(data)
+	for _, want := range []string{"name: phase-recon-kb", "recon-and-methodology", "ctf-web"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("KB missing %q:\n%s", want, text)
+		}
+	}
+	reg, err := skill.LoadDir(dir)
+	if err != nil {
+		t.Fatalf("generated KB is not loadable: %v", err)
+	}
+	if _, ok := reg.Get("phase-recon-kb"); !ok {
+		t.Fatal("phase-recon-kb not found by skill.LoadDir")
+	}
+	const custom = "---\nname: phase-recon-kb\ndescription: custom\n---\nkeep me"
+	if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSetting("phase_agents_skill_kb_v1", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseKnowledgeBases(); err != nil {
+		t.Fatalf("second seed: %v", err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != custom {
+		t.Fatalf("existing KB was overwritten:\n%s", data)
+	}
+}
+
+func TestPhaseSkillCatalogCoversBundledSkills(t *testing.T) {
+	root := filepath.Join("..", "desktop", "skills")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("read bundled skills: %v", err)
+	}
+	covered := map[string]bool{}
+	for _, names := range agent.PhaseSkillCatalog {
+		for _, name := range names {
+			covered[name] = true
+		}
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if !covered[e.Name()] {
+			t.Errorf("bundled skill %q is not classified into any phase", e.Name())
+		}
+	}
+	for phase, names := range agent.PhaseSkillCatalog {
+		for _, name := range names {
+			if agent.PhaseKBName(phase) == name && name != "" {
+				continue // generated at startup, not in the bundled tree
+			}
+			if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+				t.Errorf("%s catalog references missing skill %q", phase, name)
+			}
+		}
+	}
 }

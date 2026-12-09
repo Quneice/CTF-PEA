@@ -8,8 +8,9 @@ import SkillFileEditor from '@/components/skills/SkillFileEditor';
 import SkillTree from '@/components/skills/SkillTree';
 import { CheckboxRow, SkillDetail, SkillsOverview, missingTrigger } from '@/components/skills/SkillPanels';
 import { formatDate } from '@/lib/formatters';
+import { PHASE_FILTERS } from '@/lib/skillPhases';
 import type { SkillCreateDraft } from '@/stores/useSkillsStore';
-import { useSkillsStore } from '@/stores/useSkillsStore';
+import { filterSkillsByPhase, useSkillsStore } from '@/stores/useSkillsStore';
 import { useToastStore } from '@/stores/useToastStore';
 
 // 技能文件管理页(对照 up:web/src/app/(main)/system/skills/page.tsx,1336 行):
@@ -64,6 +65,8 @@ export default function SkillsPage() {
   const [tab, setTab] = useState('basic');
   const [draft, setDraft] = useState<SkillCreateDraft>(EMPTY_DRAFT);
   const [creating, setCreating] = useState(false);
+  /** 阶段过滤:""=全部;其余按 skill.phases 包含关系过滤。 */
+  const [phaseFilter, setPhaseFilter] = useState('');
 
   // 删除确认 / 覆盖上传确认
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
@@ -76,6 +79,7 @@ export default function SkillsPage() {
   }, []);
 
   const selectedMeta = selectedSkill ? (items.find((s) => s.name === selectedSkill) ?? null) : null;
+  const shownSkills = filterSkillsByPhase(items, phaseFilter);
 
   const toastError = (fallback: string) => push(useSkillsStore.getState().error || fallback, 'error');
 
@@ -172,6 +176,29 @@ export default function SkillsPage() {
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
+      {/* 按渗透阶段分类:同一技能可在多个阶段出现;全部=不过滤 */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        {PHASE_FILTERS.map((p) => {
+          const active = phaseFilter === p.key;
+          const count = filterSkillsByPhase(items, p.key).length;
+          return (
+            <button
+              key={p.key || 'all'}
+              type="button"
+              onClick={() => setPhaseFilter(p.key)}
+              className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                active
+                  ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:border-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300'
+                  : 'border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {p.label}
+              <span className="ml-1 tabular-nums text-slate-400 dark:text-slate-500">{count}</span>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* 左栏:操作 + 目录树 */}
         <div className="flex w-64 shrink-0 flex-col overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
@@ -206,7 +233,8 @@ export default function SkillsPage() {
             <p className="p-3 text-xs text-slate-400 dark:text-slate-500">加载中…</p>
           ) : (
             <SkillTree
-              skills={items}
+              skills={shownSkills}
+              emptyHint={phaseFilter ? '该阶段暂无技能' : undefined}
               selectedSkill={selectedSkill}
               selectedPath={selectedPath}
               onSelectSkill={(name) => void select(name, null)}
@@ -221,7 +249,7 @@ export default function SkillsPage() {
         {/* 右栏:总览 / 技能详情 / 文件编辑 */}
         <div className="min-w-0 flex-1 overflow-y-auto pl-4">
           {!selectedSkill && (
-            <SkillsOverview skills={items} missing={missing} loading={loading} onSelect={(name) => void select(name, null)} />
+            <SkillsOverview skills={shownSkills} missing={missing} loading={loading} onSelect={(name) => void select(name, null)} />
           )}
           {selectedSkill && selectedPath === null && selectedMeta && (
             <SkillDetail
