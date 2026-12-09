@@ -990,6 +990,46 @@ func (s *Server) pgMCPTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt(r, "id")
+	// ?full=1 lists the live server's complete tool set, ignoring this row's
+	// tool_filter. Used by the MCP editor's manual tool-scope picker so a
+	// grouped server can still be reconfigured from the full catalogue.
+	if r.URL.Query().Get("full") == "1" {
+		all, err := pg.ListMCP()
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		var target *db.MCPServer
+		for _, m := range all {
+			if m.ID == id {
+				target = m
+				break
+			}
+		}
+		if target == nil {
+			writeErr(w, 404, "MCP 不存在")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		cl, err := connectMCP(ctx, target)
+		if err != nil {
+			writeErr(w, 502, "工具发现失败："+err.Error())
+			return
+		}
+		defer cl.Close()
+		ts, err := cl.Tools(ctx)
+		if err != nil {
+			writeErr(w, 502, "工具发现失败："+err.Error())
+			return
+		}
+		tools := make([]db.MCPTool, 0, len(ts))
+		for _, t := range ts {
+			tools = append(tools, db.MCPTool{Name: mcpRawToolName(target.Name, t.Name()), Description: t.Description()})
+		}
+		writeJSON(w, 200, map[string]any{"tools": tools})
+		return
+	}
 	tools, err := pg.MCPToolsDetailed(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())

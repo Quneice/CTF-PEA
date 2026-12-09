@@ -237,6 +237,9 @@ func Open(dsn string) (*DB, error) {
 		if err := ensureAssetNetworkColumns(context.Background(), conn); err != nil {
 			return fmt.Errorf("migrate asset network columns: %w", err)
 		}
+		if err := ensureMCPToolFilterColumn(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate mcp tool_filter: %w", err)
+		}
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}

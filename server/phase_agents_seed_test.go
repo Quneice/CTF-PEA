@@ -120,3 +120,93 @@ func TestSeedCleanupSkillOnlyIfMissing(t *testing.T) {
 		t.Fatalf("existing skill was overwritten:\n%s", data)
 	}
 }
+
+func TestSeedPhaseAgentMCPGroups(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	mainID, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recon, err := d.GetAgentByKey("recon")
+	if err != nil || recon == nil {
+		t.Fatalf("recon agent: %v", err)
+	}
+	// Simulate the old shared-server + per-tool visibility.
+	if err := d.ToggleVisibility(recon.ID, "mcp", mainID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AddAgentMCPToolVisibility(recon.ID, mainID, "pentest_dir_enum"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatalf("seed groups: %v", err)
+	}
+	rows, err := d.ListMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group *db.MCPServer
+	groups := 0
+	for _, m := range rows {
+		if len(m.Name) > len(pentestToolsMCPName) && m.Name[:len(pentestToolsMCPName)] == pentestToolsMCPName {
+			if m.Name == pentestToolsMCPName+" · 信息收集" {
+				group = m
+			}
+			if m.ID != mainID {
+				groups++
+			}
+		}
+	}
+	if group == nil || len(group.ToolFilter) == 0 {
+		t.Fatalf("recon group not created: %+v", group)
+	}
+	if groups != 6 {
+		t.Fatalf("phase groups = %d, want 6", groups)
+	}
+	visible, err := d.AgentVisible(recon.ID, "mcp")
+	if err != nil || len(visible) != 1 || visible[0] != group.ID {
+		t.Fatalf("recon visibility = %v/%v, want group %d", visible, err, group.ID)
+	}
+	if _, has, err := d.AgentVisibleMCPTools(recon.ID, mainID); err != nil || has {
+		t.Fatalf("old main-server tool rows survived: has=%v err=%v", has, err)
+	}
+}
+
+func TestSeedPhaseAgentMCPGroupsSyncsEndpoint(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	mainID, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://old", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the sidecar restarting on a new port.
+	var main *db.MCPServer
+	rows, _ := d.ListMCP()
+	for _, m := range rows {
+		if m.ID == mainID {
+			main = m
+		}
+	}
+	main.URL = "http://new"
+	if _, err := d.SaveMCP(main); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = d.ListMCP()
+	for _, m := range rows {
+		if m.Name == pentestToolsMCPName+" · 信息收集" {
+			if m.URL != "http://new" {
+				t.Fatalf("group URL = %q, want http://new", m.URL)
+			}
+			if len(m.ToolFilter) == 0 {
+				t.Fatal("group tool filter lost during endpoint sync")
+			}
+			return
+		}
+	}
+	t.Fatal("recon group missing")
+}

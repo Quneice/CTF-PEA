@@ -57,6 +57,11 @@ function mockBaseRoutes(servers: unknown[] = [serverDto(), serverDto({ id: 2, na
       if (at >= 0) list.splice(at, 1);
       return Promise.resolve(jsonResponse(200, { deleted: id }));
     }
+    if (url.endsWith("/api/mcp/1/tools?full=1")) {
+      return Promise.resolve(
+        jsonResponse(200, { tools: [{ name: "read_file", description: "读文件" }, { name: "write_file", description: "" }, { name: "list_dir", description: "" }] }),
+      );
+    }
     if (url.endsWith("/api/mcp/1/tools")) {
       return Promise.resolve(
         jsonResponse(200, { tools: [{ name: "read_file", description: "读文件" }, { name: "write_file", description: "" }] }),
@@ -185,6 +190,7 @@ describe("save(新建/编辑校验与请求体)", () => {
       url: "",
       enabled: true,
       insecure: false,
+      tool_filter: [],
     });
     expect(useMcpStore.getState().error).toBeNull();
   });
@@ -318,5 +324,38 @@ describe("visibility(agent 可见性)", () => {
     const ok = await useMcpStore.getState().toggleVisibility(1, "3");
     expect(ok).toBe(false);
     expect(useMcpStore.getState().error).toContain("库挂了");
+  });
+});
+
+describe("MCP 工具范围(tool_filter)", () => {
+  it("mapMcpServer 映射 tool_filter;save 发送 tool_filter;loadToolOptions 走 ?full=1", async () => {
+    fetchMock.mockImplementation((input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/mcp") && method === "GET") {
+        return Promise.resolve(jsonResponse(200, { servers: [serverDto({ id: 4, name: "group", tool_filter: ["t1", "t2"] })] }));
+      }
+      if (url.endsWith("/api/agents")) return Promise.resolve(jsonResponse(200, { agents: [] }));
+      if (/\/api\/visibility\/mcp\/\d+$/.test(url)) return Promise.resolve(jsonResponse(200, { agents: [] }));
+      if (url.endsWith("/api/mcp/4/tools?full=1")) {
+        return Promise.resolve(jsonResponse(200, { tools: [{ name: "t1", description: "" }, { name: "t2", description: "" }, { name: "t3", description: "" }] }));
+      }
+      if (url.endsWith("/api/mcp") && method === "POST") return Promise.resolve(jsonResponse(200, { id: 4 }));
+      return Promise.reject(new Error(`未匹配的请求: ${method} ${url}`));
+    });
+
+    await useMcpStore.getState().load();
+    expect(useMcpStore.getState().items[0].toolFilter).toEqual(["t1", "t2"]);
+
+    const ok = await useMcpStore.getState().save({
+      id: 4, name: "group", transport: "http", command: "", argsText: "", url: "https://mcp.example.com/mcp",
+      envText: "", insecure: false, enabled: true, toolFilter: ["t1"],
+    });
+    expect(ok).toBe(true);
+    const posts = callsByUrl("/api/mcp").filter((c) => (c[1]?.method ?? "GET") === "POST");
+    expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({ tool_filter: ["t1"] });
+
+    await useMcpStore.getState().loadToolOptions(4);
+    expect(useMcpStore.getState().toolOptions.map((t) => t.name)).toEqual(["t1", "t2", "t3"]);
   });
 });

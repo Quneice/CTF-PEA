@@ -56,9 +56,10 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	if err != nil {
 		return err
 	}
+	ts = filterMCPTools(m.Name, ts, m.ToolFilter)
 	tools := make([]db.MCPTool, 0, len(ts))
 	for _, t := range ts {
-		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+		tools = append(tools, db.MCPTool{Name: mcpRawToolName(m.Name, t.Name()), Description: t.Description()})
 	}
 	if err := s.m.pg.SaveMCPTools(m.ID, tools); err != nil {
 		return err

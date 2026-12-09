@@ -845,24 +845,43 @@ type MCPServer struct {
 	Env       json.RawMessage `json:"env"`
 	URL       string          `json:"url,omitempty"`
 	Enabled   bool            `json:"enabled"`
-	Insecure  bool            `json:"insecure"`        // http: skip TLS cert verification (self-signed servers, issue #108)
-	Tools     []string        `json:"tools,omitempty"` // cached tool names (mcp_tools_cache)
+	Insecure  bool            `json:"insecure"` // http: skip TLS cert verification (self-signed servers, issue #108)
+	// ToolFilter lists the raw MCP tool names this server exposes. Empty/nil =
+	// all tools (legacy behavior).
+	ToolFilter []string `json:"tool_filter,omitempty"`
+	Tools      []string `json:"tools,omitempty"` // cached tool names (mcp_tools_cache)
+}
+
+// ensureMCPToolFilterColumn adds mcp_servers.tool_filter to databases created
+// before the column existed.
+func ensureMCPToolFilterColumn(ctx context.Context, e schemaQueryExecer) error {
+	var n int
+	if err := e.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('mcp_servers') WHERE name='tool_filter'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := e.ExecContext(ctx, `ALTER TABLE mcp_servers ADD COLUMN tool_filter TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return fmt.Errorf("add mcp_servers.tool_filter: %w", err)
+		}
+	}
+	return nil
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
-	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure FROM mcp_servers ORDER BY id`)
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(tool_filter,'[]') FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	var out []*MCPServer
 	for rows.Next() {
 		var m MCPServer
-		var args, env []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure); err != nil {
+		var args, env, filter []byte
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &filter); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		m.Args, m.Env = json.RawMessage(args), json.RawMessage(env)
+		_ = json.Unmarshal(filter, &m.ToolFilter)
 		out = append(out, &m)
 	}
 	if err := rows.Err(); err != nil {
@@ -946,14 +965,22 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	if env == "" {
 		env = "{}"
 	}
+	toolFilter := "[]"
+	if len(m.ToolFilter) > 0 {
+		b, err := json.Marshal(m.ToolFilter)
+		if err != nil {
+			return 0, err
+		}
+		toolFilter = string(b)
+	}
 	if m.ID == 0 {
 		var id int64
-		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure) VALUES (?1,?2,NULLIF(?3,''),?4,?5,NULLIF(?6,''),?7,?8) RETURNING id`,
-			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure).Scan(&id)
+		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,tool_filter) VALUES (?1,?2,NULLIF(?3,''),?4,?5,NULLIF(?6,''),?7,?8,?9) RETURNING id`,
+			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, toolFilter).Scan(&id)
 		return id, err
 	}
-	_, err := d.Exec(`UPDATE mcp_servers SET name=?1,transport=?2,command=NULLIF(?3,''),args=?4,env=?5,url=NULLIF(?6,''),enabled=?7,insecure=?8 WHERE id=?9`,
-		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, m.ID)
+	_, err := d.Exec(`UPDATE mcp_servers SET name=?1,transport=?2,command=NULLIF(?3,''),args=?4,env=?5,url=NULLIF(?6,''),enabled=?7,insecure=?8,tool_filter=?9 WHERE id=?10`,
+		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, toolFilter, m.ID)
 	return m.ID, err
 }
 

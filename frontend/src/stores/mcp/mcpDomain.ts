@@ -24,6 +24,8 @@ export interface McpFormDraft {
   /** http:跳过 TLS 证书校验(自签服务) */
   insecure: boolean;
   enabled: boolean;
+  /** 该服务器只暴露这些 raw 工具名；空数组=全部工具。 */
+  toolFilter?: string[];
 }
 
 /** 绑定/可见性勾选用的 agent 选项(GET /api/agents 行的最小子集)。 */
@@ -45,6 +47,7 @@ export interface RawMcpServer {
   url?: string;
   enabled?: boolean;
   insecure?: boolean;
+  tool_filter?: unknown;
   tools?: string[];
 }
 
@@ -67,6 +70,7 @@ export function mapMcpServer(m: RawMcpServer): McpServer {
     url: m.url ?? "",
     enabled: !!m.enabled,
     insecure: !!m.insecure,
+    toolFilter: Array.isArray(m.tool_filter) ? m.tool_filter.filter((x): x is string => typeof x === "string") : [],
     tools: m.tools ?? [],
   };
 }
@@ -125,6 +129,7 @@ export function draftToBody(d: McpFormDraft): Record<string, unknown> {
     name: d.name.trim(),
     transport: d.transport,
     enabled: d.enabled,
+    tool_filter: d.toolFilter ?? [],
   };
   if (d.transport === "stdio") {
     return { ...base, command: d.command.trim(), args: parseArgsText(d.argsText), env: parseEnvText(d.envText), url: "", insecure: false };
@@ -144,12 +149,13 @@ export function serverToDraft(s: McpServer): McpFormDraft {
     envText: kvToText(s.env),
     insecure: !!s.insecure,
     enabled: s.enabled,
+    toolFilter: s.toolFilter ?? [],
   };
 }
 
 /** 空草稿(新建;enabled 恒 true)。 */
 export function emptyDraft(): McpFormDraft {
-  return { id: null, name: "", transport: "stdio", command: "", argsText: "", url: "", envText: "", insecure: false, enabled: true };
+  return { id: null, name: "", transport: "stdio", command: "", argsText: "", url: "", envText: "", insecure: false, enabled: true, toolFilter: [] };
 }
 
 export function mapMcpTool(t: { name?: string; description?: string }): McpTool {

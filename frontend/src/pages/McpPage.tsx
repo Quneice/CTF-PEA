@@ -45,12 +45,15 @@ export default function McpPage() {
     saving,
     tools,
     toolsLoading,
+    toolOptions,
+    toolOptionsLoading,
     refreshing,
     load,
     save,
     remove,
     toggleEnabled,
     loadTools,
+    loadToolOptions,
     refreshTools,
     toggleVisibility,
   } = useMcpStore();
@@ -79,6 +82,7 @@ export default function McpPage() {
     setDraft(serverToDraft(s));
     setTab('config');
     void loadTools(s.id);
+    void loadToolOptions(s.id);
   };
 
   const closeDrawer = () => {
@@ -87,6 +91,12 @@ export default function McpPage() {
   };
 
   const patch = (p: Partial<McpFormDraft>) => setDraft((d) => (d ? { ...d, ...p } : d));
+
+  const toggleToolFilter = (name: string) => {
+    const cur = draft?.toolFilter ?? [];
+    patch({ toolFilter: cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name] });
+  };
+  const allToolsSelected = !!draft && toolOptions.length > 0 && toolOptions.every((t) => (draft.toolFilter ?? []).includes(t.name));
 
   const handleSave = () => {
     if (!draft) return;
@@ -319,6 +329,61 @@ export default function McpPage() {
                     value={draft.envText}
                     onChange={(e) => patch({ envText: e.target.value })}
                   />
+                </div>
+
+                {/* 工具范围:该 MCP 服务只暴露勾选的工具;全不选=全部 */}
+                <div className="grid gap-1.5 border-t border-slate-200 pt-3 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs text-slate-500 dark:text-slate-400">
+                      工具范围 <span className="text-slate-400 dark:text-slate-500">(全不选=全部工具)</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {editing !== 'new' && (
+                        <button
+                          type="button"
+                          onClick={() => editServer && void loadToolOptions(editServer.id)}
+                          disabled={toolOptionsLoading}
+                          className="rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          {toolOptionsLoading ? '加载中…' : '刷新目录'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => patch({ toolFilter: allToolsSelected ? [] : toolOptions.map((t) => t.name) })}
+                        disabled={toolOptions.length === 0}
+                        className="rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        {allToolsSelected ? '清空' : '全选'}
+                      </button>
+                    </div>
+                  </div>
+                  {toolOptionsLoading ? (
+                    <p className="text-xs text-slate-400 dark:text-slate-500">加载工具目录…</p>
+                  ) : toolOptions.length === 0 ? (
+                    <p className="text-xs text-slate-400 dark:text-slate-500">
+                      {editing === 'new' ? '保存后可在此配置工具范围。' : '暂无工具目录;点「刷新目录」从服务端重新发现。'}
+                    </p>
+                  ) : (
+                    <div className="max-h-52 overflow-auto rounded-md border border-slate-200 p-2 dark:border-slate-800">
+                      <div className="grid gap-1.5 sm:grid-cols-2">
+                        {toolOptions.map((t) => (
+                          <label key={t.name} className="flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300">
+                            <input
+                              type="checkbox"
+                              className="accent-emerald-600"
+                              checked={(draft.toolFilter ?? []).includes(t.name)}
+                              onChange={() => toggleToolFilter(t.name)}
+                            />
+                            <code className="min-w-0 truncate font-mono text-xs" title={t.name}>{t.name}</code>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <p className="text-xs leading-relaxed text-slate-400 dark:text-slate-500">
+                    勾选的工具才会暴露给使用该 MCP 服务的 agent;全不选保持旧行为(全部工具)。
+                  </p>
                 </div>
 
                 <div className="flex justify-end border-t border-slate-200 pt-3 dark:border-slate-800">

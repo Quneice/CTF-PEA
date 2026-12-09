@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 // 本文件把 6 个阶段 agent 的默认工具/技能/清理技能播种到 DB 和磁盘。
@@ -153,7 +156,7 @@ func (s *Server) seedPhaseAgents() error {
 	if err := s.seedPhaseAgentSkills(); err != nil {
 		return err
 	}
-	if err := s.seedPhaseAgentMCPTools(); err != nil {
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
 		return err
 	}
 	if err := s.seedCleanupApprovalTool(); err != nil {
@@ -226,50 +229,6 @@ func (s *Server) seedPhaseAgentSkills() error {
 	return s.m.pg.SetSetting(flag, "true")
 }
 
-// seedPhaseAgentMCPTools grants each phase its Pentest Tools subset. The seed is
-// add-only (never replaces rows a user already has) and does not set its flag
-// when the sidecar server is absent, so a later first run still gets seeded.
-func (s *Server) seedPhaseAgentMCPTools() error {
-	const flag = "phase_agents_mcp_tools_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return nil
-	}
-	rows, err := s.m.pg.ListMCP()
-	if err != nil {
-		return err
-	}
-	var serverID int64
-	for _, m := range rows {
-		if m.Name == pentestToolsMCPName {
-			serverID = m.ID
-			break
-		}
-	}
-	if serverID == 0 {
-		return nil // sidecar not registered yet; retry next startup / EnsurePentestToolsMCP
-	}
-	for phase, tools := range phaseAgentMCPTools {
-		a, err := s.m.pg.GetAgentByKey(phase)
-		if err != nil {
-			return err
-		}
-		if a == nil {
-			continue
-		}
-		// Server-level row so the UI shows the server as visible; tool-level rows
-		// then narrow the callable set.
-		if err := s.m.pg.ToggleVisibility(a.ID, "mcp", serverID, true); err != nil {
-			return err
-		}
-		for _, tool := range tools {
-			if err := s.m.pg.AddAgentMCPToolVisibility(a.ID, serverID, tool); err != nil {
-				return err
-			}
-		}
-	}
-	return s.m.pg.SetSetting(flag, "true")
-}
-
 // phaseCleanupSkillMD is the bundled cleanup skill. It deliberately excludes
 // log wiping / timestamp forgery / anti-forensics: cleanup only removes what
 // this engagement's own tooling created.
@@ -330,4 +289,105 @@ func (s *Server) seedCleanupSkill() error {
 		return err
 	}
 	return s.m.pg.SetSetting(flag, "true")
+}
+
+// phaseAgentMCPGroupLabels names the per-phase MCP server entries. They all point
+// at the same Pentest Tools endpoint but expose only the phase's tool subset.
+var phaseAgentMCPGroupLabels = map[string]string{
+	"recon": "信息收集", "vuln_test": "漏洞测试", "exploit": "漏洞利用",
+	"privesc": "权限提升", "lateral": "横向移动", "cleanup": "痕迹清理",
+}
+
+// seedPhaseAgentMCPGroups splits the single Pentest Tools MCP into one server
+// entry per phase, each with a tool_filter. This gives real per-server
+// separation in the MCP UI (instead of hiding tools inside one shared server).
+func (s *Server) seedPhaseAgentMCPGroups() error {
+	const flag = "phase_agents_mcp_groups_v1"
+	rows, err := s.m.pg.ListMCP()
+	if err != nil {
+		return err
+	}
+	var main *db.MCPServer
+	for _, m := range rows {
+		if m.Name == pentestToolsMCPName {
+			main = m
+			break
+		}
+	}
+	if main == nil {
+		return nil // sidecar not registered yet; retry next startup / EnsurePentestToolsMCP
+	}
+	byName := map[string]*db.MCPServer{}
+	for _, m := range rows {
+		byName[m.Name] = m
+	}
+	// The sidecar listens on a fresh port each boot; keep existing group rows
+	// pointed at the current main endpoint even after the one-shot seed flag is set.
+	s.syncPhaseMCPGroupEndpoints(main, byName)
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	for phase, tools := range phaseAgentMCPTools {
+		label := phaseAgentMCPGroupLabels[phase]
+		if label == "" {
+			label = phase
+		}
+		name := pentestToolsMCPName + " · " + label
+		groupID := int64(0)
+		if existing := byName[name]; existing != nil {
+			groupID = existing.ID
+		} else {
+			groupID, err = s.m.pg.SaveMCP(&db.MCPServer{
+				Name: name, Transport: main.Transport, Command: main.Command,
+				Args: main.Args, Env: main.Env, URL: main.URL, Enabled: main.Enabled,
+				Insecure: main.Insecure, ToolFilter: tools,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			continue
+		}
+		// Remove the old shared-server visibility (including per-tool rows) so
+		// the phase agent only sees its group entry.
+		if _, err := s.m.pg.Exec(`DELETE FROM agent_visibility
+WHERE agent_id=?1 AND resource_kind='mcp' AND resource_id=?2`, a.ID, main.ID); err != nil {
+			return err
+		}
+		if err := s.m.pg.ToggleVisibility(a.ID, "mcp", groupID, true); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// syncPhaseMCPGroupEndpoints follows the main Pentest Tools endpoint (URL, args,
+// env, transport) while preserving each group's user-edited tool_filter.
+func (s *Server) syncPhaseMCPGroupEndpoints(main *db.MCPServer, byName map[string]*db.MCPServer) {
+	for phase := range phaseAgentMCPTools {
+		label := phaseAgentMCPGroupLabels[phase]
+		if label == "" {
+			label = phase
+		}
+		g := byName[pentestToolsMCPName+" · "+label]
+		if g == nil || g.ID == main.ID {
+			continue
+		}
+		if g.Transport == main.Transport && g.Command == main.Command &&
+			string(g.Args) == string(main.Args) && string(g.Env) == string(main.Env) &&
+			g.URL == main.URL && g.Insecure == main.Insecure {
+			continue
+		}
+		g.Transport, g.Command = main.Transport, main.Command
+		g.Args, g.Env = main.Args, main.Env
+		g.URL, g.Insecure = main.URL, main.Insecure
+		if _, err := s.m.pg.SaveMCP(g); err != nil {
+			log.Printf("[phase] 同步 MCP 分组 %s 失败: %v", g.Name, err)
+		}
+	}
 }

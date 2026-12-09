@@ -801,6 +801,8 @@ export interface McpServer {
   url?: string;
   enabled: boolean;
   insecure?: boolean; // http:跳过 TLS 证书校验
+  /** 该服务器只暴露这些 raw 工具名；空/缺省=全部工具。 */
+  toolFilter?: string[];
   tools?: string[]; // mcp_tools_cache 名称列表(计数用)
 }
 

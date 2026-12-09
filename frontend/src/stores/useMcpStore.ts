@@ -22,6 +22,7 @@ import {
   mapAgentOption,
   mapMcpServer,
   mapMcpTool,
+  serverToDraft,
   validateDraft,
   type AgentOption,
   type McpFormDraft,
@@ -44,6 +45,9 @@ interface McpState {
   /** 当前抽屉打开的服务器的工具缓存(GET tools / POST refresh 落地) */
   tools: McpTool[];
   toolsLoading: boolean;
+  /** 全部工具目录(GET tools?full=1;手动配置 tool_filter 时用) */
+  toolOptions: McpTool[];
+  toolOptionsLoading: boolean;
   refreshing: boolean;
 
   load: () => Promise<void>;
@@ -55,6 +59,8 @@ interface McpState {
   toggleEnabled: (server: McpServer) => Promise<boolean>;
   /** 读某服务器缓存工具(GET /mcp/{id}/tools) */
   loadTools: (id: number) => Promise<void>;
+  /** 读服务端全部工具目录(GET /mcp/{id}/tools?full=1;忽略 tool_filter) */
+  loadToolOptions: (id: number) => Promise<void>;
   /** 重发现工具(POST /mcp/{id}/refresh)→ 工具落地 + 重拉列表 */
   refreshTools: (id: number) => Promise<boolean>;
   /** 翻转某 agent 对服务器的可见性(POST toggle 后重查回填) */
@@ -77,6 +83,8 @@ export const useMcpStore = create<McpState>()((set, get) => {
     saving: false,
     tools: [],
     toolsLoading: false,
+    toolOptions: [],
+    toolOptionsLoading: false,
     refreshing: false,
 
     load: async () => {
@@ -148,7 +156,10 @@ export const useMcpStore = create<McpState>()((set, get) => {
     toggleEnabled: async (server) => {
       set({ error: null });
       try {
-        await api("/api/mcp", { method: "POST", body: JSON.stringify({ ...server, enabled: !server.enabled }) });
+        // Reuse the editor's body builder so camelCase `toolFilter` becomes the
+        // server's snake_case `tool_filter` instead of being silently dropped.
+        const body = draftToBody({ ...serverToDraft(server), enabled: !server.enabled });
+        await api("/api/mcp", { method: "POST", body: JSON.stringify(body) });
         await get().load();
         return true;
       } catch (e) {
@@ -167,6 +178,16 @@ export const useMcpStore = create<McpState>()((set, get) => {
       } catch {
         if (request !== toolsSeq) return;
         set({ tools: [], toolsLoading: false });
+      }
+    },
+
+    loadToolOptions: async (id) => {
+      set({ toolOptionsLoading: true, toolOptions: [] });
+      try {
+        const r = await api<{ tools?: { name?: string; description?: string }[] }>(`/api/mcp/${id}/tools?full=1`);
+        set({ toolOptions: (r.tools ?? []).map(mapMcpTool), toolOptionsLoading: false });
+      } catch {
+        set({ toolOptions: [], toolOptionsLoading: false });
       }
     },
 
@@ -216,6 +237,8 @@ export const useMcpStore = create<McpState>()((set, get) => {
         saving: false,
         tools: [],
         toolsLoading: false,
+        toolOptions: [],
+        toolOptionsLoading: false,
         refreshing: false,
       });
     },

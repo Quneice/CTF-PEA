@@ -103,6 +103,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
 					continue
 				}
+				// Server-level tool filter: a grouped MCP entry only exposes its
+				// own subset even though every group talks to the same endpoint.
+				ts = filterMCPTools(m.Name, ts, m.ToolFilter)
 				for _, t := range ts {
 					// Playwright exposes the screenshot capability as a separate tool. Keep
 					// it opt-in so a normal browser MCP session does not unexpectedly send

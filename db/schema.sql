@@ -639,6 +639,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     url         TEXT,
     enabled     BOOLEAN NOT NULL DEFAULT 1,
     insecure    BOOLEAN NOT NULL DEFAULT 0,
+    tool_filter TEXT NOT NULL DEFAULT '[]', -- JSON: 允许暴露的 raw 工具名；空数组=全部
     created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

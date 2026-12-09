@@ -200,3 +200,67 @@ func TestAugmentToolsMCPToolFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestAugmentToolsMCPToolFilterByServerConfig(t *testing.T) {
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "mcp-server-filter.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer pg.Close()
+	srv := fakeMCPToolsServer(t, []string{"t1", "t2", "t3"})
+	serverID, err := pg.SaveMCP(&db.MCPServer{
+		Name: "fake-group", Transport: "http", URL: srv.URL, Enabled: true,
+		ToolFilter: []string{"t1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := pg.GetAgentByKey("recon")
+	if err != nil || a == nil {
+		t.Fatalf("recon agent: %v", err)
+	}
+	if err := pg.ToggleVisibility(a.ID, "mcp", serverID, true); err != nil {
+		t.Fatal(err)
+	}
+	wireAgentAugment(pg, t.TempDir(), nil)
+	t.Cleanup(func() { agent.ToolAugment = nil })
+	extra, _, cleanup := agent.ToolAugment(context.Background(), "recon")
+	defer cleanup()
+	names := testMCPToolNames(extra)
+	if !names["mcp__fake-group__t1"] {
+		t.Fatalf("t1 missing: %v", names)
+	}
+	if names["mcp__fake-group__t2"] || names["mcp__fake-group__t3"] {
+		t.Fatalf("server tool_filter leaked: %v", names)
+	}
+}
+
+func TestDiscoverMCPCachesFilteredTools(t *testing.T) {
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "mcp-cache-filter.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer pg.Close()
+	srv := fakeMCPToolsServer(t, []string{"t1", "t2", "t3"})
+	m := &db.MCPServer{Name: "fake-cache", Transport: "http", URL: srv.URL, Enabled: true, ToolFilter: []string{"t2"}}
+	id, err := pg.SaveMCP(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ID = id
+	s := &Server{m: &Manager{pg: pg}}
+	if err := s.discoverAndCacheMCP(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	names, err := pg.MCPToolNames(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0] != "t2" {
+		t.Fatalf("cached tools = %v", names)
+	}
+}
