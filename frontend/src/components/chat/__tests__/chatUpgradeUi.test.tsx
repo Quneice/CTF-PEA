@@ -130,6 +130,21 @@ describe("MessageList — 提及高亮与附件卡片", () => {
     );
     expect(document.querySelector(".markdown-body strong")?.textContent).toBe("加粗结论");
   });
+
+  it("text_partial 仅 running 时渲染;完成后隐藏由 result 承载全文(流式渲染去重)", () => {
+    const messages = [
+      activity(1, { kind: "text_partial", summary: "部分回答", detail: "这是正在生成的部分回答" }) as never,
+      activity(2, { kind: "result", summary: "最终回答", detail: "这是最终回答" }) as never,
+    ];
+    // running:部分文本可见(逐字流式体验)
+    const { unmount } = render(<MessageList messages={messages} running={true} />);
+    expect(screen.getByText("这是正在生成的部分回答")).toBeTruthy();
+    unmount();
+    // 完成:partial 隐藏,result 承载全文,不出现重复
+    render(<MessageList messages={messages} running={false} />);
+    expect(screen.queryByText("这是正在生成的部分回答")).toBeNull();
+    expect(screen.getByText("这是最终回答")).toBeTruthy();
+  });
 });
 
 describe("MentionTextarea — @ 自动补全", () => {
@@ -397,6 +412,7 @@ describe("ChatPage — 页面冒烟(两会话切换 / 侧问入口 / 提及高�
             agents: [
               { id: "1", key: "auto", name: "Auto", role: "assistant", builtin: true, enabled: true, description: "" },
               { id: "2", key: "recon-detail", name: "侦察细化", role: "assistant", builtin: false, enabled: true, description: "" },
+              { id: "3", key: "recon", name: "信息收集", role: "worker", builtin: true, enabled: true, description: "" },
             ],
           }),
         );
@@ -450,6 +466,8 @@ describe("ChatPage — 页面冒烟(两会话切换 / 侧问入口 / 提及高�
     await waitFor(() => {
       const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
       expect(selects.some((el) => el.value === "auto")).toBe(true);
+      const values = selects.flatMap((el) => Array.from(el.options).map((o) => o.value));
+      expect(values).toContain("recon");
     });
     expect(screen.getByTitle("上传附件")).toBeTruthy();
   });

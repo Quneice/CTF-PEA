@@ -9,6 +9,7 @@ import TodoPopover from '@/components/chat/TodoPopover';
 import Popover from '@/components/common/Popover';
 import Select from '@/components/common/Select';
 import { CONV_LIST_POLL_MS, useChatStore } from '@/stores/useChatStore';
+import { isChatSelectableAgent } from '@/stores/agents/agentsDomain';
 import { api } from '@/lib/api';
 import { buildFindingChatDraft } from '@/lib/findingChat';
 import { useInflightStore } from '@/stores/useInflightStore';
@@ -174,10 +175,7 @@ export default function ChatPage() {
   const active = useMemo(() => conversations.find((c) => c.id === activeId) ?? null, [conversations, activeId]);
   const agent = agents.find((a) => a.key === active?.agentKey);
   const agentName = agent?.name || active?.agentKey || '';
-  const chatAgents = useMemo(
-    () => agents.filter((a) => !a.builtin || a.role === 'assistant'),
-    [agents],
-  );
+  const chatAgents = useMemo(() => agents.filter(isChatSelectableAgent), [agents]);
 
   const latestTodoSeq = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {

@@ -16,6 +16,21 @@ export const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 /** agent key 规则(镜像 server reAgentKey:小写字母开头,仅小写字母/数字/下划线)。 */
 export const AGENT_KEY_RE = /^[a-z][a-z0-9_]*$/;
 
+/** 阶段 worker 也可以从对话页直接选择(它们仍是 builtin worker 角色)。 */
+export const PHASE_AGENT_KEYS = ["recon", "vuln_test", "exploit", "privesc", "lateral", "cleanup"] as const;
+
+export function isPhaseAgentKey(key: string): boolean {
+  return (PHASE_AGENT_KEYS as readonly string[]).includes(key);
+}
+
+/**
+ * chat 页可选的 agent:自定义 agent、助手角色、以及六个阶段 worker。
+ * goals/planner/mainagent/worker 等纯编排 builtin 仍不进 chat 选择器。
+ */
+export function isChatSelectableAgent(a: { key: string; role: string; builtin: boolean }): boolean {
+  return !a.builtin || a.role === "assistant" || isPhaseAgentKey(a.key);
+}
+
 // ---- 类型(camelCase 视图)----
 
 export interface PromptVar {

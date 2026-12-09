@@ -18,6 +18,7 @@
 // 消息渲染复用 Activity 形状(server activityDTO → lib/activityMerge.mapActivity),
 // 列表端点 detail 懒加载省略 → fetchDetail 按 seq 拉全量正文。
 import { create } from "zustand";
+import { isChatSelectableAgent } from "./agents/agentsDomain";
 import { ApiError, api, apiBase, getApiToken } from "../lib/api";
 import { mapActivity, mergeActivities } from "../lib/activityMerge";
 import type { Activity, ChatAttachment, Conversation } from "../lib/types";
@@ -296,8 +297,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
         const rows = (Array.isArray(r.agents) ? r.agents : [])
           .map(mapChatAgent)
           .filter((a): a is ChatAgent => a !== null)
-          // 编排 builtin(goals/planner/mainagent/worker)是任务域,不进 chat 页
-          .filter((a) => !a.builtin || a.role === "assistant");
+          // 编排 builtin(goals/planner/mainagent/worker)是任务域,不进 chat 页;
+          // 六个阶段 worker 允许直接对话。
+          .filter(isChatSelectableAgent);
         set({ agents: rows });
       } catch {
         // agent 元数据是渲染增强,失败不阻塞会话
