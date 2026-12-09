@@ -195,3 +195,15 @@ describe("内网资产模型节点(segment/pivot)", () => {
     expect(layoutEdges).toContainEqual({ src: "p:1", dst: "s:1", rel: "reaches" });
   });
 });
+
+describe("path 边与包含边同端点", () => {
+  it("后到的 rel 边替换先到的无 rel 边，不丢可达语义", () => {
+    const nodes = [ROOT, n({ key: "s:1", kind: "segment", zone: "internal" }), n({ key: "p:1", kind: "pivot" })];
+    const edges = [
+      { src: "p:1", dst: "s:1" },
+      { src: "p:1", dst: "s:1", rel: "reaches" },
+    ];
+    const { layoutEdges } = groupAndCollapse(nodes, edges, new Set());
+    expect(layoutEdges).toEqual([{ src: "p:1", dst: "s:1", rel: "reaches" }]);
+  });
+});

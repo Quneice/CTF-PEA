@@ -882,7 +882,7 @@ func (s *ExplorationStore) NodesPage(f NodeFilter, page, size int) ([]*Node, int
 	addIn("state", f.States)
 	if q := strings.TrimSpace(f.Query); q != "" {
 		args = append(args, "%"+q+"%")
-		mark := "?"+fmt.Sprint(len(args))
+		mark := "?" + fmt.Sprint(len(args))
 		ors := []string{"CAST(payload AS TEXT) LIKE " + mark, "COALESCE(origin,'') LIKE " + mark}
 		// 纯数字(或 UI 里带 # 前缀的形式,如「#41」)当作节点 id 精确匹配,方便直接定位某个节点。
 		if idStr := strings.TrimPrefix(q, "#"); idStr != "" {
@@ -1024,26 +1024,49 @@ func (s *ExplorationStore) FactsYielded(intentID int64) ([]int64, error) {
 	return ids, rows.Err()
 }
 
+// ParentKnowledge returns the direct fact/finding parents linked into nodeID
+// via derived_from. Parents may live in this exploration or in a directly
+// related source task (inherited knowledge), so each id is resolved with
+// GetNodeWithSources rather than a local-only join. The phase gate uses it to
+// require confirmed knowledge before an exploit intent runs.
+func (s *ExplorationStore) ParentKnowledge(nodeID int64) ([]*Node, error) {
+	rows, err := s.db.Query(`SELECT src_id FROM exploration_edges
+WHERE exploration_id=?1 AND dst_id=?2 AND rel=?3 ORDER BY src_id`, s.expID, nodeID, RelDerivedFrom)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	out := []*Node{}
+	for _, id := range ids {
+		n, err := s.GetNodeWithSources(id)
+		if err != nil {
+			return nil, err
+		}
+		if n != nil && (n.Kind == KindFact || n.Kind == KindFinding) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
 // FindingLineage returns the sub-DAG that leads FROM the exploration root TO the
 // given node: the node itself plus all its ancestors (nodes reverse-reachable by
 // following edges backward), and every edge whose both endpoints are in that set.
 // Used to render "how this finding was reached" — origin → … → finding. Returns
 // empty (not error) for a nonexistent node.
-// ParentKnowledge returns the direct fact/finding parents linked into nodeID
-// via derived_from. The phase gate uses it to require confirmed knowledge
-// before an exploit intent runs.
-func (s *ExplorationStore) ParentKnowledge(nodeID int64) ([]*Node, error) {
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
-WHERE exploration_id=?1 AND kind IN ('fact','finding')
-  AND id IN (SELECT src_id FROM exploration_edges WHERE exploration_id=?1 AND dst_id=?2 AND rel=?3)
-ORDER BY id`, s.expID, nodeID, RelDerivedFrom)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanNodes(rows)
-}
-
 func (s *ExplorationStore) FindingLineage(nodeID int64) ([]*Node, []Edge, error) {
 	// anc = the node + everything that can reach it via edges (walk src<-dst).
 	nodeRows, err := s.db.Query(`

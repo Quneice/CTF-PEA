@@ -242,12 +242,18 @@ export function groupAndCollapse(
   // 边并入:隐藏端点重定向到其折叠节点;重定向后自环(组内边)与重复边丢弃。
   const remap = (key: string) => foldCover.get(key) ?? key;
   const layoutEdges: LayoutEdge[] = [];
-  const seen = new Set<string>();
+  const edgeIndex = new Map<string, number>();
   const pushEdge = (src: string, dst: string, rel?: string) => {
     if (src === dst) return;
-    const sig = `${src}\u0000${dst}`;
-    if (seen.has(sig)) return;
-    seen.add(sig);
+    const pair = `${src}\u0000${dst}`;
+    const prev = edgeIndex.get(pair);
+    if (prev !== undefined) {
+      // Prefer a reachability/trust edge over a plain containment edge for the
+      // same endpoint pair, so `rel` is never silently dropped.
+      if (rel && !layoutEdges[prev].rel) layoutEdges[prev] = { src, dst, rel };
+      return;
+    }
+    edgeIndex.set(pair, layoutEdges.length);
     const edge: LayoutEdge = { src, dst };
     if (rel) edge.rel = rel;
     layoutEdges.push(edge);

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
 )
 
@@ -141,5 +142,42 @@ func TestPhaseGateDisabledSkipsChecks(t *testing.T) {
 	intent := addPhaseIntent(t, task, "exploit", "planner")
 	if err := e.checkPhasePreconditions(task, intent); err != nil {
 		t.Fatalf("phase gate disabled but check failed: %v", err)
+	}
+}
+
+func TestExploitGateSeesInheritedParentKnowledge(t *testing.T) {
+	e, task, d := newPhaseGateTest(t)
+	source, err := d.CreateTask("source task", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceStore := d.Exploration(source.ExplorationID)
+	findingID, err := sourceStore.AddNode(db.KindFinding, map[string]any{"summary": "inherited vuln"}, 5, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskNum, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := d.Exec(`INSERT INTO task_relations(task_id, source_task_id) VALUES (?1, ?2)`, taskNum, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	intent := addPhaseIntent(t, task, "exploit", "planner")
+	if err := task.Store.Link(findingID, db.RelDerivedFrom, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.checkPhasePreconditions(task, intent); err != nil {
+		t.Fatalf("inherited finding rejected: %v", err)
+	}
+}
+
+func TestPhaseGateOffWhenPhaseAgentsDisabled(t *testing.T) {
+	old := agent.PhaseAgentsEnabled
+	agent.PhaseAgentsEnabled = func() bool { return false }
+	defer func() { agent.PhaseAgentsEnabled = old }()
+	e, task, _ := newPhaseGateTest(t)
+	if err := e.checkPhasePreconditions(task, addPhaseIntent(t, task, "exploit", "planner")); err != nil {
+		t.Fatalf("exploit gate ran while phase agents disabled: %v", err)
+	}
+	if err := e.checkPhasePreconditions(task, addPhaseIntent(t, task, "cleanup", "planner")); err != nil {
+		t.Fatalf("cleanup gate ran while phase agents disabled: %v", err)
 	}
 }

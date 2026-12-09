@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
 )
 
@@ -69,6 +70,11 @@ func (e *Engine) dependsOnExploitDone(t *Task, intent *db.Node) bool {
 // runs. It returns a human-readable reason when the intent must be blocked.
 func (e *Engine) checkPhasePreconditions(t *Task, intent *db.Node) error {
 	if intent == nil || !e.phaseGateEnabled() {
+		return nil
+	}
+	// The platform-wide phase switch promises a full return to pre-phase
+	// behavior; it must disable the gate too, not only routing.
+	if agent.PhaseAgentsEnabled == nil || !agent.PhaseAgentsEnabled() {
 		return nil
 	}
 	switch phaseOfIntent(intent) {
