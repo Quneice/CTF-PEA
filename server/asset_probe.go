@@ -434,6 +434,17 @@ func newProbeSource(as *db.AssetStore, req assetProbeRequest) (*assetProbeSource
 	return src, total, nil
 }
 
+// nextOffset advances the source cursor and reports whether the scan is done.
+// ID sources advance by the requested chunk size even when a chunk contains no
+// rows (deleted ids), so a hole cannot stop the scan early.
+func (src *assetProbeSource) nextOffset(offset, n int) (int, bool) {
+	if len(src.ids) > 0 {
+		next := offset + src.pageSize
+		return next, next >= len(src.ids)
+	}
+	return offset + n, n < src.pageSize
+}
+
 func (src *assetProbeSource) page(offset int) ([]*db.Asset, error) {
 	limit := src.pageSize
 	if len(src.ids) > 0 {
@@ -593,9 +604,6 @@ produce:
 			runErr = err
 			break
 		}
-		if len(page) == 0 {
-			break
-		}
 		for _, a := range page {
 			select {
 			case work <- a:
@@ -604,8 +612,9 @@ produce:
 				break produce
 			}
 		}
-		offset += len(page)
-		if len(page) < src.pageSize {
+		next, done := src.nextOffset(offset, len(page))
+		offset = next
+		if done {
 			break
 		}
 	}

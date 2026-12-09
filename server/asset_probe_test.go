@@ -188,4 +188,12 @@ func TestProbeSourceHasNoCap(t *testing.T) {
 	if len(first) != 0 || len(third) != 0 {
 		t.Fatalf("unexpected assets: first=%d third=%d", len(first), len(third))
 	}
+	// A hole at the start must not terminate an ID scan early.
+	next, done := src.nextOffset(0, 0)
+	if next != 1000 || done {
+		t.Fatalf("nextOffset(0,0) = %d,%v", next, done)
+	}
+	if next, done = src.nextOffset(2000, 0); next != 3000 || !done {
+		t.Fatalf("nextOffset(2000,0) = %d,%v", next, done)
+	}
 }
