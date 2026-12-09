@@ -1401,3 +1401,109 @@ CREATE TABLE IF NOT EXISTS asset_import_batches (
     failed        INTEGER NOT NULL DEFAULT 0,
     created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- =====================================================================
+-- H. 内网资产模型:网络分段 / 跳板 / 主机访问 / 可达路径
+-- 见 docs/superpowers/specs/2026-12-09-phase-agents-and-internal-network-design.md §5.1
+-- assets.segment_id / via_pivot_id 由 ensureAssetNetworkColumns 在同一启动迁移中
+-- 补齐(新库与老库走同一条路径,避免 assets 建表时对后续表的前向引用)。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS network_segments (
+    id             INTEGER PRIMARY KEY,
+    company_id     INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+    cidr           TEXT NOT NULL,
+    label          TEXT NOT NULL DEFAULT '',
+    layer          TEXT NOT NULL DEFAULT 'internal'
+                   CHECK (layer IN ('internet','boundary','internal')),
+    parent_id      INTEGER REFERENCES network_segments(id) ON DELETE SET NULL,
+    source_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    source         TEXT NOT NULL DEFAULT '',
+    confidence     TEXT NOT NULL DEFAULT 'inferred'
+                   CHECK (confidence IN ('observed','inferred')),
+    evidence       TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_network_segment
+    ON network_segments(COALESCE(company_id,0), cidr);
+CREATE INDEX IF NOT EXISTS idx_network_segment_parent ON network_segments(parent_id) WHERE parent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_network_segment_task ON network_segments(source_task_id) WHERE source_task_id IS NOT NULL;
+DROP TRIGGER IF EXISTS trg_network_segments_upd;
+CREATE TRIGGER trg_network_segments_upd BEFORE UPDATE ON network_segments
+    FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+BEGIN
+    UPDATE network_segments SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+END;
+
+CREATE TABLE IF NOT EXISTS pivots (
+    id                INTEGER PRIMARY KEY,
+    task_id           INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    entry_asset_id    INTEGER REFERENCES assets(id) ON DELETE SET NULL,
+    kind              TEXT NOT NULL
+                      CHECK (kind IN ('socks5','http','port_forward','reverse_http','tunnel')),
+    listen_host       TEXT NOT NULL DEFAULT '',
+    listen_port       INTEGER CHECK (listen_port BETWEEN 1 AND 65535),
+    proxy_url         TEXT NOT NULL DEFAULT '',
+    remote_host       TEXT NOT NULL DEFAULT '',
+    remote_port       INTEGER CHECK (remote_port BETWEEN 1 AND 65535),
+    target_cidr       TEXT NOT NULL DEFAULT '',
+    target_segment_id INTEGER REFERENCES network_segments(id) ON DELETE SET NULL,
+    status            TEXT NOT NULL DEFAULT 'active'
+                      CHECK (status IN ('active','closed','failed')),
+    owner_intent_id   INTEGER,
+    owner_phase       TEXT NOT NULL DEFAULT '',
+    evidence          TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_check_at     TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pivots_task_status ON pivots(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_pivots_entry ON pivots(entry_asset_id) WHERE entry_asset_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_pivots_target_segment ON pivots(target_segment_id) WHERE target_segment_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS host_access (
+    id             INTEGER PRIMARY KEY,
+    task_id        INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id       INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    kind           TEXT NOT NULL
+                   CHECK (kind IN ('shell','ssh','rdp','smb','token','web','other')),
+    privilege      TEXT NOT NULL DEFAULT ''
+                   CHECK (privilege IN ('','user','admin','system','domain_admin')),
+    username       TEXT NOT NULL DEFAULT '',
+    credential_ref TEXT NOT NULL DEFAULT '',
+    pivot_id       INTEGER REFERENCES pivots(id) ON DELETE SET NULL,
+    status         TEXT NOT NULL DEFAULT 'active'
+                   CHECK (status IN ('active','lost','closed')),
+    evidence       TEXT NOT NULL DEFAULT '',
+    owner_intent_id INTEGER,
+    created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_host_access
+    ON host_access(task_id, asset_id, kind, COALESCE(credential_ref,''));
+CREATE INDEX IF NOT EXISTS idx_host_access_task ON host_access(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_host_access_asset ON host_access(asset_id);
+DROP TRIGGER IF EXISTS trg_host_access_upd;
+CREATE TRIGGER trg_host_access_upd BEFORE UPDATE ON host_access
+    FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+BEGIN
+    UPDATE host_access SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+END;
+
+CREATE TABLE IF NOT EXISTS network_paths (
+    id               INTEGER PRIMARY KEY,
+    task_id          INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    src_kind         TEXT NOT NULL CHECK (src_kind IN ('asset','segment','pivot')),
+    src_id           INTEGER NOT NULL,
+    dst_kind         TEXT NOT NULL CHECK (dst_kind IN ('asset','segment','pivot')),
+    dst_id           INTEGER NOT NULL,
+    rel              TEXT NOT NULL CHECK (rel IN ('reaches','via','trusts')),
+    pivot_id         INTEGER REFERENCES pivots(id) ON DELETE SET NULL,
+    confidence       TEXT NOT NULL DEFAULT 'inferred'
+                     CHECK (confidence IN ('observed','inferred')),
+    evidence         TEXT NOT NULL DEFAULT '',
+    created_by_phase TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_network_path
+    ON network_paths(task_id, src_kind, src_id, dst_kind, dst_id, rel, COALESCE(pivot_id,0));
+CREATE INDEX IF NOT EXISTS idx_network_paths_task ON network_paths(task_id);

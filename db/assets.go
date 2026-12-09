@@ -73,6 +73,9 @@ type Asset struct {
 	SourceDetail   map[string]any  `json:"source_detail,omitempty"`
 	BatchID        string          `json:"batch_id,omitempty"`
 	CreatedByBatch string          `json:"created_by_batch,omitempty"`
+	// 内网资产模型关联(见 2026-12-09 阶段智能体/内网资产设计):
+	SegmentID   *int64 `json:"segment_id,omitempty"`
+	ViaPivotID  *int64 `json:"via_pivot_id,omitempty"`
 }
 
 // AuthItem is one entry in the auth array.
@@ -144,6 +147,28 @@ func (s *AssetStore) resolveCompanyWithICP(rootDomain, ipStr, icp string) (*int6
 		return resolveCompanyWithICP(s.tx, rootDomain, ipStr, icp)
 	}
 	return s.company.ResolveCompanyWithICP(rootDomain, ipStr, icp)
+}
+
+// RunInTx 在单个事务里跑 fn(批量导入分块写用):每块一次提交,取代逐写
+// 独立事务,10 万级导入才不至于被逐条 fsync 拖死。嵌套调用(fn 内再 upsert)
+// 复用同一事务。
+func (s *AssetStore) RunInTx(fn func(scoped *AssetStore) error) error {
+	if s.tx != nil {
+		return fn(s)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockCompanyScopeMutation(tx); err != nil {
+		return err
+	}
+	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+	if err := fn(scoped); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // =====================================================================
@@ -221,6 +246,45 @@ const assetEnrichmentUpsertSet = `,
     source_type   = CASE WHEN EXCLUDED.source_type <> '' THEN EXCLUDED.source_type ELSE assets.source_type END,
     source_detail = CASE WHEN EXCLUDED.source_detail <> '{}' THEN EXCLUDED.source_detail ELSE assets.source_detail END,
     batch_id      = CASE WHEN EXCLUDED.batch_id <> '' THEN EXCLUDED.batch_id ELSE assets.batch_id END`
+
+// resolveAttribution 决定一次 upsert 的公司归属:显式 CompanyID 直接生效
+// (company_source='explicit',跳过范围规则解析,导入指定公司路径);nil 走
+// 范围规则自动归属('scope')。参照 UpsertAppReq 的 explicit 先例。
+func resolveAttribution(explicit *int64, auto func() (*int64, error)) (companyID *int64, source string, err error) {
+	if explicit != nil {
+		return explicit, "explicit", nil
+	}
+	companyID, err = auto()
+	if err != nil {
+		return nil, "", err
+	}
+	return companyID, "scope", nil
+}
+
+// bindCompany 把归属结果转为 SQL 绑定值(nil = 不归属,COALESCE 保留既有)。
+func bindCompany(companyID *int64) any {
+	if companyID == nil {
+		return nil
+	}
+	return *companyID
+}
+
+// companyAttributionUpsertSet 是 DO UPDATE 的公司归属片段(显式导入语义):
+//   - 既有 explicit 归属不可被夺走(另一次显式导入不得偷走他人资产);
+//   - 本次显式导入接管 scope/无归属行(company_source 落 'explicit');
+//   - 其余维持 COALESCE(空值保留既有)。
+const companyAttributionUpsertSet = `,
+    company_id = CASE
+        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
+        WHEN EXCLUDED.company_source = 'explicit' AND EXCLUDED.company_id IS NOT NULL THEN EXCLUDED.company_id
+        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
+    END,
+    company_source = CASE
+        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN 'explicit'
+        WHEN EXCLUDED.company_source = 'explicit' AND EXCLUDED.company_id IS NOT NULL THEN 'explicit'
+        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
+        ELSE assets.company_source
+    END`
 
 // calcCSegment computes the /24 (IPv4) or /48 (IPv6) network for an IP string.
 func calcCSegment(ipStr string) string {
@@ -324,6 +388,8 @@ type UpsertRootDomainReq struct {
 	Domain string
 	ICP    string
 	TaskID int64
+	// CompanyID 显式公司覆盖(导入指定公司);nil = 范围规则自动归属
+	CompanyID *int64
 	// enrichment/provenance(引擎导入/来源追踪;空值=不提供,保留既有)
 	OS           string
 	Country      string
@@ -348,7 +414,9 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 			return scoped.UpsertRootDomain(req)
 		})
 	}
-	companyID, err := s.resolveCompanyWithICP(domain, "", req.ICP)
+	companyID, companySource, err := resolveAttribution(req.CompanyID, func() (*int64, error) {
+		return s.resolveCompanyWithICP(domain, "", req.ICP)
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -368,22 +436,13 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 	var id int64
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, icp, company_id, company_source, task_ids, os, country, city, asn, org, banner, extra, source_type, source_detail, batch_id, created_by_batch)
-VALUES ('root_domain', ?1, ?1, ?2, ?3, 'scope', ?4, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES ('root_domain', ?1, ?1, ?2, ?3, ?4, ?5, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (domain) WHERE type = 'root_domain' DO UPDATE SET
-    icp        = COALESCE(EXCLUDED.icp, assets.icp),
-    company_id = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
-        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
-    END,
-    company_source = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN 'explicit'
-        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
-        ELSE assets.company_source
-    END,
+    icp        = COALESCE(EXCLUDED.icp, assets.icp)`+companyAttributionUpsertSet+`,
     task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
     extra      = json_merge_objects(assets.extra, EXCLUDED.extra),
     last_seen  = now()`+assetEnrichmentUpsertSet+`
-RETURNING id`, append([]any{domain, icpVal, companyID, taskIDs},
+RETURNING id`, append([]any{domain, icpVal, bindCompany(companyID), companySource, taskIDs},
 		newEnrichmentArgs(req.OS, req.Country, req.City, req.ASN, req.Org, req.Banner,
 			req.Extra, req.SourceType, req.SourceDetail, req.BatchKey).values()...)...,
 	).Scan(&id)
@@ -479,6 +538,8 @@ type UpsertIPReq struct {
 	SourceType   string
 	SourceDetail map[string]any
 	BatchKey     string
+	// CompanyID 显式公司覆盖(导入指定公司);nil = 范围规则自动归属
+	CompanyID *int64
 }
 
 // UpsertIP idempotently inserts or merges an IP asset.
@@ -495,7 +556,9 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		})
 	}
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP("", req.IP, "")
+	companyID, companySource, err := resolveAttribution(req.CompanyID, func() (*int64, error) {
+		return s.resolveCompanyWithICP("", req.IP, "")
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -522,23 +585,14 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 	var id int64
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, ip, c_segment, bound_domains, open_ports, company_id, company_source, task_ids, os, country, city, asn, org, banner, extra, source_type, source_detail, batch_id, created_by_batch)
-VALUES ('ip', ?1, ?2, ?3, ?4, ?5, 'scope', ?6, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES ('ip', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
     bound_domains = json_merge_distinct(assets.bound_domains, EXCLUDED.bound_domains),
     open_ports    = json_merge_ports(assets.open_ports, EXCLUDED.open_ports),
-    c_segment  = COALESCE(assets.c_segment, EXCLUDED.c_segment),
-    company_id = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
-        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
-    END,
-    company_source = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN 'explicit'
-        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
-        ELSE assets.company_source
-    END,
+    c_segment  = COALESCE(assets.c_segment, EXCLUDED.c_segment)`+companyAttributionUpsertSet+`,
     task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
     last_seen  = now()` + assetEnrichmentUpsertSet + `
-RETURNING id`, append([]any{req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs}, ea.values()...)...).Scan(&id)
+RETURNING id`, append([]any{req.IP, csegVal, boundDomains, openPortsJSON, bindCompany(companyID), companySource, taskIDs}, ea.values()...)...).Scan(&id)
 	return id, err
 }
 
@@ -575,6 +629,9 @@ WHERE type = 'ip' AND ip = ?2`, domain, ipStr)
 
 // UpsertSubdomainReq is the input for UpsertSubdomain.
 type UpsertSubdomainReq struct {
+	// CompanyID 显式公司覆盖(导入指定公司);nil = 范围规则自动归属
+	CompanyID *int64
+
 	Domain      string
 	RecordType  string
 	RecordValue []string
@@ -612,15 +669,18 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	}
 
 	// Resolve by root domain first, then the asset's exact normalized ICP.
-	companyID, err := s.resolveCompanyWithICP(rootDomain, "", req.ICP)
+	companyID, companySource, err := resolveAttribution(req.CompanyID, func() (*int64, error) {
+		return s.resolveCompanyWithICP(rootDomain, "", req.ICP)
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	// side effect 1: ensure root domain exists(批次/来源随传播)
+	// side effect 1: ensure root domain exists(批次/来源/显式公司随传播)
 	_, _ = s.UpsertRootDomain(UpsertRootDomainReq{
 		Domain: rootDomain,
 		TaskID: req.TaskID,
+		CompanyID: req.CompanyID,
 		BatchKey: req.BatchKey, SourceType: req.SourceType, SourceDetail: req.SourceDetail,
 	})
 
@@ -643,13 +703,14 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 					TaskID:       req.TaskID,
 					OS:           req.OS, Country: req.Country, City: req.City, ASN: req.ASN, Org: req.Org,
 					SourceType: req.SourceType, SourceDetail: req.SourceDetail, BatchKey: req.BatchKey,
+					CompanyID: req.CompanyID,
 				})
 			}
 		}
 	}
 
 	cseg := calcCSegment(ipStr)
-	if companyID == nil && ipStr != "" {
+	if companySource == "scope" && companyID == nil && ipStr != "" {
 		companyID, _ = s.resolveCompanyWithICP("", ipStr, "")
 	}
 
@@ -676,24 +737,15 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	ea := newEnrichmentArgs(req.OS, req.Country, req.City, req.ASN, req.Org, req.Banner, req.Extra, req.SourceType, req.SourceDetail, req.BatchKey)
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, record_type, record_value, ip, c_segment, icp, company_id, company_source, task_ids, os, country, city, asn, org, banner, extra, source_type, source_detail, batch_id, created_by_batch)
-VALUES ('subdomain', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'scope', ?9, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES ('subdomain', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDATE SET
     ip           = COALESCE(EXCLUDED.ip, assets.ip),
     c_segment    = COALESCE(EXCLUDED.c_segment, assets.c_segment),
-    icp          = COALESCE(EXCLUDED.icp, assets.icp),
-    company_id   = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
-        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
-    END,
-    company_source = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN 'explicit'
-        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
-        ELSE assets.company_source
-    END,
+    icp          = COALESCE(EXCLUDED.icp, assets.icp)`+companyAttributionUpsertSet+`,
     task_ids     = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
     record_value = json_merge_distinct(assets.record_value, EXCLUDED.record_value),
     last_seen    = now()` + assetEnrichmentUpsertSet + `
-RETURNING id`, append([]any{domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs}, ea.values()...)...).Scan(&id)
+RETURNING id`, append([]any{domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, bindCompany(companyID), companySource, taskIDs}, ea.values()...)...).Scan(&id)
 	return id, err
 }
 
@@ -836,6 +888,8 @@ type UpsertHTTPServiceReq struct {
 	Auth          []map[string]any
 	IP            string // optional, from async DNS
 	TaskID        int64
+	// CompanyID 显式公司覆盖(导入指定公司);nil = 范围规则自动归属
+	CompanyID *int64
 	// enrichment/provenance(引擎导入/来源追踪;空值=不提供,保留既有)
 	OS           string
 	Country      string
@@ -871,7 +925,9 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	}
 
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	companyID, companySource, err := resolveAttribution(req.CompanyID, func() (*int64, error) {
+		return s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -917,7 +973,7 @@ INSERT INTO assets(
 VALUES (
     'service', ?1, 'http', ?2, ?3, ?4, ?5, ?6,
     ?7, ?8, ?9, ?10, ?11, ?12,
-    ?13, ?14, 'scope', ?15, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    ?13, ?14, ?15, ?16, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
 ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
     status_code    = COALESCE(EXCLUDED.status_code,    assets.status_code),
@@ -928,22 +984,13 @@ ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
     c_segment      = COALESCE(EXCLUDED.c_segment,      assets.c_segment),
     technologies   = json_merge_distinct(assets.technologies, EXCLUDED.technologies),
     auth           = json_merge_distinct(assets.auth, EXCLUDED.auth),
-    task_ids       = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
-    company_id     = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
-        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
-    END,
-    company_source = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN 'explicit'
-        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
-        ELSE assets.company_source
-    END,
+    task_ids       = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)` + companyAttributionUpsertSet + `,
     last_seen      = now()` + assetEnrichmentUpsertSet + `
 RETURNING id`,
 		append([]any{
 			normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
 			csegVal, faviconVal, techsArr, req.StatusCode, req.ContentLength, titleVal,
-			authJSON, companyID, taskIDs,
+			authJSON, bindCompany(companyID), companySource, taskIDs,
 		}, ea.values()...)...,
 	).Scan(&id)
 	if err != nil {
@@ -951,7 +998,7 @@ RETURNING id`,
 	}
 
 	// side effects: register root_domain + subdomain as their own assets too
-	s.linkHostAssets(domain, rootDomain, req.TaskID, ea)
+	s.linkHostAssets(domain, rootDomain, req.TaskID, ea, req.CompanyID)
 	if req.IP != "" {
 		var boundDomains []string
 		if domain != "" {
@@ -968,6 +1015,7 @@ RETURNING id`,
 			TaskID:       req.TaskID,
 			OS:           req.OS, Country: req.Country, City: req.City, ASN: req.ASN, Org: req.Org,
 			SourceType: req.SourceType, SourceDetail: req.SourceDetail, BatchKey: req.BatchKey,
+			CompanyID: req.CompanyID,
 		})
 	}
 	return id, nil
@@ -985,6 +1033,8 @@ type UpsertOtherServiceReq struct {
 	ServiceName string
 	Auth        []map[string]any
 	TaskID      int64
+	// CompanyID 显式公司覆盖(导入指定公司);nil = 范围规则自动归属
+	CompanyID *int64
 	// enrichment/provenance(引擎导入/来源追踪;空值=不提供,保留既有)
 	OS           string
 	Country      string
@@ -1031,7 +1081,9 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 	}
 
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	companyID, companySource, err := resolveAttribution(req.CompanyID, func() (*int64, error) {
+		return s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -1069,27 +1121,18 @@ INSERT INTO assets(
     type, service_type, service_name, domain, ip, port, root_domain,
     c_segment, auth, company_id, company_source, task_ids, os, country, city, asn, org, banner, extra, source_type, source_detail, batch_id, created_by_batch
 )
-VALUES ('service', 'other', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'scope', ?9, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES ('service', 'other', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE type = 'service' AND service_type = 'other' DO UPDATE SET
     domain     = COALESCE(EXCLUDED.domain,     assets.domain),
     ip         = COALESCE(EXCLUDED.ip,         assets.ip),
     c_segment  = COALESCE(EXCLUDED.c_segment,  assets.c_segment),
     auth       = json_merge_distinct(assets.auth, EXCLUDED.auth),
-    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
-    company_id = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
-        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
-    END,
-    company_source = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN 'explicit'
-        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
-        ELSE assets.company_source
-    END,
+    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)` + companyAttributionUpsertSet + `,
     last_seen  = now()` + assetEnrichmentUpsertSet + `
 RETURNING id`,
 		append([]any{
 			serviceName, domainVal, ipVal, req.Port, rootDomainVal,
-			csegVal, authJSON, companyID, taskIDs,
+			csegVal, authJSON, bindCompany(companyID), companySource, taskIDs,
 		}, ea.values()...)...,
 	).Scan(&id)
 	if err != nil {
@@ -1109,26 +1152,28 @@ RETURNING id`,
 			TaskID:       req.TaskID,
 			OS:           req.OS, Country: req.Country, City: req.City, ASN: req.ASN, Org: req.Org,
 			SourceType: req.SourceType, SourceDetail: req.SourceDetail, BatchKey: req.BatchKey,
+			CompanyID: req.CompanyID,
 		})
 	}
-	s.linkHostAssets(domain, rootDomain, req.TaskID, ea)
+	s.linkHostAssets(domain, rootDomain, req.TaskID, ea, req.CompanyID)
 	return id, nil
 }
 
 // linkHostAssets ensures a service/endpoint's host is also registered as its own
 // root_domain and (when it's a real subdomain, not the apex or an IP) subdomain
 // asset — so those asset types stay populated and can anchor task scope. Best-effort.
-// ea 的批次/来源字段随传播(geo 不带:根域行不承载地理位置),保证批次回滚可见。
-func (s *AssetStore) linkHostAssets(domain, rootDomain string, taskID int64, ea enrichmentArgs) {
+// ea 的批次/来源字段随传播(geo 不带:根域行不承载地理位置),保证批次回滚可见;
+// 显式公司同样随传播(导入指定公司时级联行同归属)。
+func (s *AssetStore) linkHostAssets(domain, rootDomain string, taskID int64, ea enrichmentArgs, companyID *int64) {
 	if rootDomain != "" {
 		_, _ = s.UpsertRootDomain(UpsertRootDomainReq{
-			Domain: rootDomain, TaskID: taskID,
+			Domain: rootDomain, TaskID: taskID, CompanyID: companyID,
 			SourceType: ea.sourceType, SourceDetail: unmarshalSourceDetail(ea.sourceDetailJSON), BatchKey: ea.batchID,
 		})
 	}
 	if domain != "" && domain != rootDomain && net.ParseIP(domain) == nil {
 		_, _ = s.UpsertSubdomain(UpsertSubdomainReq{
-			Domain: domain, TaskID: taskID,
+			Domain: domain, TaskID: taskID, CompanyID: companyID,
 			SourceType: ea.sourceType, SourceDetail: unmarshalSourceDetail(ea.sourceDetailJSON), BatchKey: ea.batchID,
 		})
 	}
@@ -1157,6 +1202,8 @@ type UpsertEndpointReq struct {
 	Params []map[string]any
 	IP     string // optional
 	TaskID int64
+	// CompanyID 显式公司覆盖;nil = 范围规则自动归属
+	CompanyID *int64
 	// enrichment/provenance(引擎导入/来源追踪;空值=不提供,保留既有)
 	OS           string
 	Country      string
@@ -1196,7 +1243,9 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	}
 
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	companyID, companySource, err := resolveAttribution(req.CompanyID, func() (*int64, error) {
+		return s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -1234,26 +1283,17 @@ INSERT INTO assets(
     type, url, method, domain, ip, port, root_domain,
     params, company_id, company_source, task_ids, c_segment, os, country, city, asn, org, banner, extra, source_type, source_detail, batch_id, created_by_batch
 )
-VALUES ('endpoint', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'scope', ?9, ?10, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES ('endpoint', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
     params     = json_merge_params(assets.params, EXCLUDED.params),
     ip         = COALESCE(EXCLUDED.ip,        assets.ip),
     c_segment  = COALESCE(EXCLUDED.c_segment, assets.c_segment),
-    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
-    company_id = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
-        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
-    END,
-    company_source = CASE
-        WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN 'explicit'
-        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
-        ELSE assets.company_source
-    END,
+    task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids)` + companyAttributionUpsertSet + `,
     last_seen  = now()` + assetEnrichmentUpsertSet + `
 RETURNING id`,
 		append([]any{
 			normURL, method, domainVal, ipVal, nullableInt(port), rootDomainVal,
-			paramsJSON, companyID, taskIDs, csegVal,
+			paramsJSON, bindCompany(companyID), companySource, taskIDs, csegVal,
 		}, ea.values()...)...,
 	).Scan(&id)
 	if err != nil {
@@ -1261,12 +1301,13 @@ RETURNING id`,
 	}
 	// side effects: endpoint previously registered none — register its host as
 	// root_domain + subdomain(+IP) so those asset types get populated too.
-	s.linkHostAssets(domain, rootDomain, req.TaskID, ea)
+	s.linkHostAssets(domain, rootDomain, req.TaskID, ea, req.CompanyID)
 	if req.IP != "" {
 		_, _ = s.UpsertIP(UpsertIPReq{
 			IP: req.IP, TaskID: req.TaskID,
 			OS: req.OS, Country: req.Country, City: req.City, ASN: req.ASN, Org: req.Org,
 			SourceType: req.SourceType, SourceDetail: req.SourceDetail, BatchKey: req.BatchKey,
+			CompanyID: req.CompanyID,
 		})
 	}
 	return id, nil
@@ -1545,7 +1586,8 @@ const assetSelectCols = `SELECT id, type, company_id, CAST(task_ids AS TEXT),
        COALESCE(favicon_mmh3,''), status_code, content_length,
        COALESCE(page_title,''), CAST(technologies AS TEXT), CAST(auth AS TEXT),
        COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT),` +
-	assetImportSelectCols + `
+	assetImportSelectCols + `,
+       COALESCE(segment_id,0), COALESCE(via_pivot_id,0)
 FROM assets`
 
 // GetByIDs returns assets with the given ids (order preserved by id array order).
@@ -1660,6 +1702,7 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 		var port, statusCode sql.NullInt64
 		var contentLength sql.NullInt64
 		var companyID sql.NullInt64
+		var segmentID, viaPivotID sql.NullInt64
 		var osVal, bannerVal sql.NullString
 		if err := rows.Scan(
 			&a.ID, &a.Type, &companyID, &taskIDsRaw,
@@ -1674,8 +1717,17 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			&osVal, &a.Country, &a.City, &a.ASN, &a.Org,
 			&bannerVal, &a.Note, &tagsRaw, &a.Importance, &a.AssetStatus,
 			&a.SourceType, &sourceDetailRaw, &a.BatchID, &a.CreatedByBatch,
+			&segmentID, &viaPivotID,
 		); err != nil {
 			return nil, err
+		}
+		if segmentID.Valid {
+			v := segmentID.Int64
+			a.SegmentID = &v
+		}
+		if viaPivotID.Valid {
+			v := viaPivotID.Int64
+			a.ViaPivotID = &v
 		}
 		if osVal.Valid && osVal.String != "" {
 			v := osVal.String
