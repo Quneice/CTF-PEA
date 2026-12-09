@@ -311,6 +311,8 @@ interface AssetsState {
   clearFilters: () => Promise<void>;
   /** 按当前 type + DSL + 筛选拉资产树 */
   loadTree: () => Promise<void>;
+  /** 按 id 取单个资产(树节点详情抽屉) */
+  fetchAsset: (id: number) => Promise<Asset | null>;
   /** 切换类型页签:重置分页、DSL 搜索与选择(上游语义:各类型 DSL 字段不同) */
   setKind: (kind: AssetKind) => Promise<void>;
   setPage: (page: number) => Promise<void>;
@@ -499,6 +501,14 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
 
     loadNetworkOptions,
     loadTree,
+
+    fetchAsset: async (id) => {
+      try {
+        return mapAsset(await api<RawAsset>(`/api/assets/${id}`));
+      } catch {
+        return null;
+      }
+    },
 
     setFilter: async (patch) => {
       set((s) => ({ filters: { ...s.filters, ...patch }, page: 1, selected: [] }));

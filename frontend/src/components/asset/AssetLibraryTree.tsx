@@ -3,6 +3,7 @@ import {
   Building,
   ChevronRight,
   CircleDashed,
+  Eye,
   Globe,
   Layers,
   LayoutTemplate,
@@ -121,11 +122,17 @@ function NetworkPills({ node }: { node: TreeNode }) {
 function TreeRow({
   node,
   open,
+  selected,
   onToggle,
+  onToggleSelect,
+  onOpenDetail,
 }: {
   node: TreeNode;
   open: boolean;
+  selected: boolean;
   onToggle: () => void;
+  onToggleSelect: (id: number) => void;
+  onOpenDetail: (id: number) => void;
 }) {
   const Icon = KIND_ICON[node.kind] ?? CircleDashed;
   const hasChildren = node.children.length > 0;
@@ -134,6 +141,17 @@ function TreeRow({
       className="flex items-center gap-1 rounded-md pr-2 text-sm hover:bg-slate-100 dark:hover:bg-slate-800/70"
       style={{ paddingLeft: `${node.depth * 14 + 4}px` }}
     >
+      {node.assetId ? (
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={() => onToggleSelect(node.assetId!)}
+          aria-label={`选择资产 ${node.label}`}
+          className="shrink-0"
+        />
+      ) : (
+        <span className="w-3.5 shrink-0" />
+      )}
       {hasChildren ? (
         <button
           type="button"
@@ -147,9 +165,25 @@ function TreeRow({
         <span className="w-4 shrink-0" />
       )}
       <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate py-1" title={`${KIND_LABEL[node.kind] ?? node.kind} · ${node.label}`}>
+      <button
+        type="button"
+        onClick={() => (node.assetId ? onOpenDetail(node.assetId) : hasChildren && onToggle())}
+        className="min-w-0 flex-1 truncate py-1 text-left hover:text-emerald-600 dark:hover:text-emerald-400"
+        title={`${KIND_LABEL[node.kind] ?? node.kind} · ${node.label}`}
+      >
         {node.label}
-      </span>
+      </button>
+      {node.assetId ? (
+        <button
+          type="button"
+          onClick={() => onOpenDetail(node.assetId!)}
+          className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+          title="查看详情"
+          aria-label={`查看 ${node.label} 详情`}
+        >
+          <Eye className="h-3 w-3" />
+        </button>
+      ) : null}
       <StatusPill status={node.assetStatus} />
       <NetworkPills node={node} />
       {(node.services ?? 0) > 0 && (
@@ -172,12 +206,20 @@ export default function AssetLibraryTree({
   error,
   matched,
   total,
+  selectedIds,
+  onToggleSelect,
+  onToggleSelectAll,
+  onOpenDetail,
 }: {
   nodes: AssetTreeNode[];
   loading: boolean;
   error: string | null;
   matched: number;
   total: number;
+  selectedIds: number[];
+  onToggleSelect: (id: number) => void;
+  onToggleSelectAll: (ids: number[]) => void;
+  onOpenDetail: (id: number) => void;
 }) {
   const [keyword, setKeyword] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -199,12 +241,32 @@ export default function AssetLibraryTree({
   const expandAll = () => setExpanded(collectKeys(visible));
   const collapseAll = () => setExpanded(new Set());
 
+  const allAssetIds = useMemo(() => {
+    const ids: number[] = [];
+    const walk = (list: TreeNode[]) => {
+      for (const n of list) {
+        if (n.assetId) ids.push(n.assetId);
+        walk(n.children);
+      }
+    };
+    walk(visible);
+    return ids;
+  }, [visible]);
+  const allSelected = allAssetIds.length > 0 && allAssetIds.every((id) => selectedIds.includes(id));
+
   const render = (list: TreeNode[]): ReactNode =>
     list.map((node) => {
       const open = isOpen(node);
       return (
         <div key={node.key}>
-          <TreeRow node={node} open={open} onToggle={() => toggle(node.key)} />
+          <TreeRow
+            node={node}
+            open={open}
+            selected={node.assetId ? selectedIds.includes(node.assetId) : false}
+            onToggle={() => toggle(node.key)}
+            onToggleSelect={onToggleSelect}
+            onOpenDetail={onOpenDetail}
+          />
           {open && node.children.length > 0 ? render(node.children) : null}
         </div>
       );
@@ -213,6 +275,15 @@ export default function AssetLibraryTree({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onChange={() => onToggleSelectAll(allAssetIds)}
+            aria-label="全选当前树内资产"
+          />
+          全选
+        </label>
         <label className="relative w-64">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input

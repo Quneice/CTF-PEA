@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/Quneice/CTF-PEA/db"
@@ -68,5 +69,27 @@ func TestNetworkOptionsEndpoint(t *testing.T) {
 	}
 	if len(body.Segments) != 1 || body.Segments[0].Label != "办公内网" {
 		t.Fatalf("segments = %+v", body.Segments)
+	}
+}
+
+func TestGetAssetEndpoint(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	id, err := d.Assets().UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "https://one.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/assets/{id}", s.getAsset)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/"+strconv.FormatInt(id, 10), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var got db.Asset
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != id || got.URL != "https://one.example.com" {
+		t.Fatalf("asset = %+v", got)
 	}
 }

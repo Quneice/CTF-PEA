@@ -413,6 +413,30 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, counts)
 }
 
+// getAsset GET /api/assets/{id} — one asset for the tree's detail drawer.
+func (s *Server) getAsset(w http.ResponseWriter, r *http.Request) {
+	as := s.assetStore()
+	if as == nil {
+		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "非法资产 id")
+		return
+	}
+	assets, err := as.GetByIDs([]int64{id})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(assets) == 0 {
+		writeErr(w, http.StatusNotFound, "资产不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, assets[0])
+}
+
 // assetTree GET /api/assets/tree?type=&dsl= — the asset-library tree, with
 // ancestors of matched assets and (for a pure type filter) all descendants.
 func (s *Server) assetTree(w http.ResponseWriter, r *http.Request) {

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Eye, KeyRound, List, ListTree, Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
 import AssetDetailSections from '@/components/asset/AssetDetailSections';
 import AssetFilterBar from '@/components/asset/AssetFilterBar';
 import AssetLibraryTree from '@/components/asset/AssetLibraryTree';
@@ -11,8 +11,6 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import Drawer from '@/components/common/Drawer';
 import EmptyState from '@/components/common/EmptyState';
 import Modal from '@/components/common/Modal';
-import Pagination from '@/components/common/Pagination';
-import Select from '@/components/common/Select';
 import Tabs from '@/components/common/Tabs';
 import IntelligencePanel from '@/components/intelligence/IntelligencePanel';
 import { formatDate } from '@/lib/formatters';
@@ -27,77 +25,6 @@ import { useToastStore } from '@/stores/useToastStore';
 // - 资产页签:DSL 搜索条(T10 DslSearch)+ 每类型专属列 + 勾选批量删除 + 分页
 // - 行详情 Drawer:资产摘要 + 内嵌 IntelligencePanel(asset 源,跨任务情报汇总)
 // 切类型页签重置分页/搜索/选择;瞬时失败保留上一次公司快照;页码越界回夹(store 内处理)。
-
-const PAGE_SIZE_OPTIONS = [25, 50, 100, 200].map((n) => ({ value: String(n), label: `${n} 条/页` }));
-
-/** 每类资产的表格列(对照上游各 TabsContent 的列)。 */
-const ASSET_COLS: Record<AssetKind, string[]> = {
-  root_domain: ['存活', '域名', 'ICP 备案', '所属公司', '最近活跃', '内网'],
-  ip: ['存活', 'IP', 'C 段', '绑定域名', '开放端口', '内网'],
-  subdomain: ['存活', '子域名', '根域名', '记录类型', '记录值', '内网'],
-  app: ['存活', '应用名', 'Bundle ID', '分类', 'ICP 备案', '内网'],
-  service: ['存活', '服务', '域名 / URL', 'IP', '端口', '状态码', '页面标题', '技术栈', '认证', '内网'],
-  endpoint: ['存活', '方法', 'URL', '参数', '内网'],
-};
-
-const METHOD_COLOR: Record<string, string> = {
-  GET: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300',
-  POST: 'bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300',
-  PUT: 'bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300',
-  PATCH: 'bg-orange-100 text-orange-700 dark:bg-orange-900/60 dark:text-orange-300',
-  DELETE: 'bg-red-100 text-red-700 dark:bg-red-900/60 dark:text-red-300',
-  HEAD: 'bg-purple-100 text-purple-700 dark:bg-purple-900/60 dark:text-purple-300',
-};
-
-function statusTone(code: number): string {
-  if (code >= 500) return 'text-red-600 dark:text-red-400';
-  if (code >= 400) return 'text-amber-600 dark:text-amber-400';
-  if (code >= 300) return 'text-sky-600 dark:text-sky-400';
-  if (code >= 200) return 'text-emerald-600 dark:text-emerald-400';
-  return 'text-slate-500 dark:text-slate-400';
-}
-
-function MethodBadge({ method }: { method: string }) {
-  const m = method.toUpperCase();
-  return (
-    <span className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none ${METHOD_COLOR[m] ?? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
-      {m || '—'}
-    </span>
-  );
-}
-
-/** 资产行单元格通用样式。 */
-function Td({ children, mono, title, wide }: { children: ReactNode; mono?: boolean; title?: string; wide?: boolean }) {
-  return (
-    <td title={title} className={`px-3 py-2 align-top text-xs text-slate-600 dark:text-slate-300 ${mono ? 'font-mono' : ''} ${wide ? 'max-w-xs truncate' : ''}`}>
-      {children}
-    </td>
-  );
-}
-
-/** 存活状态徽标:alive=绿、offline=红、未检测=灰。 */
-function AssetStatusBadge({ status }: { status?: string }) {
-  const map: Record<string, { label: string; cls: string }> = {
-    alive: { label: '存活', cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300' },
-    offline: { label: '离线', cls: 'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300' },
-    '': { label: '未检测', cls: 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400' },
-  };
-  const it = map[status ?? ''] ?? map[''];
-  return <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${it.cls}`}>{it.label}</span>;
-}
-
-function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
-  if (items.length === 0) return <span className="text-slate-400 dark:text-slate-500">—</span>;
-  return (
-    <div className="flex max-w-xs flex-wrap gap-1">
-      {items.map((item, i) => (
-        <span key={`${item}-${i}`} className={`rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-700 dark:text-slate-300 ${mono ? 'font-mono' : ''}`}>
-          {item}
-        </span>
-      ))}
-    </div>
-  );
-}
 
 /** 行主标题(详情抽屉/aria 用):各类型取最能标识它的一项。 */
 export function assetLabel(a: Asset): string {
@@ -114,141 +41,10 @@ export function assetLabel(a: Asset): string {
       return a.domain || `#${a.id}`;
   }
 }
-
-/** 内网列:安全域与跳板(for asset library visibility). */
-function NetworkBadges({ asset }: { asset: Asset }) {
-  if (!asset.segmentLabel && !asset.pivotKind) {
-    return <span className="text-slate-400 dark:text-slate-500">—</span>;
-  }
-  return (
-    <div className="flex flex-col gap-0.5 text-[10px]">
-      {asset.segmentLabel && (
-        <span className="truncate rounded bg-sky-100 px-1 py-0.5 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300" title={`安全域 ${asset.segmentLabel}${asset.segmentLayer ? `(${asset.segmentLayer})` : ''}`}>
-          {asset.segmentLabel}{asset.segmentLayer ? ` · ${asset.segmentLayer}` : ''}
-        </span>
-      )}
-      {asset.pivotKind && (
-        <span className="truncate rounded bg-amber-100 px-1 py-0.5 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300" title={`跳板 #${asset.viaPivotId ?? ''} ${asset.pivotKind}/${asset.pivotStatus ?? ''}`}>
-          跳板 {asset.pivotKind}{asset.pivotStatus ? `/${asset.pivotStatus}` : ''}
-        </span>
-      )}
-    </div>
-  );
-}
-
-/** 各类型行的专属列(对照上游每个 TabsContent 的单元格)。 */
-function AssetKindCells({ asset, companyName }: { asset: Asset; companyName: (id?: number) => string }) {
-  switch (asset.kind) {
-    case 'ip':
-      return (
-        <>
-          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
-          <Td mono>{asset.ip || '—'}</Td>
-          <Td mono>{asset.cSegment || '—'}</Td>
-          <Td>
-            <Chips mono items={asset.boundDomains ?? []} />
-          </Td>
-          <Td>
-            <Chips mono items={(asset.openPorts ?? []).map((p) => (p.service ? `${p.port}/${p.service}` : String(p.port)))} />
-          </Td>
-        </>
-      );
-    case 'subdomain':
-      return (
-        <>
-          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
-          <Td mono>{asset.domain || '—'}</Td>
-          <Td mono>{asset.rootDomain || '—'}</Td>
-          <Td>{asset.recordType || '—'}</Td>
-          <Td mono wide title={Array.isArray(asset.recordValue) ? asset.recordValue.join(', ') : asset.recordValue}>
-            {(Array.isArray(asset.recordValue) ? asset.recordValue.join(', ') : asset.recordValue) || '—'}
-          </Td>
-        </>
-      );
-    case 'app':
-      return (
-        <>
-          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
-          <Td>{asset.appName || '—'}</Td>
-          <Td mono>{asset.bundleId || '—'}</Td>
-          <Td>{asset.category || '—'}</Td>
-          <Td>{asset.appIcp || '—'}</Td>
-        </>
-      );
-    case 'service': {
-      const isHttp = asset.serviceType === 'http';
-      const svc = asset.serviceName || (isHttp ? 'http' : '') || asset.serviceType || '';
-      return (
-        <>
-          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
-          <Td>
-            <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${isHttp ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>{svc || '—'}</span>
-          </Td>
-          <Td mono wide title={asset.domain || asset.url}>
-            {asset.domain || asset.url || '—'}
-          </Td>
-          <Td mono>{asset.ip || '—'}</Td>
-          <Td mono>{asset.port != null ? asset.port : '—'}</Td>
-          <Td>
-            {asset.statusCode != null ? <span className={`font-mono font-semibold tabular-nums ${statusTone(asset.statusCode)}`}>{asset.statusCode}</span> : '—'}
-          </Td>
-          <Td wide title={asset.pageTitle}>{asset.pageTitle || '—'}</Td>
-          <Td>
-            <Chips items={asset.technologies ?? []} />
-          </Td>
-          <Td>
-            {(asset.auth ?? []).length === 0 ? (
-              <span className="text-slate-400 dark:text-slate-500">—</span>
-            ) : (
-              <span className="inline-flex items-center gap-1">
-                <KeyRound className="h-3 w-3 text-slate-400" />
-                {(asset.auth ?? []).length} 组
-              </span>
-            )}
-          </Td>
-        </>
-      );
-    }
-    case 'endpoint':
-      return (
-        <>
-          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
-          <Td>
-            <MethodBadge method={asset.method || ''} />
-          </Td>
-          <Td mono wide title={asset.url}>{asset.url || '—'}</Td>
-          <Td>
-            <Chips mono items={(asset.params ?? []).map((p) => (typeof p.name === 'string' && p.name ? `${p.name}(${typeof p.location === 'string' ? p.location : '?'})` : '?'))} />
-          </Td>
-        </>
-      );
-    default:
-      return (
-        <>
-          <Td><AssetStatusBadge status={asset.assetStatus} /></Td>
-          <Td mono>{asset.domain || '—'}</Td>
-          <Td>{asset.icp || '—'}</Td>
-          <Td>{companyName(asset.companyId) || <span className="text-slate-400 dark:text-slate-500">未归属</span>}</Td>
-          <Td>{formatDate(asset.lastSeen)}</Td>
-        </>
-      );
-  }
-}
-
-function AssetCells({ asset, companyName }: { asset: Asset; companyName: (id?: number) => string }) {
-  return (
-    <>
-      <AssetKindCells asset={asset} companyName={companyName} />
-      <Td><NetworkBadges asset={asset} /></Td>
-    </>
-  );
-}
-
 export default function AssetsPage() {
   const push = useToastStore((s) => s.push);
   const st = useAssetsStore();
   const [tab, setTab] = useState<string>('company');
-  const [view, setView] = useState<'tree' | 'list'>('tree');
   const [scopeTarget, setScopeTarget] = useState<{ company: Company | null; mode: ScopeWriteMode } | null>(null);
   const [detail, setDetail] = useState<Asset | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -284,9 +80,9 @@ export default function AssetsPage() {
 
   // 资产树与列表共用 type + DSL + 结构化筛选;进入树视图或筛选变化时重拉。
   useEffect(() => {
-    if (tab === 'company' || view !== 'tree') return;
+    if (tab === 'company') return;
     void useAssetsStore.getState().loadTree();
-  }, [tab, view, st.kind, st.appliedDsl, st.filters.status, st.filters.importance, st.filters.companyId, st.filters.segmentId, st.filters.pivotId]);
+  }, [tab, st.kind, st.appliedDsl, st.filters.status, st.filters.importance, st.filters.companyId, st.filters.segmentId, st.filters.pivotId]);
 
   const companyName = useMemo(() => {
     const m = new Map<number, string>();
@@ -308,9 +104,7 @@ export default function AssetsPage() {
   }, [detail]);
 
   const totalAssets = useMemo(() => Object.values(st.counts).reduce((a, b) => a + b, 0), [st.counts]);
-  const totalPages = Math.max(1, Math.ceil(st.total / st.pageSize));
   const isCompanyTab = tab === 'company';
-  const allPageSelected = st.assets.length > 0 && st.assets.every((a) => st.selected.includes(a.id));
   const tabs = [
     { key: 'company', label: `公司 ${st.companies.length}` },
     ...ASSET_KINDS.map((k) => ({ key: k, label: `${ASSET_KIND_LABEL[k]} ${st.counts[k] ?? 0}` })),
@@ -369,6 +163,12 @@ export default function AssetsPage() {
   };
 
   const probeRunning = st.probeJob?.state === 'running';
+
+  const openDetail = async (id: number) => {
+    const asset = await useAssetsStore.getState().fetchAsset(id);
+    if (asset) setDetail(asset);
+    else push('资产详情加载失败', 'error');
+  };
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
@@ -511,110 +311,30 @@ export default function AssetsPage() {
         </section>
       ) : (
         <section className="flex min-h-0 flex-col gap-3">
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <div className="inline-flex shrink-0 overflow-hidden rounded-md border border-slate-300 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setView('tree')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs ${view === 'tree' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
-              >
-                <ListTree className="h-3.5 w-3.5" />
-                资产树
-              </button>
-              <button
-                type="button"
-                onClick={() => setView('list')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs ${view === 'list' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
-              >
-                <List className="h-3.5 w-3.5" />
-                列表
-              </button>
-            </div>
-            <div className="min-w-0 flex-1">
-              <DslSearch value={st.dsl} onChange={st.setDsl} onRun={() => void st.runSearch()} />
-            </div>
+          <div className="shrink-0">
+            <DslSearch value={st.dsl} onChange={st.setDsl} onRun={() => void st.runSearch()} />
           </div>
           {st.dslError && (
-            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
+            <p role="alert" className="shrink-0 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
               {st.dslError}
             </p>
           )}
           {st.error && (
-            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
+            <p role="alert" className="shrink-0 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
               {st.error}
             </p>
           )}
-          {view === 'tree' ? (
-            <AssetLibraryTree
-              nodes={st.treeNodes}
-              loading={st.treeLoading}
-              error={st.treeError}
-              matched={st.treeMatched}
-              total={st.treeTotal}
-            />
-          ) : (
-            <>
-          {st.loading && st.assets.length === 0 ? (
-            <div className="h-64 w-full animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" aria-busy="true" />
-          ) : st.assets.length === 0 ? (
-            <EmptyState title={st.appliedDsl ? '没有匹配的资产' : '该类型下还没有资产'} hint={st.appliedDsl ? '调整 DSL 条件或清空搜索再试。' : '任务推进或 ScopeSentry 同步后,资产会按类型出现在这里。'} />
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-              <table className={`w-full table-fixed border-collapse text-left text-sm ${st.kind === 'service' ? 'min-w-[72rem]' : 'min-w-[46rem]'}`}>
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
-                    <th className="w-8 px-3 py-2">
-                      <input type="checkbox" checked={allPageSelected} onChange={() => st.toggleSelectAll(st.assets.map((a) => a.id))} aria-label="全选本页" />
-                    </th>
-                    {ASSET_COLS[st.kind].map((col) => (
-                      <th key={col} className="px-3 py-2 font-medium">
-                        {col}
-                      </th>
-                    ))}
-                    <th className="w-24 px-3 py-2 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {st.assets.map((a) => (
-                    <tr key={a.id} className="border-b border-slate-100 last:border-b-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40">
-                      <td className="w-8 px-3 py-2 align-top">
-                        <input type="checkbox" checked={st.selected.includes(a.id)} onChange={() => st.toggleSelect(a.id)} aria-label={`选择资产 ${assetLabel(a)}`} />
-                      </td>
-                      <AssetCells asset={a} companyName={companyName} />
-                      <td className="w-24 px-3 py-2 text-right align-top">
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            aria-label={`查看 ${assetLabel(a)} 详情`}
-                            title="详情与资产情报"
-                            className="rounded-md border border-slate-300 p-1 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                            onClick={() => setDetail(a)}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`删除资产 ${assetLabel(a)}`}
-                            title="删除"
-                            className="rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                            onClick={() => setAssetDeleteIds([a.id])}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Select value={String(st.pageSize)} onChange={(v) => void st.setPageSize(Number(v))} options={PAGE_SIZE_OPTIONS} />
-            <Pagination page={st.page} totalPages={totalPages} total={st.total} onPage={(p) => void st.setPage(p)} />
-          </div>
-            </>
-          )}
+          <AssetLibraryTree
+            nodes={st.treeNodes}
+            loading={st.treeLoading}
+            error={st.treeError}
+            matched={st.treeMatched}
+            total={st.treeTotal}
+            selectedIds={st.selected}
+            onToggleSelect={st.toggleSelect}
+            onToggleSelectAll={st.toggleSelectAll}
+            onOpenDetail={(id) => void openDetail(id)}
+          />
         </section>
       )}
 
