@@ -221,3 +221,512 @@ func (n *NetworkStore) ListSegments(companyID *int64, taskID int64) ([]NetworkSe
 	}
 	return out, rows.Err()
 }
+
+func validateNetworkEnum(field, value string, allowed ...string) error {
+	for _, a := range allowed {
+		if value == a {
+			return nil
+		}
+	}
+	return fmt.Errorf("非法 %s %q（只接受 %s）", field, value, strings.Join(allowed, "/"))
+}
+
+func validatePort(field string, port *int) error {
+	if port == nil {
+		return nil
+	}
+	if *port < 1 || *port > 65535 {
+		return fmt.Errorf("非法 %s %d（1-65535）", field, *port)
+	}
+	return nil
+}
+
+// Pivot is one row of pivots: an established tunnel/reverse proxy/port forward
+// that later phases can discover and reuse.
+type Pivot struct {
+	ID              int64  `json:"id"`
+	TaskID          int64  `json:"task_id"`
+	EntryAssetID    *int64 `json:"entry_asset_id,omitempty"`
+	Kind            string `json:"kind"`
+	ListenHost      string `json:"listen_host,omitempty"`
+	ListenPort      *int   `json:"listen_port,omitempty"`
+	ProxyURL        string `json:"proxy_url,omitempty"`
+	RemoteHost      string `json:"remote_host,omitempty"`
+	RemotePort      *int   `json:"remote_port,omitempty"`
+	TargetCIDR      string `json:"target_cidr,omitempty"`
+	TargetSegmentID *int64 `json:"target_segment_id,omitempty"`
+	Status          string `json:"status"`
+	OwnerIntentID   *int64 `json:"owner_intent_id,omitempty"`
+	OwnerPhase      string `json:"owner_phase,omitempty"`
+	Evidence        string `json:"evidence,omitempty"`
+	CreatedAt       string `json:"created_at,omitempty"`
+	LastCheckAt     string `json:"last_check_at,omitempty"`
+}
+
+// PivotReq is the write shape for CreatePivot. Empty Status defaults to active.
+type PivotReq struct {
+	TaskID          int64
+	EntryAssetID    *int64
+	Kind            string
+	ListenHost      string
+	ListenPort      *int
+	ProxyURL        string
+	RemoteHost      string
+	RemotePort      *int
+	TargetCIDR      string
+	TargetSegmentID *int64
+	OwnerIntentID   *int64
+	OwnerPhase      string
+	Evidence        string
+}
+
+const pivotCols = `id, task_id, entry_asset_id, kind, listen_host, listen_port, proxy_url,
+       remote_host, remote_port, target_cidr, target_segment_id, status,
+       owner_intent_id, owner_phase, evidence, CAST(created_at AS TEXT), COALESCE(CAST(last_check_at AS TEXT),'')`
+
+func scanPivot(sc interface{ Scan(...any) error }) (*Pivot, error) {
+	var p Pivot
+	var entryAssetID, listenPort, remotePort, targetSegmentID, ownerIntentID sql.NullInt64
+	if err := sc.Scan(&p.ID, &p.TaskID, &entryAssetID, &p.Kind, &p.ListenHost, &listenPort, &p.ProxyURL,
+		&p.RemoteHost, &remotePort, &p.TargetCIDR, &targetSegmentID, &p.Status,
+		&ownerIntentID, &p.OwnerPhase, &p.Evidence, &p.CreatedAt, &p.LastCheckAt); err != nil {
+		return nil, err
+	}
+	if entryAssetID.Valid {
+		v := entryAssetID.Int64
+		p.EntryAssetID = &v
+	}
+	if listenPort.Valid {
+		v := int(listenPort.Int64)
+		p.ListenPort = &v
+	}
+	if remotePort.Valid {
+		v := int(remotePort.Int64)
+		p.RemotePort = &v
+	}
+	if targetSegmentID.Valid {
+		v := targetSegmentID.Int64
+		p.TargetSegmentID = &v
+	}
+	if ownerIntentID.Valid {
+		v := ownerIntentID.Int64
+		p.OwnerIntentID = &v
+	}
+	return &p, nil
+}
+
+// CreatePivot validates and inserts one pivot. It does not create path edges;
+// callers that know the topology call AddPath (the tool layer does both).
+func (n *NetworkStore) CreatePivot(req PivotReq) (int64, error) {
+	if req.TaskID <= 0 {
+		return 0, fmt.Errorf("task_id 必填")
+	}
+	kind := strings.TrimSpace(req.Kind)
+	if err := validateNetworkEnum("pivot kind", kind, "socks5", "http", "port_forward", "reverse_http", "tunnel"); err != nil {
+		return 0, err
+	}
+	if err := validatePort("listen_port", req.ListenPort); err != nil {
+		return 0, err
+	}
+	if err := validatePort("remote_port", req.RemotePort); err != nil {
+		return 0, err
+	}
+	targetCIDR := strings.TrimSpace(req.TargetCIDR)
+	if targetCIDR != "" {
+		_, network, err := net.ParseCIDR(targetCIDR)
+		if err != nil {
+			return 0, fmt.Errorf("非法 target_cidr %q: %w", req.TargetCIDR, err)
+		}
+		targetCIDR = network.String()
+	}
+	var entryAssetID, listenPort, remotePort, targetSegmentID, ownerIntentID any
+	if req.EntryAssetID != nil {
+		entryAssetID = *req.EntryAssetID
+	}
+	if req.ListenPort != nil {
+		listenPort = *req.ListenPort
+	}
+	if req.RemotePort != nil {
+		remotePort = *req.RemotePort
+	}
+	if req.TargetSegmentID != nil {
+		targetSegmentID = *req.TargetSegmentID
+	}
+	if req.OwnerIntentID != nil {
+		ownerIntentID = *req.OwnerIntentID
+	}
+	var id int64
+	err := n.db.QueryRow(`
+INSERT INTO pivots(task_id, entry_asset_id, kind, listen_host, listen_port, proxy_url, remote_host, remote_port, target_cidr, target_segment_id, status, owner_intent_id, owner_phase, evidence)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+RETURNING id`, req.TaskID, entryAssetID, kind, strings.TrimSpace(req.ListenHost), listenPort,
+		strings.TrimSpace(req.ProxyURL), strings.TrimSpace(req.RemoteHost), remotePort,
+		targetCIDR, targetSegmentID, "active", ownerIntentID, strings.TrimSpace(req.OwnerPhase),
+		strings.TrimSpace(req.Evidence)).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("create pivot: %w", err)
+	}
+	return id, nil
+}
+
+// ListPivots returns a task's pivots, optionally filtered by status.
+func (n *NetworkStore) ListPivots(taskID int64, status string) ([]Pivot, error) {
+	q := `SELECT ` + pivotCols + ` FROM pivots WHERE task_id=?1`
+	args := []any{taskID}
+	if status = strings.TrimSpace(status); status != "" {
+		args = append(args, status)
+		q += fmt.Sprintf(" AND status=?%d", len(args))
+	}
+	q += ` ORDER BY id`
+	rows, err := n.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Pivot{}
+	for rows.Next() {
+		p, err := scanPivot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// ClosePivot marks a task's pivot closed and records the reason in evidence.
+func (n *NetworkStore) ClosePivot(taskID, id int64, reason string) error {
+	res, err := n.db.Exec(`
+UPDATE pivots SET status='closed',
+    evidence = CASE WHEN ?3 <> '' THEN ?3 ELSE evidence END,
+    last_check_at = CURRENT_TIMESTAMP
+WHERE id=?1 AND task_id=?2`, id, taskID, strings.TrimSpace(reason))
+	if err != nil {
+		return err
+	}
+	nRow, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if nRow == 0 {
+		return fmt.Errorf("pivot %d 不存在于任务 %d", id, taskID)
+	}
+	return nil
+}
+
+// HostAccess is one row of host_access: a live foothold and its privilege level.
+type HostAccess struct {
+	ID            int64  `json:"id"`
+	TaskID        int64  `json:"task_id"`
+	AssetID       int64  `json:"asset_id"`
+	Kind          string `json:"kind"`
+	Privilege     string `json:"privilege,omitempty"`
+	Username      string `json:"username,omitempty"`
+	CredentialRef string `json:"credential_ref,omitempty"`
+	PivotID       *int64 `json:"pivot_id,omitempty"`
+	Status        string `json:"status"`
+	Evidence      string `json:"evidence,omitempty"`
+	OwnerIntentID *int64 `json:"owner_intent_id,omitempty"`
+	CreatedAt     string `json:"created_at,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+}
+
+// HostAccessReq is the write shape for UpsertHostAccess. Empty Status defaults
+// to active; empty Privilege is allowed (unknown).
+type HostAccessReq struct {
+	TaskID        int64
+	AssetID       int64
+	Kind          string
+	Privilege     string
+	Username      string
+	CredentialRef string
+	PivotID       *int64
+	Status        string
+	Evidence      string
+	OwnerIntentID *int64
+}
+
+const hostAccessCols = `id, task_id, asset_id, kind, privilege, username, credential_ref,
+       pivot_id, status, evidence, owner_intent_id, CAST(created_at AS TEXT), CAST(updated_at AS TEXT)`
+
+func scanHostAccess(sc interface{ Scan(...any) error }) (*HostAccess, error) {
+	var h HostAccess
+	var pivotID, ownerIntentID sql.NullInt64
+	if err := sc.Scan(&h.ID, &h.TaskID, &h.AssetID, &h.Kind, &h.Privilege, &h.Username, &h.CredentialRef,
+		&pivotID, &h.Status, &h.Evidence, &ownerIntentID, &h.CreatedAt, &h.UpdatedAt); err != nil {
+		return nil, err
+	}
+	if pivotID.Valid {
+		v := pivotID.Int64
+		h.PivotID = &v
+	}
+	if ownerIntentID.Valid {
+		v := ownerIntentID.Int64
+		h.OwnerIntentID = &v
+	}
+	return &h, nil
+}
+
+// UpsertHostAccess idempotently records a foothold keyed by
+// (task, asset, kind, credential_ref).
+func (n *NetworkStore) UpsertHostAccess(req HostAccessReq) (int64, error) {
+	if req.TaskID <= 0 || req.AssetID <= 0 {
+		return 0, fmt.Errorf("task_id 和 asset_id 必填")
+	}
+	kind := strings.TrimSpace(req.Kind)
+	if err := validateNetworkEnum("host_access kind", kind, "shell", "ssh", "rdp", "smb", "token", "web", "other"); err != nil {
+		return 0, err
+	}
+	privilege := strings.TrimSpace(req.Privilege)
+	if err := validateNetworkEnum("privilege", privilege, "", "user", "admin", "system", "domain_admin"); err != nil {
+		return 0, err
+	}
+	status := strings.TrimSpace(req.Status)
+	if status == "" {
+		status = "active"
+	}
+	if err := validateNetworkEnum("host_access status", status, "active", "lost", "closed"); err != nil {
+		return 0, err
+	}
+	var pivotID, ownerIntentID any
+	if req.PivotID != nil {
+		pivotID = *req.PivotID
+	}
+	if req.OwnerIntentID != nil {
+		ownerIntentID = *req.OwnerIntentID
+	}
+	var id int64
+	err := n.db.QueryRow(`
+INSERT INTO host_access(task_id, asset_id, kind, privilege, username, credential_ref, pivot_id, status, evidence, owner_intent_id)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+ON CONFLICT (task_id, asset_id, kind, COALESCE(credential_ref,'')) DO UPDATE SET
+    privilege       = EXCLUDED.privilege,
+    username        = EXCLUDED.username,
+    pivot_id        = COALESCE(EXCLUDED.pivot_id, host_access.pivot_id),
+    status          = EXCLUDED.status,
+    evidence        = COALESCE(NULLIF(EXCLUDED.evidence,''), host_access.evidence),
+    owner_intent_id = COALESCE(EXCLUDED.owner_intent_id, host_access.owner_intent_id),
+    updated_at      = CURRENT_TIMESTAMP
+RETURNING id`, req.TaskID, req.AssetID, kind, privilege, strings.TrimSpace(req.Username),
+		strings.TrimSpace(req.CredentialRef), pivotID, status, strings.TrimSpace(req.Evidence),
+		ownerIntentID).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("upsert host access: %w", err)
+	}
+	return id, nil
+}
+
+// ListHostAccess returns a task's host access rows, optionally filtered by asset
+// and/or status.
+func (n *NetworkStore) ListHostAccess(taskID int64, assetID int64, status string) ([]HostAccess, error) {
+	q := `SELECT ` + hostAccessCols + ` FROM host_access WHERE task_id=?1`
+	args := []any{taskID}
+	if assetID > 0 {
+		args = append(args, assetID)
+		q += fmt.Sprintf(" AND asset_id=?%d", len(args))
+	}
+	if status = strings.TrimSpace(status); status != "" {
+		args = append(args, status)
+		q += fmt.Sprintf(" AND status=?%d", len(args))
+	}
+	q += ` ORDER BY id`
+	rows, err := n.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []HostAccess{}
+	for rows.Next() {
+		h, err := scanHostAccess(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *h)
+	}
+	return out, rows.Err()
+}
+
+// SetHostAccessStatus updates one row's status within the task.
+func (n *NetworkStore) SetHostAccessStatus(taskID, id int64, status string) error {
+	if err := validateNetworkEnum("host_access status", status, "active", "lost", "closed"); err != nil {
+		return err
+	}
+	res, err := n.db.Exec(`UPDATE host_access SET status=?3, updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND task_id=?2`, id, taskID, status)
+	if err != nil {
+		return err
+	}
+	nRow, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if nRow == 0 {
+		return fmt.Errorf("host_access %d 不存在于任务 %d", id, taskID)
+	}
+	return nil
+}
+
+// NetworkPath is one non-containment edge between an asset, a segment, or a pivot.
+type NetworkPath struct {
+	ID             int64  `json:"id"`
+	TaskID         int64  `json:"task_id"`
+	SrcKind        string `json:"src_kind"`
+	SrcID          int64  `json:"src_id"`
+	DstKind        string `json:"dst_kind"`
+	DstID          int64  `json:"dst_id"`
+	Rel            string `json:"rel"`
+	PivotID        *int64 `json:"pivot_id,omitempty"`
+	Confidence     string `json:"confidence"`
+	Evidence       string `json:"evidence,omitempty"`
+	CreatedByPhase string `json:"created_by_phase,omitempty"`
+	CreatedAt      string `json:"created_at,omitempty"`
+}
+
+// PathReq is the write shape for AddPath. Empty Confidence defaults to inferred.
+type PathReq struct {
+	TaskID         int64
+	SrcKind        string
+	SrcID          int64
+	DstKind        string
+	DstID          int64
+	Rel            string
+	PivotID        *int64
+	Confidence     string
+	Evidence       string
+	CreatedByPhase string
+}
+
+const networkPathCols = `id, task_id, src_kind, src_id, dst_kind, dst_id, rel, pivot_id,
+       confidence, evidence, created_by_phase, CAST(created_at AS TEXT)`
+
+func scanNetworkPath(sc interface{ Scan(...any) error }) (*NetworkPath, error) {
+	var p NetworkPath
+	var pivotID sql.NullInt64
+	if err := sc.Scan(&p.ID, &p.TaskID, &p.SrcKind, &p.SrcID, &p.DstKind, &p.DstID, &p.Rel, &pivotID,
+		&p.Confidence, &p.Evidence, &p.CreatedByPhase, &p.CreatedAt); err != nil {
+		return nil, err
+	}
+	if pivotID.Valid {
+		v := pivotID.Int64
+		p.PivotID = &v
+	}
+	return &p, nil
+}
+
+// AddPath idempotently records a reachability/trust edge.
+func (n *NetworkStore) AddPath(req PathReq) (int64, error) {
+	if req.TaskID <= 0 {
+		return 0, fmt.Errorf("task_id 必填")
+	}
+	srcKind := strings.TrimSpace(req.SrcKind)
+	dstKind := strings.TrimSpace(req.DstKind)
+	if err := validateNetworkEnum("src_kind", srcKind, "asset", "segment", "pivot"); err != nil {
+		return 0, err
+	}
+	if err := validateNetworkEnum("dst_kind", dstKind, "asset", "segment", "pivot"); err != nil {
+		return 0, err
+	}
+	rel := strings.TrimSpace(req.Rel)
+	if err := validateNetworkEnum("rel", rel, "reaches", "via", "trusts"); err != nil {
+		return 0, err
+	}
+	confidence := strings.TrimSpace(req.Confidence)
+	if confidence == "" {
+		confidence = "inferred"
+	}
+	if err := validateNetworkEnum("confidence", confidence, "observed", "inferred"); err != nil {
+		return 0, err
+	}
+	var pivotID any
+	if req.PivotID != nil {
+		pivotID = *req.PivotID
+	}
+	var id int64
+	err := n.db.QueryRow(`
+INSERT INTO network_paths(task_id, src_kind, src_id, dst_kind, dst_id, rel, pivot_id, confidence, evidence, created_by_phase)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+ON CONFLICT (task_id, src_kind, src_id, dst_kind, dst_id, rel, COALESCE(pivot_id,0)) DO UPDATE SET
+    confidence       = EXCLUDED.confidence,
+    evidence         = COALESCE(NULLIF(EXCLUDED.evidence,''), network_paths.evidence),
+    created_by_phase = COALESCE(NULLIF(EXCLUDED.created_by_phase,''), network_paths.created_by_phase)
+RETURNING id`, req.TaskID, srcKind, req.SrcID, dstKind, req.DstID, rel, pivotID, confidence,
+		strings.TrimSpace(req.Evidence), strings.TrimSpace(req.CreatedByPhase)).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("add network path: %w", err)
+	}
+	return id, nil
+}
+
+// ListPaths returns a task's network paths.
+func (n *NetworkStore) ListPaths(taskID int64) ([]NetworkPath, error) {
+	rows, err := n.db.Query(`SELECT `+networkPathCols+` FROM network_paths WHERE task_id=?1 ORDER BY id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []NetworkPath{}
+	for rows.Next() {
+		p, err := scanNetworkPath(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// SetAssetNetwork links an asset to a segment and/or a pivot. A nil pointer
+// leaves that column unchanged (COALESCE), so callers can update one side only.
+func (n *NetworkStore) SetAssetNetwork(assetID int64, segmentID, pivotID *int64) error {
+	if assetID <= 0 {
+		return fmt.Errorf("asset_id 必填")
+	}
+	var seg, piv any
+	if segmentID != nil {
+		seg = *segmentID
+	}
+	if pivotID != nil {
+		piv = *pivotID
+	}
+	res, err := n.db.Exec(`UPDATE assets SET segment_id=COALESCE(?1,segment_id), via_pivot_id=COALESCE(?2,via_pivot_id) WHERE id=?3`, seg, piv, assetID)
+	if err != nil {
+		return err
+	}
+	nRow, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if nRow == 0 {
+		return fmt.Errorf("asset %d 不存在", assetID)
+	}
+	return nil
+}
+
+// ActiveAccessExists reports whether the task has an active host_access row,
+// optionally restricted to the given assets.
+func (n *NetworkStore) ActiveAccessExists(taskID int64, assetIDs []int64) (bool, error) {
+	q := `SELECT EXISTS(SELECT 1 FROM host_access WHERE task_id=?1 AND status='active'`
+	args := []any{taskID}
+	if len(assetIDs) > 0 {
+		ph := make([]string, 0, len(assetIDs))
+		for _, id := range assetIDs {
+			args = append(args, id)
+			ph = append(ph, fmt.Sprintf("?%d", len(args)))
+		}
+		q += ` AND asset_id IN (` + strings.Join(ph, ",") + `)`
+	}
+	q += `)`
+	var ok bool
+	if err := n.db.QueryRow(q, args...).Scan(&ok); err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
+// ActivePivotExists reports whether the task has an active pivot.
+func (n *NetworkStore) ActivePivotExists(taskID int64) (bool, error) {
+	var ok bool
+	if err := n.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pivots WHERE task_id=?1 AND status='active')`, taskID).Scan(&ok); err != nil {
+		return false, err
+	}
+	return ok, nil
+}
