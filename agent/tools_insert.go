@@ -116,6 +116,10 @@ type assetInputItem struct {
 	// ---- endpoint ----
 	Method string           `json:"method"`
 	Params []map[string]any `json:"params"`
+
+	// ---- 内网资产模型关联 ----
+	SegmentID  *int64 `json:"segment_id"`
+	ViaPivotID *int64 `json:"via_pivot_id"`
 }
 
 // insertAssets is the unified insert_assets agent tool.
@@ -197,6 +201,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						"description": "请求参数列表，每条含 location(query/body/header/path)/name/value/type（可选，追加不覆盖）",
 						"items":       map[string]any{"type": "object"},
 					},
+					// 内网资产模型关联（可选）
+					"segment_id":   idp("所属网络分段 id（可选；由 register_network_segment 返回）"),
+					"via_pivot_id": idp("经哪个跳板发现/访问（可选；由 register_pivot 返回）"),
 				}, "type"),
 			},
 		}, "assets"),
@@ -344,6 +351,13 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						if _, err := t.saveIntelligence(ctx, 0, input); err != nil {
 							errs = append(errs, errEntry{Index: i, Error: "资产已保存，凭据情报未保存：" + err.Error()})
 						}
+					}
+				}
+				// 内网资产模型关联：资产 upsert 成功后再回写 segment/pivot。回写失败
+				// 只记 error，不能让已保存的资产消失。
+				if item.SegmentID != nil || item.ViaPivotID != nil {
+					if err := t.as.Network().SetAssetNetwork(id, item.SegmentID, item.ViaPivotID); err != nil {
+						errs = append(errs, errEntry{Index: i, Error: "资产已保存，网络关联回写失败：" + err.Error()})
 					}
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})
@@ -666,6 +680,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.nodeDetail(),
 		// get_recon_results：侦察工作台历史情报（复用已有侦察结论,避免重复扫描）。
 		t.getReconResults(),
+		// 内网资产模型：阶段 worker 负责写分段/跳板/访问/路径；按 agent 绑定裁剪到
+		// 各阶段（见 toolcatalog.go 的阶段矩阵），这里给出完整集合供绑定与 seed。
+		t.registerNetworkSegment(), t.registerPivot(), t.closePivot(),
+		t.upsertHostAccess(), t.listNetworkMap(), t.linkNetworkPath(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
@@ -691,6 +709,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.listUntestedAssets(),
 		// get_recon_results：侦察工作台历史情报（回答人「之前扫过什么」/复用结论）。
 		t.getReconResults(),
+		// list_network_map：回答人「现在有哪些跳板/内网资产/访问」，也是清理前盘点。
+		t.listNetworkMap(),
 	}
 }
 

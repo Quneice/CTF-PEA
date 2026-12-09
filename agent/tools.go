@@ -2156,5 +2156,8 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.listUntestedAssets(),
 		// get_recon_results：侦察工作台历史情报（规划时复用手动/AI 侦察结论,避免重复扫描）。
 		t.getReconResults(),
+		// list_network_map：规划时读取现有分段/跳板/访问/路径，决定下一步开复查、
+		// 利用、提权还是横向，避免重复建隧道。
+		t.listNetworkMap(),
 	}
 }
