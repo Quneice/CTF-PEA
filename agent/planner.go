@@ -346,6 +346,9 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 func plannerSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+	if PhaseAgentsEnabled() {
+		body += phaseRoutingGuidance
+	}
 	return body + artifactSpec(workDir)
 }
 

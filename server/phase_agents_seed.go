@@ -9,6 +9,9 @@ import (
 // 所有播种都是一次性 + flag 守卫：用户后续的增删改不会被重启复活。
 // 见 docs/superpowers/specs/2026-12-09-phase-agents-and-internal-network-design.md §4.5/§4.6/§7。
 
+// settingPhaseAgentsEnabled is the platform-wide switch for intent phase routing.
+const settingPhaseAgentsEnabled = "phase_agents_enabled"
+
 // phaseAgentToolKeys 是阶段 agent 的内置工具默认绑定（tools.agents）。
 // 与 toolcatalog.go 的 builtinToolsByAgent 保持一致；这里用 key 列表是为了给
 // 老库做 AddAgentToToolBinding 迁移（新库由 BuiltinToolSeeds 直接写入）。

@@ -110,6 +110,9 @@ type ToolSet struct {
 	// the planner having to spot it folded into the graph overview. Wired for the main
 	// agent + cross-task orchestration; nil elsewhere → falls back to the bare notify.
 	notifyHint func(texts []string)
+	// allowCleanupPhase lets this ToolSet create phase=cleanup intents. Only the
+	// human-facing main agent sets it; the planner must never start cleanup.
+	allowCleanupPhase bool
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -1047,6 +1050,21 @@ type intentItem struct {
 	ParentIDs []json.RawMessage `json:"parent_ids"`
 	DependsOn []json.RawMessage `json:"depends_on"`
 	Priority  int               `json:"priority"`
+	Phase     string            `json:"phase"`
+}
+
+// normalizeIntentPhase validates the optional phase label. Empty means legacy
+// (generic worker); any other value must be one of the six phase agent keys.
+func normalizeIntentPhase(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	switch p {
+	case "recon", "vuln_test", "exploit", "privesc", "lateral", "cleanup":
+		return p, nil
+	}
+	return "", fmt.Errorf("非法 phase %q（只接受 recon/vuln_test/exploit/privesc/lateral/cleanup）", raw)
 }
 
 // addOneIntent 创建一条意图节点并连上游血缘，返回 id。
@@ -1056,6 +1074,16 @@ type intentItem struct {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
+	}
+	phase, err := normalizeIntentPhase(it.Phase)
+	if err != nil {
+		return 0, err
+	}
+	if phase != "" && !PhaseAgentsEnabled() {
+		return 0, fmt.Errorf("阶段调度未启用（phase_agents_enabled=false），不能给意图指定 phase")
+	}
+	if phase == "cleanup" && !t.allowCleanupPhase {
+		return 0, fmt.Errorf("cleanup 阶段只能由人/主 agent 显式发起，planner 不能创建清理意图")
 	}
 	// 先校验锚点（建节点前，避免坏锚点留下孤儿意图）。
 	parents := pidList(it.ParentIDs)
@@ -1131,13 +1159,20 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	if phase != "" {
+		payload["phase"] = phase
+	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
 	if len(dependsOn) > 0 {
 		payload["depends_on"] = dependsOn
 	}
-	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
+	origin := strings.TrimSpace(t.worker)
+	if origin == "" {
+		origin = "planner"
+	}
+	id, err := t.ts.AddIntent(payload, priority, anchors, origin)
 	if err != nil {
 		return 0, err
 	}
@@ -1162,12 +1197,17 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。\n"+
 		"★串行利用链用 depends_on 显式声明前置意图 id：前置未 done 时 worker 不会领取本意图；不要只把依赖写在 TodoWrite/自然语言里。",
 		obj(map[string]any{
-			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/depends_on/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/depends_on/priority/phase）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
 			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
 			"depends_on": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：必须先完成的前置意图 id（只能引用本任务已存在的 intent）。frontier 会在所有前置 done 后才把本意图交给 worker；用于串行利用链（发现上传点 → 测上传绕过 → 拿 shell）。"},
 			"priority":   intp("优先级 0-10，默认5"),
+			"phase": map[string]any{
+				"type": "string",
+				"enum": []string{"recon", "vuln_test", "exploit", "privesc", "lateral", "cleanup"},
+				"description": "阶段标签（可选）：recon 信息收集 / vuln_test 漏洞测试 / exploit 漏洞利用 / privesc 权限提升 / lateral 横向移动 / cleanup 痕迹清理。不填则由通用 worker 执行；exploit 必须锚定 confirmed finding 或 observed fact；cleanup 只能由人/主 agent 创建。",
+			},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {

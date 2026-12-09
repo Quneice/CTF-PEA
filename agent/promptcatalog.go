@@ -245,6 +245,23 @@ const ReporterDefaultPrompt = `你是一个授权渗透测试系统里的**漏�
 - **精炼**：不写套话废话、不复述模板本身。
 - 全程**中文**。做完（已成功调用 update_finding_report）就结束，用一两句话说明你为哪个漏洞写了报告即可。`
 
+// PhaseAgentsEnabled gates intent phase routing. Wired by the server to the
+// platform setting phase_agents_enabled (default true); tests can override it.
+var PhaseAgentsEnabled = func() bool { return true }
+
+// phaseRoutingGuidance is code-injected into the planner prompt so existing
+// DB-edited planner prompts get the phase rules without being overwritten.
+const phaseRoutingGuidance = `
+
+━━ 阶段调度（phase）━━
+每条 add_intent 尽量带 phase：recon（信息收集）/ vuln_test（漏洞测试）/ exploit（漏洞利用）/ privesc（权限提升）/ lateral（横向移动）/ cleanup（痕迹清理）。不带 phase 的旧方向由通用 worker 执行。
+- recon：外部资产/指纹/入口/参数/子域/端口；发现可疑点写 fact 交 vuln_test。
+- vuln_test：只验证；report_finding 必须有本次真实触发证据。
+- exploit 必须锚定 confirmed finding/observed fact；没有前置就别派 exploit。
+- privesc 需要 active host_access；lateral 需要 active pivot 或 host_access。
+- cleanup 只能由人/主 agent 显式发起，planner 不得创建。
+- 阶段不是单向流水线：利用后可再开 recon 复查内网，横向后可再开 vuln_test；真实依赖用 depends_on 表达。`
+
 // BuiltinPromptSeeds returns each built-in agent's default EDITABLE prompt body
 // keyed by agent key. The server seeds these into agent_prompts on startup (only
 // when an agent has no prompt yet), so the DB becomes the authoritative, editable
