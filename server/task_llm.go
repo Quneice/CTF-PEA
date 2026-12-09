@@ -24,10 +24,12 @@ type taskAgentBundle struct {
 	plannerRuntime *taskLLMRuntime
 	workerRuntime  *taskLLMRuntime
 	mainRuntime    *taskLLMRuntime
-	pl             *agent.Planner
-	wk             *agent.Worker
-	main           *agent.MainAgent
-	pinnedWorkers  map[int64]*agent.Worker
+	pl                 *agent.Planner
+	wk                 *agent.Worker
+	main               *agent.MainAgent
+	pinnedWorkers      map[int64]*agent.Worker
+	phaseWorkers       map[string]*agent.Worker            // unpinned phase workers
+	pinnedPhaseWorkers map[int64]map[string]*agent.Worker // profileID -> phase -> worker
 }
 
 type llmAuditProfile struct {
@@ -723,6 +725,25 @@ func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Unlock()
 }
 
+// buildTaskWorker assembles one task worker for an agent key (generic worker or
+// a phase agent). The runtime supplies the provider and per-run switches.
+func (s *Server) buildTaskWorker(t *Task, runtime *taskLLMRuntime, model, agentKey string) *agent.Worker {
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	wk := agent.NewWorker(runtime, model, s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns(agentKey))
+	wk.SetAgentKey(agentKey)
+	wk.SetFindingRecorder(s.evidenceStore())
+	wk.SetCompactionWindowResolver(runtime.CompactionWindow)
+	wk.SetNonStreaming(runtime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
+	wk.SetMaxTokens(runtime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
+	wk.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
+	wk.SetRunTimeout(time.Duration(s.agentRunSeconds(agentKey)) * time.Second)
+	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	wk.SetProxyProvider(s.m.ProxyAddr)
+	wk.SetWebSearch(s.webSearchFor(agentKey))
+	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
+	return wk
+}
+
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
@@ -734,18 +755,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
-	wk.SetFindingRecorder(s.evidenceStore())
-	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
-	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
-	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
-	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	wk.SetProxyProvider(s.m.ProxyAddr)
-	wk.SetWebSearch(s.webSearchFor("worker"))
-	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
+	wk := s.buildTaskWorker(t, workerRuntime, "task-router", "worker")
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
@@ -774,13 +784,23 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
-		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main, pinnedWorkers: map[int64]*agent.Worker{},
+		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,
+		pinnedWorkers:      map[int64]*agent.Worker{},
+		phaseWorkers:       map[string]*agent.Worker{},
+		pinnedPhaseWorkers: map[int64]map[string]*agent.Worker{},
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
 }
 
 func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, error) {
+	return s.workerForPhaseSlot(t, slot, "")
+}
+
+// workerForPhaseSlot returns the pinned worker for (profile, phase). Empty phase
+// means the generic worker. Caching keeps one worker (and its transcript store)
+// per phase/profile for the task's lifetime.
+func (s *Server) workerForPhaseSlot(t *Task, slot WorkerSlot, phase string) (*agent.Worker, error) {
 	if slot.ProfileID <= 0 {
 		return nil, errors.New("worker slot is not pinned")
 	}
@@ -788,38 +808,76 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 	if !ok {
 		return nil, fmt.Errorf("LLM profile #%d is missing or invalid", slot.ProfileID)
 	}
-	s.taskAgentMu.Lock()
-	bundle := s.taskAgents[t.ID]
-	s.taskAgentMu.Unlock()
-	if bundle == nil {
-		bundle = s.agentsForTask(t)
-	}
+	bundle := s.agentsForTask(t)
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
 	if current := s.taskAgents[t.ID]; current != nil {
 		bundle = current
 	}
-	if bundle.pinnedWorkers == nil {
-		bundle.pinnedWorkers = make(map[int64]*agent.Worker)
-	}
-	if worker := bundle.pinnedWorkers[slot.ProfileID]; worker != nil {
+	id := slot.ProfileID
+	if phase == "" || phase == "worker" {
+		if bundle.pinnedWorkers == nil {
+			bundle.pinnedWorkers = make(map[int64]*agent.Worker)
+		}
+		if worker := bundle.pinnedWorkers[id]; worker != nil {
+			return worker, nil
+		}
+		runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker", pinProfileID: &id}
+		worker := s.buildTaskWorker(t, runtime, cfg.Model, "worker")
+		bundle.pinnedWorkers[id] = worker
 		return worker, nil
 	}
-	id := slot.ProfileID
-	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker", pinProfileID: &id}
-	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	worker := agent.NewWorker(runtime, cfg.Model, s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns("worker"))
-	worker.SetFindingRecorder(s.evidenceStore())
-	worker.SetCompactionWindowResolver(runtime.CompactionWindow)
-	worker.SetNonStreaming(runtime.nonStreaming)
-	worker.SetMaxTokens(runtime.maxTokens)
-	worker.SetNoaEnabled(s.m.NoaCompactionEnabled)
-	worker.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	worker.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	worker.SetProxyProvider(s.m.ProxyAddr)
-	worker.SetWebSearch(s.webSearchFor("worker"))
-	worker.SetConstraintInject(s.constraintInjectWorker)
-	bundle.pinnedWorkers[id] = worker
+	if bundle.pinnedPhaseWorkers == nil {
+		bundle.pinnedPhaseWorkers = make(map[int64]map[string]*agent.Worker)
+	}
+	byPhase := bundle.pinnedPhaseWorkers[id]
+	if byPhase == nil {
+		byPhase = make(map[string]*agent.Worker)
+		bundle.pinnedPhaseWorkers[id] = byPhase
+	}
+	if worker := byPhase[phase]; worker != nil {
+		return worker, nil
+	}
+	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: phase, pinProfileID: &id}
+	worker := s.buildTaskWorker(t, runtime, cfg.Model, phase)
+	byPhase[phase] = worker
+	return worker, nil
+}
+
+// workerForTaskIntent resolves the phase worker for an already-claimed intent.
+// Empty phase returns (nil, nil) so the engine uses its generic fallback.
+func (s *Server) workerForTaskIntent(t *Task, slot WorkerSlot, intent *db.Node) (*agent.Worker, error) {
+	phase := phaseOfIntent(intent)
+	if phase == "" {
+		return nil, nil
+	}
+	if s.m != nil && s.m.pg != nil {
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return nil, err
+		}
+		if a == nil || !a.Enabled {
+			return nil, fmt.Errorf("阶段 agent %s 未启用", phase)
+		}
+	}
+	if slot.ProfileID > 0 {
+		return s.workerForPhaseSlot(t, slot, phase)
+	}
+	bundle := s.agentsForTask(t)
+	s.taskAgentMu.Lock()
+	defer s.taskAgentMu.Unlock()
+	if current := s.taskAgents[t.ID]; current != nil {
+		bundle = current
+	}
+	if bundle.phaseWorkers == nil {
+		bundle.phaseWorkers = make(map[string]*agent.Worker)
+	}
+	if worker := bundle.phaseWorkers[phase]; worker != nil {
+		return worker, nil
+	}
+	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: phase}
+	worker := s.buildTaskWorker(t, runtime, "task-router", phase)
+	bundle.phaseWorkers[phase] = worker
 	return worker, nil
 }
 

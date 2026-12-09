@@ -12,6 +12,10 @@ import (
 // settingPhaseAgentsEnabled is the platform-wide switch for intent phase routing.
 const settingPhaseAgentsEnabled = "phase_agents_enabled"
 
+// settingPhaseAgentsStrict blocks (instead of falling back to the generic worker)
+// when an intent names a phase whose agent is unavailable.
+const settingPhaseAgentsStrict = "phase_agents_strict"
+
 // phaseAgentToolKeys 是阶段 agent 的内置工具默认绑定（tools.agents）。
 // 与 toolcatalog.go 的 builtinToolsByAgent 保持一致；这里用 key 列表是为了给
 // 老库做 AddAgentToToolBinding 迁移（新库由 BuiltinToolSeeds 直接写入）。

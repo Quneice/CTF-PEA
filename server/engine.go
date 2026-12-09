@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -151,7 +152,9 @@ type Engine struct {
 	resolve              func(t *Task) (*agent.Planner, *agent.Worker)
 	resolveAuthoritative bool
 	workerResolve        func(t *Task, slot WorkerSlot) (*agent.Worker, error)
-	slotState            sync.Map // task/slot -> slotAvailability
+	workerResolveIntent  func(t *Task, slot WorkerSlot, intent *db.Node) (*agent.Worker, error)
+	phaseStrict          func() bool // phase_agents_strict resolver (nil = false)
+	slotState            sync.Map    // task/slot -> slotAvailability
 	slotPlans            sync.Map // task -> map[slot name]profile ID; immutable for a run
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
@@ -745,6 +748,66 @@ func (e *Engine) SetWorkerResolver(fn func(t *Task, slot WorkerSlot) (*agent.Wor
 	e.workerResolve = fn
 }
 
+// SetWorkerIntentResolver installs the per-intent phase worker resolver. It is
+// called after an intent is claimed, because the phase lives in the intent.
+func (e *Engine) SetWorkerIntentResolver(fn func(t *Task, slot WorkerSlot, intent *db.Node) (*agent.Worker, error)) {
+	e.workerResolveIntent = fn
+}
+
+// SetPhaseStrictResolver installs the phase_agents_strict switch. When it
+// returns true, an intent whose phase agent is unavailable is blocked instead
+// of falling back to the generic worker.
+func (e *Engine) SetPhaseStrictResolver(fn func() bool) { e.phaseStrict = fn }
+
+func (e *Engine) phaseStrictEnabled() bool {
+	return e.phaseStrict != nil && e.phaseStrict()
+}
+
+// phaseOfIntent reads the optional phase label from an intent payload. Missing
+// or malformed payloads mean "legacy intent" (generic worker).
+func phaseOfIntent(n *db.Node) string {
+	if n == nil || len(n.Payload) == 0 {
+		return ""
+	}
+	var p struct {
+		Phase string `json:"phase"`
+	}
+	if err := json.Unmarshal(n.Payload, &p); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Phase)
+}
+
+// resolveIntentWorker routes one claimed intent to its phase worker. It returns
+// the worker to run, the phase label (for activity display), whether the generic
+// fallback was used, and an error when strict mode blocks the intent.
+func (e *Engine) resolveIntentWorker(t *Task, slot WorkerSlot, intent *db.Node, fallback *agent.Worker) (*agent.Worker, string, bool, error) {
+	if agent.PhaseAgentsEnabled == nil || !agent.PhaseAgentsEnabled() {
+		return fallback, "", false, nil
+	}
+	phase := phaseOfIntent(intent)
+	if phase == "" {
+		return fallback, "", false, nil
+	}
+	if e.workerResolveIntent == nil {
+		if e.phaseStrictEnabled() {
+			return nil, phase, false, fmt.Errorf("阶段 agent %s 不可用：resolver 未接线", phase)
+		}
+		return fallback, phase, true, nil
+	}
+	worker, err := e.workerResolveIntent(t, slot, intent)
+	if err == nil && worker != nil {
+		return worker, phase, false, nil
+	}
+	if e.phaseStrictEnabled() {
+		if err == nil {
+			err = fmt.Errorf("阶段 agent %s 未启用", phase)
+		}
+		return nil, phase, false, err
+	}
+	return fallback, phase, true, nil
+}
+
 func (e *Engine) reportSlotAvailability(t *Task, slot WorkerSlot, err error) {
 	key := t.ID + "/" + slot.Name
 	now := time.Now()
@@ -1011,7 +1074,6 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 }
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
-	name := slot.Name
 	for {
 		select {
 		case <-ctx.Done():
@@ -1074,7 +1136,7 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
+		claimed := e.runWorkerStep(ctx, t, slot, worker)
 		e.decInflight(t.ID)
 		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
 			return
@@ -1082,15 +1144,39 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 	}
 }
 
-// runWorkerStep claims one intent from the frontier and fully settles it via
-// runIntent. Returns false when nothing was claimable. The pool worker loop is its
-// only caller.
-func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent := e.claimNext(t, name)
+// runWorkerStep claims one intent from the frontier, routes it to its phase
+// worker, and fully settles it via runIntent. Returns false when nothing was
+// claimable. The pool worker loop is its only caller.
+func (e *Engine) runWorkerStep(ctx context.Context, t *Task, slot WorkerSlot, fallback *agent.Worker) bool {
+	intent := e.claimNext(t, slot.Name)
 	if intent == nil {
 		return false
 	}
-	log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
+	worker, phase, usedFallback, err := e.resolveIntentWorker(t, slot, intent, fallback)
+	if err != nil || worker == nil {
+		reason := fmt.Sprintf("阶段 %s 的 agent 不可用", phase)
+		if err != nil {
+			reason += "：" + err.Error()
+		}
+		_ = t.Store.SetIntentBlockedReason(intent.ID, reason)
+		e.emitActivity(t, db.Activity{
+			Worker: "system", Kind: "text", IsError: true,
+			Summary: fmt.Sprintf("意图 #%d 的阶段 %s 不可用，已阻断", intent.ID, phase),
+			Detail:  reason,
+		})
+		return true
+	}
+	if usedFallback && phase != "" {
+		e.emitActivity(t, db.Activity{
+			Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("阶段 %s 的 agent 未启用，意图 #%d 回退到通用 worker", phase, intent.ID),
+		})
+	}
+	name := slot.Name
+	if phase != "" && !usedFallback {
+		name = phase + "#" + name
+	}
+	log.Printf("[worker %s] task %s 领取意图 #%d (phase=%s)", name, t.ID, intent.ID, phase)
 	return e.runIntent(ctx, t, name, worker, intent, "", "")
 }
 
@@ -1324,14 +1410,16 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 		return fmt.Errorf("intent not found")
 	}
 	owner := node.Owner
+	slot := WorkerSlot{Name: owner}
 	var worker *agent.Worker
 	if value, ok := e.slotPlans.Load(t.ID); ok {
 		if plan, ok := value.(map[string]int64); ok {
 			if profileID, pinned := plan[owner]; pinned && profileID > 0 {
+				slot.ProfileID = profileID
 				if e.workerResolve == nil {
 					return fmt.Errorf("意图所属的 LLM 配置 #%d 不可用：pinned worker resolver unavailable", profileID)
 				}
-				worker, err = e.workerResolve(t, WorkerSlot{Name: owner, ProfileID: profileID})
+				worker, err = e.workerResolve(t, slot)
 				if err != nil || worker == nil {
 					if err == nil {
 						err = errors.New("worker resolver returned no worker")
@@ -1346,6 +1434,15 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 		if worker == nil {
 			return fmt.Errorf("worker 尚未就绪")
 		}
+	}
+	resolved, phase, usedFallback, resolveErr := e.resolveIntentWorker(t, slot, node, worker)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	worker = resolved
+	runName := "chat"
+	if phase != "" && !usedFallback {
+		runName = phase + "#chat"
 	}
 	changed, err := t.Store.CompareAndSetIntentState(intentID, "paused", "running")
 	if err != nil {
@@ -1364,7 +1461,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, requestID, agentMessage)
+		e.runIntent(ctx, t, runName, worker, node, requestID, agentMessage)
 	}()
 	return nil
 }
