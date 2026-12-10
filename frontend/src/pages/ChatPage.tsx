@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Bot, ChevronDown, Zap } from 'lucide-react';
+import { Bot, ChevronDown, Link2, Zap } from 'lucide-react';
 import ChatInput from '@/components/chat/ChatInput';
 import ConversationList from '@/components/chat/ConversationList';
 import MessageList from '@/components/chat/MessageList';
@@ -14,6 +14,7 @@ import { api } from '@/lib/api';
 import { buildFindingChatDraft } from '@/lib/findingChat';
 import { useInflightStore } from '@/stores/useInflightStore';
 import { useLlmSettingsStore } from '@/stores/useLlmSettingsStore';
+import { useTasksStore, type TaskRow } from '@/stores/useTasksStore';
 import { inflightStatusLine } from '@/lib/inflight';
 import type { Activity } from '@/lib/types';
 
@@ -58,6 +59,12 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
+/** 任务下拉行的紧凑标签:#id · 名称/描述前缀。 */
+function taskLabel(t: TaskRow): string {
+  const name = (t.name || t.description || t.goal || '').trim();
+  return `#${t.id}${name ? ` · ${name.slice(0, 28)}` : ''}`;
+}
+
 export default function ChatPage() {
   const [params, setParams] = useSearchParams();
   const {
@@ -85,10 +92,13 @@ export default function ChatPage() {
   const uploadAttachments = useChatStore((s) => s.uploadAttachments);
   const updateProfile = useChatStore((s) => s.updateProfile);
   const loadEarlier = useChatStore((s) => s.loadEarlier);
+  const setConversationTask = useChatStore((s) => s.setConversationTask);
   const profiles = useLlmSettingsStore((s) => s.profiles);
+  const tasks = useTasksStore((s) => s.tasks);
 
   const [input, setInput] = useState('');
   const [draftAgent, setDraftAgent] = useState('');
+  const [draftTaskId, setDraftTaskId] = useState<number | null>(null);
   const restoredRef = useRef(false);
 
   // 挂载:agents/profiles/列表各拉一次 + 列表 2s 轮询;卸载关轮询(close 保留状态)
@@ -96,6 +106,7 @@ export default function ChatPage() {
     void loadAgents();
     void loadConversations();
     void useLlmSettingsStore.getState().load();
+    void useTasksStore.getState().load();
     const timer = setInterval(() => void loadConversations(), CONV_LIST_POLL_MS);
     return () => {
       clearInterval(timer);
@@ -206,6 +217,7 @@ export default function ChatPage() {
     (id: number | null) => {
       if (id == null) {
         closeActive();
+        setDraftTaskId(null);
         return;
       }
       if (id !== useChatStore.getState().activeId) void open(id);
@@ -219,8 +231,9 @@ export default function ChatPage() {
     if (files.length === 0) return;
     if (activeId == null) {
       if (!draftAgent) return;
-      const c = await createConversation(draftAgent);
+      const c = await createConversation(draftAgent, '', null, draftTaskId);
       if (!c) return;
+      setDraftTaskId(null);
       await open(c.id);
     }
     await uploadAttachments(files);
@@ -230,8 +243,9 @@ export default function ChatPage() {
     if (activeId == null) {
       const text = input.trim();
       if (!text || !draftAgent) return;
-      const c = await createConversation(draftAgent);
+      const c = await createConversation(draftAgent, '', null, draftTaskId);
       if (!c) return;
+      setDraftTaskId(null);
       await open(c.id);
       if (await send(text)) setInput('');
       return;
@@ -261,7 +275,7 @@ export default function ChatPage() {
           {draftAgent ? `与 ${agents.find((a) => a.key === draftAgent)?.name || draftAgent} 开始新对话` : '选择一个 Agent 开始新对话'}
         </p>
         <p className="max-w-md text-xs text-slate-400 dark:text-slate-500">
-          首条消息发出后自动创建会话;消息独立于任务探索图。
+          首条消息发出后自动创建会话;绑定任务后,record_fact 等任务域工具可用,写回会进入该任务的探索图。
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 px-3 py-2 dark:border-slate-800">
@@ -272,6 +286,19 @@ export default function ChatPage() {
           options={chatAgents.map((a) => ({ value: a.key, label: a.builtin ? a.name : `${a.name}(自定义)` }))}
           placeholder="选择 Agent"
         />
+        <span className="flex min-w-0 items-center gap-1" title="可选：绑定任务后，新对话里 record_fact 等任务域工具可用">
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span className="w-56">
+            <Select
+              value={draftTaskId != null ? String(draftTaskId) : ''}
+              onChange={(v) => setDraftTaskId(v ? Number(v) : null)}
+              options={[
+                { value: '', label: '不绑定任务(可选)' },
+                ...tasks.map((t) => ({ value: t.id, label: taskLabel(t) })),
+              ]}
+            />
+          </span>
+        </span>
         {error && <p className="min-w-0 flex-1 truncate text-right text-xs text-red-500">{error}</p>}
       </div>
       <ChatInput
@@ -298,6 +325,32 @@ export default function ChatPage() {
           {agentName}
         </span>
         <span className="hidden font-mono text-xs text-slate-400 sm:inline dark:text-slate-500">{active.agentKey}</span>
+        <label
+          className="flex min-w-0 items-center gap-1 text-xs text-slate-500 dark:text-slate-400"
+          title="绑定任务后，record_fact / report_finding 等需要任务上下文的工具才可用"
+        >
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <select
+            aria-label="会话所属任务"
+            value={active.taskId != null ? String(active.taskId) : ''}
+            onChange={(e) => {
+              const v = e.target.value;
+              void setConversationTask(active.id, v ? Number(v) : null);
+            }}
+            disabled={running}
+            className="h-7 max-w-64 rounded-md border border-slate-300 bg-transparent px-1.5 py-0 text-xs text-slate-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+          >
+            <option value="">不绑定任务</option>
+            {tasks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {taskLabel(t)}
+              </option>
+            ))}
+            {active.taskId != null && !tasks.some((t) => Number(t.id) === active.taskId) && (
+              <option value={active.taskId}>#{active.taskId}(任务未加载)</option>
+            )}
+          </select>
+        </label>
         {running && (
           <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
             <span className="h-1 w-1 animate-pulse rounded-full bg-emerald-500" />

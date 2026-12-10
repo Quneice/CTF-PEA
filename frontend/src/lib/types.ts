@@ -878,6 +878,8 @@ export interface Conversation {
   running?: boolean; // 列表接口返回的实时状态
   agentKey: string;
   title: string;
+  /** 绑定的探索任务 id;绑定后 record_fact 等任务域工具可用 */
+  taskId?: number;
   llmProfileId?: number;
   pinned?: boolean;
   pinnedAt?: string | null;

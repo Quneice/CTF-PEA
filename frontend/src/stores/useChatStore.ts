@@ -46,6 +46,7 @@ interface ConversationRaw {
   id?: unknown;
   agent_key?: unknown;
   title?: unknown;
+  task_id?: unknown;
   llm_profile_id?: unknown;
   pinned?: unknown;
   pinned_at?: unknown;
@@ -65,6 +66,7 @@ export function mapConversation(raw: unknown): Conversation | null {
     id,
     agentKey: typeof r.agent_key === "string" ? r.agent_key : "",
     title: typeof r.title === "string" ? r.title : "",
+    taskId: typeof r.task_id === "number" && r.task_id > 0 ? r.task_id : undefined,
     llmProfileId: typeof r.llm_profile_id === "number" ? r.llm_profile_id : undefined,
     pinned: r.pinned === true || pinnedAt != null, // server pinned 由 pinned_at 派生
     pinnedAt,
@@ -168,10 +170,12 @@ interface ChatState {
   // ---- 列表域 ----
   loadConversations: () => Promise<void>;
   loadAgents: () => Promise<void>;
-  createConversation: (agentKey: string, title?: string, llmProfileId?: number | null) => Promise<Conversation | null>;
+  createConversation: (agentKey: string, title?: string, llmProfileId?: number | null, taskId?: number | null) => Promise<Conversation | null>;
   renameConversation: (id: number, title: string) => Promise<boolean>;
   togglePinned: (id: number, pinned: boolean) => Promise<boolean>;
   updateProfile: (id: number, llmProfileId: number | null) => Promise<boolean>;
+  /** 绑定/解绑探索任务(taskId=null 解绑);绑定后任务域工具才可用 */
+  setConversationTask: (id: number, taskId: number | null) => Promise<boolean>;
   deleteConversation: (id: number) => Promise<boolean>;
   deleteConversations: (ids: number[]) => Promise<{ deleted: number; failed: { id: number; error: string }[] }>;
   // ---- 会话域 ----
@@ -306,12 +310,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
     },
 
-    createConversation: async (agentKey, title = "", llmProfileId = null) => {
+    createConversation: async (agentKey, title = "", llmProfileId = null, taskId = null) => {
       set({ error: null });
       try {
         const raw = await api<unknown>("/api/conversations", {
           method: "POST",
-          body: JSON.stringify({ agent_key: agentKey, title, llm_profile_id: llmProfileId }),
+          body: JSON.stringify({ agent_key: agentKey, title, llm_profile_id: llmProfileId, task_id: taskId }),
         });
         const c = mapConversation(raw);
         if (!c) throw new ApiError(0, "bad_response", "会话创建失败");
@@ -367,6 +371,21 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return true;
       } catch (e) {
         set({ error: e instanceof ApiError ? e.message : "切换配置失败" });
+        return false;
+      }
+    },
+
+    setConversationTask: async (id, taskId) => {
+      try {
+        const raw = await api<unknown>(`/api/conversations/${id}/task`, {
+          method: "PATCH",
+          body: JSON.stringify({ task_id: taskId }),
+        });
+        const c = mapConversation(raw);
+        patchRow(id, { taskId: c ? c.taskId : taskId ?? undefined, updatedAt: c?.updatedAt });
+        return true;
+      } catch (e) {
+        set({ error: e instanceof ApiError ? e.message : "绑定任务失败" });
         return false;
       }
     },

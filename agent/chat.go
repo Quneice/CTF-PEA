@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -18,10 +19,11 @@ import (
 
 // ChatAgent is the generic, task-independent conversational runner behind the chat
 // page. It generalizes MainAgent.Chat: any agent (built-in OR a custom one, by
-// key) can be chatted with, multi-turn history resumed from the transcript. It is
-// a PURE ASSISTANT — base tools are the SDK DefaultTools (Bash/Read/Write/Edit/
-// LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
-// graph/task context is injected (that stays exclusive to MainAgent).
+// key) can be chatted with, multi-turn history resumed from the transcript. Base
+// tools are the SDK DefaultTools (Bash/Read/Write/Edit/LS/Glob/Grep) plus whatever
+// skills/MCP the key is made visible. A free conversation has no pentest graph
+// context; a conversation bound to a task (Conversation.TaskID) additionally gets
+// that task's ExplorationStore, making record_fact/report_finding/graph tools work.
 type ChatAgent struct {
 	prov           llm.Provider
 	model          string
@@ -95,6 +97,24 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	return sys
 }
 
+// taskContextNote tells the model that this chat turn runs against a real task,
+// so task-scoped tools are usable (and writes land in that task's graph).
+func taskContextNote(taskID int64) string {
+	return fmt.Sprintf("\n\n【任务上下文】本会话已绑定任务 #%d。record_fact / report_finding / list_findings / insert_assets 等工具会写入该任务的探索图与资产范围；按正常任务语义使用，不要再说“没有任务上下文”。", taskID)
+}
+
+// hasTaskContextTools reports whether tool resolution actually produced a
+// task-scoped tool — a stale task_id (deleted task) must not advertise context.
+func hasTaskContextTools(tools []actool.CoreTool) bool {
+	for _, t := range tools {
+		switch t.Name() {
+		case "record_fact", "report_finding", "node_detail", "list_findings", "insert_assets", "upsert_asset_status":
+			return true
+		}
+	}
+	return false
+}
+
 // chatVars carries the runtime variables a custom agent's prompt may reference.
 // DataDir (server data root) + Now (server wall-clock, refreshed each turn) are the
 // universal ones; any other {{.X}} fails to render and falls back to
@@ -127,11 +147,18 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	base := actool.DefaultTools()
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
+	// Preserve a TaskID attached by the server when the conversation is bound to
+	// an exploration task; only the session id is chat-owned.
+	ri := RunInfoFrom(ctx)
+	ri.SessionID = sessionID
+	ctx = WithRunInfo(ctx, ri)
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
 	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
+	if ri.TaskID > 0 && hasTaskContextTools(tools) {
+		system = append(system, taskContextNote(ri.TaskID))
+	}
 	proxyAddr := c.proxyAddr
 	if c.proxyAddrFn != nil {
 		proxyAddr = c.proxyAddrFn()

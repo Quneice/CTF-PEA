@@ -771,6 +771,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     agent_key      TEXT NOT NULL,
     title          TEXT NOT NULL DEFAULT '',
     llm_profile_id INTEGER REFERENCES llm_profiles(id) ON DELETE SET NULL,
+    task_id        INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
     pinned_at      TIMESTAMP,
     created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP

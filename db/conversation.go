@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -54,10 +56,13 @@ type Conversation struct {
 	AgentKey     string     `json:"agent_key"`
 	Title        string     `json:"title"`
 	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
-	Pinned       bool       `json:"pinned"`
-	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	// TaskID links the thread to an exploration task so task-scoped tools
+	// (record_fact, report_finding, graph reads) run with that task's store.
+	TaskID    *int64     `json:"task_id,omitempty"`
+	Pinned    bool       `json:"pinned"`
+	PinnedAt  *time.Time `json:"pinned_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -66,12 +71,17 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, task_id, pinned_at, created_at, updated_at`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	var taskID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &taskID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	if taskID.Valid {
+		v := taskID.Int64
+		c.TaskID = &v
+	}
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -82,6 +92,12 @@ func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 // CreateConversation opens a new chat thread for agentKey with an initial title.
 // llmProfileID may be nil to use the globally active profile.
 func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*Conversation, error) {
+	return d.CreateConversationForTask(agentKey, title, llmProfileID, nil)
+}
+
+// CreateConversationForTask is CreateConversation plus an optional exploration
+// task binding. taskID=nil keeps the thread task-less.
+func (d *DB) CreateConversationForTask(agentKey, title string, llmProfileID, taskID *int64) (*Conversation, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -91,9 +107,13 @@ func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*C
 	// Insert the child without a profile first. The new row is exclusively owned
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
+	var taskVal any
+	if taskID != nil {
+		taskVal = *taskID
+	}
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id) VALUES (?1, ?2, NULL)
-RETURNING `+convCols, agentKey, title))
+INSERT INTO conversations(agent_key, title, llm_profile_id, task_id) VALUES (?1, ?2, NULL, ?3)
+RETURNING `+convCols, agentKey, title, taskVal))
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +156,41 @@ func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ensureConversationTaskColumn adds conversations.task_id to databases created
+// before task-linked chat existed. The index creation stays here (not in
+// schema.sql) so it never runs before the column exists on an old database.
+func ensureConversationTaskColumn(ctx context.Context, e schemaQueryExecer) error {
+	if err := ensureAssetModelColumn(ctx, e, "conversations", "task_id", "INTEGER REFERENCES tasks(id) ON DELETE SET NULL"); err != nil {
+		return err
+	}
+	if _, err := e.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_conversations_task
+ON conversations(task_id) WHERE task_id IS NOT NULL`); err != nil {
+		return fmt.Errorf("create conversations task index: %w", err)
+	}
+	return nil
+}
+
+// UpdateConversationTask binds (or clears with nil) the exploration task a chat
+// thread runs against. Validates the task exists when setting.
+func (d *DB) UpdateConversationTask(id int64, taskID *int64) error {
+	var taskVal any
+	if taskID != nil {
+		if *taskID <= 0 {
+			return fmt.Errorf("bad task id: %d", *taskID)
+		}
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM tasks WHERE id=?1`, *taskID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("task not found: %d", *taskID)
+		}
+		taskVal = *taskID
+	}
+	_, err := d.Exec(`UPDATE conversations SET task_id=?2 WHERE id=?1`, id, taskVal)
+	return err
 }
 
 // ListConversations returns all threads, most-recently-updated first.

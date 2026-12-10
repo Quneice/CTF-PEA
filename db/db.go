@@ -240,6 +240,9 @@ func Open(dsn string) (*DB, error) {
 		if err := ensureAssetModelV2(context.Background(), conn); err != nil {
 			return fmt.Errorf("migrate asset model v2: %w", err)
 		}
+		if err := ensureConversationTaskColumn(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate conversation task: %w", err)
+		}
 		if err := ensureMCPToolFilterColumn(context.Background(), conn); err != nil {
 			return fmt.Errorf("migrate mcp tool_filter: %w", err)
 		}
