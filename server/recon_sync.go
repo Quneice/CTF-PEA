@@ -129,6 +129,8 @@ func (s *Server) reconSyncOnce() error {
 		if err := rs.Upsert(rec); err != nil {
 			return err
 		}
+		// 资产库自动入库:不依赖 AI 是否记得调用 insert_assets。
+		s.ingestReconAssets(j.ToolID, target, summary)
 	}
 	return nil
 }

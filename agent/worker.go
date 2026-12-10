@@ -308,6 +308,9 @@ func phaseDefaultTmpl(agentKey string) string {
 
 func workerSystem(agentKey, proxyAddr, caCert, dataDir, runDir string) string {
 	body := renderSystem(agentKey, phaseDefaultTmpl(agentKey), WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+	if agentKey == PhaseRecon {
+		body += reconAssetWritebackBlock
+	}
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.

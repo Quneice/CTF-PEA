@@ -121,6 +121,69 @@ func TestReconSyncOnce(t *testing.T) {
 	}
 }
 
+func TestReconSyncAutoIngestsAssets(t *testing.T) {
+	s, _ := reconSyncTestServer(t)
+	jobs := []map[string]any{
+		{
+			"id": "p1", "tool_id": "pentest.scan.port-scan", "status": "success",
+			"params": map[string]any{"target": "10.99.88.77"},
+			"data": map[string]any{"total": 2.0, "ports": []any{
+				map[string]any{"target": "10.99.88.77", "port": 22.0, "line": "[*] 10.99.88.77:22 ssh [Product:OpenSSH]"},
+				map[string]any{"target": "10.99.88.77", "port": 8080.0, "line": "[*] http://10.99.88.77:8080 http [Product:nginx]"},
+			}},
+			"created_at": "2026-12-10T08:00:00Z",
+		},
+		{
+			"id": "d1", "tool_id": "pentest.scan.dir-enum", "status": "success",
+			"params": map[string]any{"target_url": "http://10.99.88.77:8080"},
+			"data": map[string]any{"total": 1.0, "rows": []any{
+				map[string]any{"path": "/admin", "status": 200.0},
+			}},
+			"created_at": "2026-12-10T08:01:00Z",
+		},
+		{
+			"id": "s1", "tool_id": "pentest.scan.subdomain-enum", "status": "success",
+			"params": map[string]any{"target": "example.test"},
+			"data": map[string]any{"total_rows": 1.0, "rows": []any{
+				map[string]any{"subdomain": "api.example.test", "ip": "10.99.88.77", "alive": true, "title": "API"},
+			}},
+			"created_at": "2026-12-10T08:02:00Z",
+		},
+	}
+	upstream := reconFakeSidecar(t, jobs, http.StatusOK)
+	defer upstream.Close()
+	if err := s.SetPentestTools(upstream.URL, "admin-tok", "mcp-tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconSyncOnce(); err != nil {
+		t.Fatalf("reconSyncOnce: %v", err)
+	}
+
+	var openPorts string
+	var ipID int64
+	if err := s.m.pg.QueryRow(`SELECT id, COALESCE(open_ports,'[]') FROM assets WHERE type='ip' AND ip='10.99.88.77'`).
+		Scan(&ipID, &openPorts); err != nil {
+		t.Fatalf("port-scan did not create the IP asset: %v", err)
+	}
+	if !strings.Contains(openPorts, `"port":22`) || !strings.Contains(openPorts, `"port":8080`) {
+		t.Fatalf("IP open_ports = %s, want ports 22 and 8080", openPorts)
+	}
+
+	var n int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='service' AND url='http://10.99.88.77:8080'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("HTTP service count = %d err=%v, want 1", n, err)
+	}
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='service' AND service_name='ssh' AND port=22`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("SSH service count = %d err=%v, want 1", n, err)
+	}
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='endpoint' AND url='http://10.99.88.77:8080/admin'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("dir-enum endpoint count = %d err=%v, want 1", n, err)
+	}
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='subdomain' AND domain='api.example.test'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("subdomain count = %d err=%v, want 1", n, err)
+	}
+}
+
 func TestReconSyncOnceServerError(t *testing.T) {
 	s, rs := reconSyncTestServer(t)
 	upstream := reconFakeSidecar(t, nil, http.StatusInternalServerError)
