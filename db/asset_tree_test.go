@@ -218,6 +218,66 @@ func TestBuildAssetTreeNestsInternalNetworkUnderPivotEntry(t *testing.T) {
 	}
 }
 
+func TestBuildAssetTreePivotLabelCountsMultipleSegments(t *testing.T) {
+	d := openNetworkTestDB(t)
+	as := d.Assets()
+	entryID, err := as.UpsertIP(UpsertIPReq{IP: "198.51.100.7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg1, err := as.Network().UpsertSegment(SegmentReq{CIDR: "172.19.0.0/24", Label: "子网一", Layer: "internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg2, err := as.Network().UpsertSegment(SegmentReq{CIDR: "172.20.0.0/24", Label: "子网二", Layer: "internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip1, err := as.UpsertIP(UpsertIPReq{IP: "172.19.0.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip2, err := as.UpsertIP(UpsertIPReq{IP: "172.20.0.3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("pivot multi segment", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pivotID, err := as.Network().CreatePivot(PivotReq{
+		TaskID: task.ID, EntryAssetID: &entryID, Kind: "tunnel",
+		TargetCIDR: "172.19.0.0/24", TargetSegmentID: &seg1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Network().SetAssetNetwork(ip1, &seg1, &pivotID); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Network().SetAssetNetwork(ip2, &seg2, &pivotID); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := d.BuildAssetTree("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]AssetTreeNode{}
+	for _, n := range tree.Nodes {
+		byKey[n.Key] = n
+	}
+	pivotKey := "p:" + strconv.FormatInt(pivotID, 10)
+	if got := byKey[pivotKey].Label; got != "内网 · 2 个网段" {
+		t.Fatalf("multi-segment pivot label = %q", got)
+	}
+	for _, id := range []int64{ip1, ip2} {
+		if got := byKey[assetKey(id)].Parent; got != pivotKey {
+			t.Fatalf("internal ip %d parent = %q, want %q", id, got, pivotKey)
+		}
+	}
+}
+
 func treeHasAncestor(byKey map[string]AssetTreeNode, key, want string) bool {
 	seen := map[string]bool{}
 	for k := key; k != "" && !seen[k]; k = byKey[k].Parent {

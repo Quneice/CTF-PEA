@@ -396,6 +396,7 @@ ORDER BY p.id`)
 		return nil, err
 	}
 
+	linkedSegments := map[string]map[int64]bool{}
 	for id, meta := range metaByID {
 		key := assetKey(id)
 		if parentOf[key] != "" {
@@ -419,6 +420,25 @@ ORDER BY p.id`)
 		parentOf[key] = target
 		if n := nodes[key]; n != nil {
 			n.Parent = target
+		}
+		if meta.segmentID > 0 {
+			if linkedSegments[target] == nil {
+				linkedSegments[target] = map[int64]bool{}
+			}
+			linkedSegments[target][meta.segmentID] = true
+		}
+	}
+	// 一条隧道可能带出多个子网(跳板登记的目标网段只是其一)。这时不能把
+	// 单一段名/网段当作下拉标题,改为按实际归组的网段数展示。
+	for key, segs := range linkedSegments {
+		if len(segs) <= 1 {
+			continue
+		}
+		pn := out[key]
+		pn.Label = fmt.Sprintf("内网 · %d 个网段", len(segs))
+		out[key] = pn
+		if n := nodes[key]; n != nil {
+			n.Label = pn.Label
 		}
 	}
 	return out, nil
