@@ -735,6 +735,11 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// 各阶段（见 toolcatalog.go 的阶段矩阵），这里给出完整集合供绑定与 seed。
 		t.registerNetworkSegment(), t.registerPivot(), t.closePivot(),
 		t.upsertHostAccess(), t.listNetworkMap(), t.linkNetworkPath(),
+		// 资产模型 v2 只读视图：360、状态、分类、路径、凭据、权限、据点、时间线、情报。
+		t.getAsset360Tool(), t.listAssetStatusTool(), t.listStatusEventsTool(),
+		t.listAssetCategoriesTool(), t.listAccessPathsTool(), t.listAccessPathEventsTool(),
+		t.listAssetCredentialsTool(), t.listAssetPrivilegesTool(), t.listAssetFootholdsTool(),
+		t.listAttackStepsTool(), t.listAssetIntelTool(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}

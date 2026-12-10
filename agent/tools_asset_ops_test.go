@@ -118,3 +118,76 @@ ORDER BY id DESC LIMIT 1`).Scan(&account, &secret, &source); err != nil {
 		t.Fatalf("credential = %q/%q/%q", account, secret, source)
 	}
 }
+
+func TestAssetOpsReadToolsRegistered(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	as := d.Assets()
+
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(as, d.Companies())
+	names := map[string]bool{}
+	for _, tool := range ts.WorkerTools() {
+		names[tool.Name()] = true
+	}
+	for _, want := range []string{
+		"get_asset_360", "list_asset_status", "list_status_events", "list_asset_categories",
+		"list_access_paths", "list_access_path_events", "list_asset_credentials",
+		"list_asset_privileges", "list_asset_footholds", "list_attack_steps", "list_asset_intel",
+	} {
+		if !names[want] {
+			t.Fatalf("WorkerTools missing %s", want)
+		}
+	}
+
+	task, err := d.CreateTask("asset-ops-tools", "read tools", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	assetID, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: "ops-tools.example.test", TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = as.DeleteByIDs([]int64{assetID})
+	})
+	if err := as.UpsertAssetStatus(db.AssetStatusInput{
+		AssetID: assetID, OnlineStatus: "online", ActivityLevel: "high", ActivityScore: 66,
+	}); err != nil {
+		t.Fatalf("upsert status: %v", err)
+	}
+	if _, err := as.UpsertAssetAccessPath(db.AssetAccessPathInput{
+		TaskID: task.ID, Name: "ops-tools-path", PathType: "vpn", TargetAssetID: assetID,
+		Status: "available", Availability: "available",
+	}); err != nil {
+		t.Fatalf("upsert path: %v", err)
+	}
+
+	paths := callReadJSON(t, ts.listAccessPathsTool(), fmt.Sprintf(`{"task_id":%d}`, task.ID))
+	pathsOut, ok := paths.(map[string]any)
+	if !ok {
+		t.Fatalf("list_access_paths result = %T", paths)
+	}
+	rows, _ := pathsOut["access_paths"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("access_paths = %v", pathsOut["access_paths"])
+	}
+	if row, _ := rows[0].(map[string]any); row["name"] != "ops-tools-path" {
+		t.Fatalf("access path row = %v", rows[0])
+	}
+
+	got := callReadJSON(t, ts.getAsset360Tool(), fmt.Sprintf(`{"id":%d}`, assetID))
+	view, ok := got.(map[string]any)
+	if !ok {
+		t.Fatalf("get_asset_360 result = %T", got)
+	}
+	asset, _ := view["asset"].(map[string]any)
+	if asset == nil || asset["id"] != float64(assetID) {
+		t.Fatalf("360 asset = %v", view["asset"])
+	}
+	status, _ := view["status"].(map[string]any)
+	if status == nil || status["online_status"] != "online" {
+		t.Fatalf("360 status = %v", view["status"])
+	}
+}
