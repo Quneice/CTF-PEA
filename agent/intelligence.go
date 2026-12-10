@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 
-	"github.com/Quneice/CTF-PEA/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 // Missing host/setting means off. Rechecked on every write for running sessions.
@@ -46,8 +47,80 @@ func (t *ToolSet) saveIntelligence(ctx context.Context, nodeID int64, in db.Inte
 	id, err := IntelligenceRecord(ctx, taskID, nodeID, t.worker, in)
 	if err == nil {
 		t.writes.Intelligence++
+		t.mirrorIntelligence(taskID, in)
 	}
 	return id, err
+}
+
+// mirrorIntelligence dual-writes credentials and intel items into the normalized
+// asset-ops tables. A mirror failure is logged but never fails the legacy write.
+func (t *ToolSet) mirrorIntelligence(taskID int64, in db.IntelligenceInput) {
+	if t.as == nil || taskID <= 0 {
+		return
+	}
+	targetAssetID := int64(0)
+	if len(in.AssetIDs) > 0 {
+		targetAssetID = in.AssetIDs[0]
+	}
+	switch in.Kind {
+	case "credential":
+		var fields map[string]any
+		_ = json.Unmarshal([]byte(in.Content), &fields)
+		account := intelField(fields, "username", "user", "account", "login")
+		secret := intelField(fields, "password", "pass", "secret", "token", "hash")
+		domain := intelField(fields, "domain", "host", "target")
+		credType := intelField(fields, "type")
+		if credType == "" {
+			if intelField(fields, "token") != "" {
+				credType = "token"
+			} else if intelField(fields, "hash") != "" {
+				credType = "hash"
+			} else {
+				credType = "password"
+			}
+		}
+		if secret == "" {
+			secret = in.Content
+		}
+		status := "unknown"
+		switch in.Status {
+		case "verified":
+			status = "valid"
+		case "invalid":
+			status = "invalid"
+		}
+		if _, err := t.as.UpsertAssetCredential(db.AssetCredentialInput{
+			FirstTaskID: taskID, CredentialType: credType, Account: account, Domain: domain,
+			SecretValue: secret, SecretExtra: in.Content, TargetAssetID: targetAssetID,
+			Source: "intelligence", Status: status, Notes: in.Title,
+		}); err != nil {
+			log.Printf("[asset-ops] mirror intelligence credential failed: %v", err)
+		}
+	case "lead", "sensitive_data":
+		attributes, _ := json.Marshal(map[string]any{
+			"evidence": in.Evidence, "confidence": in.Confidence,
+		})
+		confidence := 1.0
+		if in.Confidence == "inferred" {
+			confidence = 0.6
+		}
+		if _, err := t.as.RecordAssetIntelItem(db.AssetIntelItemInput{
+			TaskID: taskID, IntelType: in.Kind, Title: in.Title, Value: in.Content,
+			Attributes: string(attributes), Source: "intelligence", Confidence: confidence,
+			Sensitivity: "medium", RelatedAssetID: targetAssetID, Status: in.Status,
+		}); err != nil {
+			log.Printf("[asset-ops] mirror intelligence item failed: %v", err)
+		}
+	}
+}
+
+func intelField(fields map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := fields[key].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
 }
 func (t *ToolSet) recordIntelligence() actool.CoreTool {
 	return writeTool("record_intelligence", "记录当前任务实际获取的凭据、重要线索或敏感数据。任务和执行来源由系统绑定；凭据发现不等于验证成功。重复记录会去重。已有 insert_assets.auth 自动登记凭据，无需重复调用。", intelligenceSchema(), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
