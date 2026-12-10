@@ -172,6 +172,9 @@ type FindingFilter struct {
 	// AssetScope 是资产树的节点 key(a:<id> / c:<id> / r:<domain> / __none__),
 	// 选中一个节点等于选中它的整棵子树。空 = 不按资产筛选。
 	AssetScope string
+	// CompanyID 按“漏洞关联资产所属公司”筛选(0 = 不过滤)。未关联资产的
+	// 发现不属于任何公司,不会出现在公司筛选结果里。
+	CompanyID int64
 
 	// 下面三个由 applyAssetScope 从 AssetScope 解析而来,调用方不用设置。
 	assetIDs  []int64 // 子树里所有资产 id
@@ -249,6 +252,14 @@ func (f FindingFilter) where() (string, []any) {
 		// SQLite 版:@> ANY(...) → json_each 与入参数组求交集
 		conds = append(conds, fmt.Sprintf(
 			"EXISTS (SELECT 1 FROM json_each(f.asset_ids) je WHERE je.value IN (SELECT CAST(jv.value AS INTEGER) FROM json_each(?%d) jv))", len(args)))
+	}
+	if f.CompanyID > 0 {
+		args = append(args, f.CompanyID)
+		conds = append(conds, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM json_each(COALESCE(f.asset_ids, '[]')) je
+			JOIN assets a ON a.id = CAST(je.value AS INTEGER)
+			WHERE a.company_id = ?%d
+		)`, len(args)))
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)

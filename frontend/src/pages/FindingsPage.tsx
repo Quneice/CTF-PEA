@@ -60,6 +60,8 @@ export default function FindingsPage() {
     severityFilter,
     statusFilter,
     vulnclassFilter,
+    companyFilter,
+    companies,
     query,
     dateFrom,
     dateTo,
@@ -104,6 +106,8 @@ export default function FindingsPage() {
     setSeverityFilter,
     setStatusFilter,
     setVulnclassFilter,
+    setCompanyFilter,
+    loadCompanies,
     setQuery,
     setDateRange,
     setAssetScope,
@@ -167,6 +171,7 @@ export default function FindingsPage() {
   useEffect(() => {
     void loadStats();
     void loadActive();
+    void loadCompanies();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -368,7 +373,8 @@ export default function FindingsPage() {
   );
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col gap-2 p-2">
+    <div className="flex h-full min-h-0 w-full flex-col gap-2 overflow-hidden p-2">
+      <div className="flex shrink-0 flex-col gap-2">
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
         <div className="flex items-center gap-2">
           {activeRetests.length > 0 && (
@@ -395,12 +401,15 @@ export default function FindingsPage() {
         status={statusFilter}
         vulnclass={vulnclassFilter}
         vulnclasses={stats?.vulnclasses ?? []}
+        company={companyFilter}
+        companies={companies}
         query={query}
         dateFrom={dateFrom}
         dateTo={dateTo}
         onSeverity={(v) => applyFilter(() => setSeverityFilter(v))}
         onStatus={(v) => applyFilter(() => setStatusFilter(v))}
         onVulnclass={(v) => applyFilter(() => setVulnclassFilter(v))}
+        onCompany={(v) => applyFilter(() => setCompanyFilter(v))}
         onQuery={setQuery}
         onDateRange={(from, to) => applyFilter(() => setDateRange(from, to))}
         onSearch={() => refreshView()}
@@ -449,7 +458,10 @@ export default function FindingsPage() {
       {(error || groupsError || assetTreeError) && (
         <p className="text-sm text-red-500">{error ?? groupsError ?? assetTreeError}</p>
       )}
+      </div>
 
+      {/* 视图内容独立滚动:列表/分组/资产树不会互相覆盖或撑出页面 */}
+      <div className="min-h-0 flex-1 overflow-auto pr-1">
       {/* 列表视图 */}
       {view === 'list' &&
         (loading && items.length === 0 ? (
@@ -593,6 +605,7 @@ export default function FindingsPage() {
           </div>
         </div>
       )}
+      </div>
 
       {/* 复测抽屉:复用 T4 RetestsPanel(历史 + 发起复测) */}
       <Drawer

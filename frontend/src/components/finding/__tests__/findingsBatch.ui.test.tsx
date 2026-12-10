@@ -100,4 +100,24 @@ describe("FindingsFilter vulnclass", () => {
     fireEvent.change(screen.getByLabelText("漏洞类型"), { target: { value: "rce" } });
     expect(onVulnclass).toHaveBeenCalledWith("rce");
   });
+
+  it("renders the company filter and reports the selected company id", () => {
+    const onCompany = vi.fn();
+    render(
+      <FindingsFilter
+        severity=""
+        status=""
+        company={0}
+        companies={[{ id: 1, name: "甲公司" }, { id: 2, name: "乙公司" }]}
+        query=""
+        onSeverity={() => {}}
+        onStatus={() => {}}
+        onCompany={onCompany}
+        onQuery={() => {}}
+        onSearch={() => {}}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("所属公司"), { target: { value: "2" } });
+    expect(onCompany).toHaveBeenCalledWith(2);
+  });
 });

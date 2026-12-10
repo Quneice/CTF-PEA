@@ -35,6 +35,8 @@ beforeEach(() => {
     severityFilter: "",
     statusFilter: "",
     vulnclassFilter: "",
+    companyFilter: 0,
+    companies: [],
     query: "",
     dateFrom: "",
     dateTo: "",
@@ -72,14 +74,28 @@ describe("useFindingsStore.load", () => {
   it("筛选条件拼进查询串(空值省略)", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { items: [], total: 0, page: 1, page_size: 20 }));
     useFindingsStore.setState({
-      severityFilter: "high", statusFilter: "confirmed", vulnclassFilter: "sql-injection", query: "注入",
+      severityFilter: "high", statusFilter: "confirmed", vulnclassFilter: "sql-injection",
+      companyFilter: 7, query: "注入",
     });
     await useFindingsStore.getState().load();
     const url = lastUrl();
     expect(url).toContain("severity=high");
     expect(url).toContain("status=confirmed");
     expect(url).toContain("vulnclass=sql-injection");
+    expect(url).toContain("company_id=7");
     expect(url).toContain("q=" + encodeURIComponent("注入"));
+  });
+
+  it("loadCompanies 拉公司下拉选项(GET /api/companies 裸数组)", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, [
+      { id: 1, name: "甲公司" },
+      { id: 2, name: "" },
+    ]));
+    await useFindingsStore.getState().loadCompanies();
+    expect(useFindingsStore.getState().companies).toEqual([
+      { id: 1, name: "甲公司" },
+      { id: 2, name: "#2" },
+    ]);
   });
 
   it("fetchFilteredIds 解析当前筛选下的全部漏洞 id,含资产树范围", async () => {
