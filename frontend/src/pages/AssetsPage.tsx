@@ -176,8 +176,8 @@ export default function AssetsPage() {
   };
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-slate-500 dark:text-slate-400">
           共 <span className="tabular-nums">{totalAssets}</span> 项资产 · {st.companies.length} 家公司
         </p>
@@ -270,7 +270,9 @@ export default function AssetsPage() {
         </div>
       )}
 
-      <Tabs tabs={tabs} active={tab} onChange={handleTab} />
+      <div className="shrink-0">
+        <Tabs tabs={tabs} active={tab} onChange={handleTab} />
+      </div>
 
       {!isCompanyTab && (
         <AssetFilterBar
@@ -285,7 +287,7 @@ export default function AssetsPage() {
       )}
 
       {isCompanyTab ? (
-        <section className="flex flex-col gap-3">
+        <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto">
           {st.companiesError && (
             <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-400">
               公司列表加载失败:{st.companiesError}(已保留上次结果,可重试)
@@ -316,7 +318,7 @@ export default function AssetsPage() {
           )}
         </section>
       ) : (
-        <section className="flex min-h-0 flex-col gap-3">
+        <section className="flex min-h-0 flex-1 flex-col gap-3">
           <div className="shrink-0">
             <DslSearch value={st.dsl} onChange={st.setDsl} onRun={() => void st.runSearch()} />
           </div>
