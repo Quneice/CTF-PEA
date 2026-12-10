@@ -131,6 +131,95 @@ WHERE id = ?5`, parent, in.Name, in.Description, in.SortOrder, id); err != nil {
 	return id, nil
 }
 
+// AssetCategorySuggestion is one AI-proposed classification awaiting review.
+type AssetCategorySuggestion struct {
+	ID         int64   `json:"id"`
+	AssetID    int64   `json:"asset_id"`
+	CategoryID int64   `json:"category_id"`
+	Confidence float64 `json:"confidence"`
+	Reason     string  `json:"reason,omitempty"`
+	Source     string  `json:"source,omitempty"`
+	Status     string  `json:"status"`
+}
+
+// AddAssetCategorySuggestion records a pending suggestion without touching
+// asset_category_links, so human categories are never overwritten.
+func (s *AssetStore) AddAssetCategorySuggestion(in AssetCategorySuggestion) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("asset store unavailable")
+	}
+	if in.AssetID <= 0 || in.CategoryID <= 0 {
+		return 0, fmt.Errorf("asset id and category id are required")
+	}
+	status := defaultString(in.Status, "pending")
+	source := defaultString(in.Source, "ai")
+	res, err := s.db.Exec(`
+INSERT OR IGNORE INTO asset_category_suggestions(asset_id, category_id, confidence, reason, source, status)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)`, in.AssetID, in.CategoryID, in.Confidence, in.Reason, source, status)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return res.LastInsertId()
+	}
+	var id int64
+	if err := s.db.QueryRow(`
+SELECT id FROM asset_category_suggestions
+WHERE asset_id=?1 AND category_id=?2 AND status=?3
+ORDER BY id DESC LIMIT 1`, in.AssetID, in.CategoryID, status).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// ListAssetCategorySuggestions returns suggestions for one asset, newest first.
+func (s *AssetStore) ListAssetCategorySuggestions(assetID int64, status string) ([]AssetCategorySuggestion, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	q := `SELECT id, asset_id, category_id, confidence, reason, source, status
+FROM asset_category_suggestions WHERE asset_id=?1`
+	args := []any{assetID}
+	if status != "" {
+		q += " AND status=?2"
+		args = append(args, status)
+	}
+	q += " ORDER BY id DESC"
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetCategorySuggestion{}
+	for rows.Next() {
+		var x AssetCategorySuggestion
+		if err := rows.Scan(&x.ID, &x.AssetID, &x.CategoryID, &x.Confidence, &x.Reason, &x.Source, &x.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// UnclassifiedAssets lists assets with no category link, oldest first.
+func (s *AssetStore) UnclassifiedAssets(limit int) ([]*Asset, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.Query(assetSelectCols+`
+WHERE NOT EXISTS (SELECT 1 FROM asset_category_links l WHERE l.asset_id = assets.id)
+ORDER BY id
+LIMIT ?1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAssets(rows)
+}
+
 // SetAssetCategories replaces an asset's category links and mirrors the first
 // category into assets.primary_category_id for cheap list filtering.
 func (s *AssetStore) SetAssetCategories(assetID int64, categoryIDs []int64) error {

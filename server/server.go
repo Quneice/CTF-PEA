@@ -1003,6 +1003,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
 	mux.HandleFunc("GET /api/assets/tree", s.assetTree)
 	mux.HandleFunc("GET /api/assets/{id}", s.getAsset)
+	mux.HandleFunc("POST /api/assets/auto-classify", s.startAssetAutoClassify)
 	mux.HandleFunc("GET /api/assets/{id}/360", s.getAsset360)
 	mux.HandleFunc("GET /api/assets/{id}/status", s.getAssetStatus)
 	mux.HandleFunc("PUT /api/assets/{id}/status", s.putAssetStatus)

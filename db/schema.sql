@@ -1771,6 +1771,17 @@ CREATE TABLE IF NOT EXISTS asset_category_links (
     created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (asset_id, category_id)
 );
+CREATE TABLE IF NOT EXISTS asset_category_suggestions (
+    id          INTEGER PRIMARY KEY,
+    asset_id    INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES asset_categories(id) ON DELETE CASCADE,
+    confidence  REAL NOT NULL DEFAULT 0,
+    reason      TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'ai',
+    status      TEXT NOT NULL DEFAULT 'pending',
+    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS asset_tags (
     id          INTEGER PRIMARY KEY,
     company_id  INTEGER REFERENCES companies(id) ON DELETE CASCADE,
@@ -1832,6 +1843,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_categories_company_code
     ON asset_categories(COALESCE(company_id,0), code) WHERE code <> '';
 CREATE INDEX IF NOT EXISTS idx_asset_categories_parent ON asset_categories(parent_id);
 CREATE INDEX IF NOT EXISTS idx_asset_category_links_category ON asset_category_links(category_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_category_suggestions_pending
+    ON asset_category_suggestions(asset_id, category_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_asset_category_suggestions_asset
+    ON asset_category_suggestions(asset_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_tags_company_category_name
     ON asset_tags(COALESCE(company_id,0), category, name) WHERE name <> '';
 CREATE INDEX IF NOT EXISTS idx_asset_tag_links_tag ON asset_tag_links(tag_id);
