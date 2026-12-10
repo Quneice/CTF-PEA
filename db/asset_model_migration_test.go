@@ -133,3 +133,78 @@ func TestEnsureAssetModelV2_DetailTablesAndProjectionColumns(t *testing.T) {
 		t.Fatalf("second ensureAssetModelV2 must be idempotent: %v", err)
 	}
 }
+
+func TestEnsureAssetModelV2_StatusCategoryDnsTlsTables(t *testing.T) {
+	d := openAssetModelTestDB(t)
+	ctx := context.Background()
+
+	tables := []string{
+		"asset_status",
+		"asset_status_events",
+		"asset_categories",
+		"asset_category_links",
+		"asset_tags",
+		"asset_tag_links",
+		"asset_dns_records",
+		"asset_tls_certificates",
+		"asset_tls_links",
+		"network_zones",
+	}
+	for _, table := range tables {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1`, table,
+		).Scan(&n); err != nil {
+			t.Fatalf("query sqlite_master(%s): %v", table, err)
+		}
+		if n != 1 {
+			t.Fatalf("table %s missing", table)
+		}
+	}
+
+	cols := []struct{ table, name string }{
+		{"network_segments", "zone_id"},
+		{"task_asset_links", "network_position"},
+		{"task_asset_links", "access_path_id"},
+		{"task_asset_links", "engagement_state"},
+		{"task_asset_links", "first_seen_at"},
+		{"task_asset_links", "last_seen_at"},
+	}
+	for _, c := range cols {
+		var n int
+		query := "SELECT count(*) FROM pragma_table_info('" + c.table + "') WHERE name=?1"
+		if err := d.QueryRowContext(ctx, query, c.name).Scan(&n); err != nil {
+			t.Fatalf("query %s.%s: %v", c.table, c.name, err)
+		}
+		if n != 1 {
+			t.Fatalf("%s.%s missing", c.table, c.name)
+		}
+	}
+
+	var pkCount int
+	if err := d.QueryRowContext(ctx,
+		`SELECT count(*) FROM pragma_table_info('asset_category_links') WHERE pk > 0`,
+	).Scan(&pkCount); err != nil {
+		t.Fatalf("query asset_category_links pk: %v", err)
+	}
+	if pkCount != 2 {
+		t.Fatalf("asset_category_links must have a composite primary key, got %d pk columns", pkCount)
+	}
+
+	var idxCount int
+	if err := d.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='uq_asset_dns_current'`,
+	).Scan(&idxCount); err != nil {
+		t.Fatalf("query uq_asset_dns_current: %v", err)
+	}
+	if idxCount != 1 {
+		t.Fatalf("asset_dns_records current-record unique index missing")
+	}
+
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("first ensureAssetModelV2 after Open: %v", err)
+	}
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("second ensureAssetModelV2 must be idempotent: %v", err)
+	}
+}

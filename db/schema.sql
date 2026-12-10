@@ -509,13 +509,18 @@ CREATE INDEX IF NOT EXISTS idx_task_relations_source ON task_relations(source_ta
 
 -- 任务/资产来源记录(补充 legacy task_ids 关联;同步触发器见 assets 后)。
 CREATE TABLE IF NOT EXISTS task_asset_links (
-    task_id        INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    asset_id       INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-    source         TEXT NOT NULL DEFAULT 'system',
-    source_summary TEXT NOT NULL DEFAULT '',
-    source_node_id INTEGER REFERENCES exploration_nodes(id) ON DELETE SET NULL,
-    created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    task_id          INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id         INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    source           TEXT NOT NULL DEFAULT 'system',
+    source_summary   TEXT NOT NULL DEFAULT '',
+    source_node_id   INTEGER REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    network_position TEXT NOT NULL DEFAULT 'unknown',
+    access_path_id   INTEGER NOT NULL DEFAULT 0,
+    engagement_state TEXT NOT NULL DEFAULT 'discovered',
+    first_seen_at    TIMESTAMP,
+    last_seen_at     TIMESTAMP,
+    created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (task_id, asset_id)
 );
 CREATE INDEX IF NOT EXISTS idx_task_asset_links_asset ON task_asset_links(asset_id, task_id);
@@ -1426,6 +1431,7 @@ CREATE TABLE IF NOT EXISTS network_segments (
     label          TEXT NOT NULL DEFAULT '',
     layer          TEXT NOT NULL DEFAULT 'internal'
                    CHECK (layer IN ('internet','boundary','internal')),
+    zone_id        INTEGER NOT NULL DEFAULT 0,
     parent_id      INTEGER REFERENCES network_segments(id) ON DELETE SET NULL,
     source_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
     source         TEXT NOT NULL DEFAULT '',
@@ -1693,3 +1699,138 @@ CREATE INDEX IF NOT EXISTS idx_asset_apps_name ON asset_apps(app_name);
 -- assets 新列的索引只由 ensureAssetModelV2 在补列后创建:
 -- 老库 applySchema 时 assets 还没有 detail_kind/online_status/network_position,
 -- 在这里建条件索引会让启动直接报 "no such column"。与 ensureAssetImportColumns 同一规则。
+
+-- =====================================================================
+-- K. 资产模型 v2：状态/分类/标签/DNS/TLS/网络域
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS network_zones (
+    id               INTEGER PRIMARY KEY,
+    company_id       INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+    name             TEXT NOT NULL DEFAULT '',
+    zone_type        TEXT NOT NULL DEFAULT 'other',
+    network_position TEXT NOT NULL DEFAULT 'unknown',
+    env              TEXT NOT NULL DEFAULT 'unknown',
+    risk_level       INTEGER NOT NULL DEFAULT 3,
+    description      TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS asset_status (
+    asset_id             INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    online_status        TEXT NOT NULL DEFAULT 'unknown',
+    activity_level       TEXT NOT NULL DEFAULT 'unknown',
+    activity_score       REAL NOT NULL DEFAULT 0,
+    activity_window_days INTEGER NOT NULL DEFAULT 30,
+    check_method         TEXT NOT NULL DEFAULT '',
+    response_time_ms     INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_online_at       TIMESTAMP,
+    last_offline_at      TIMESTAMP,
+    last_checked_at      TIMESTAMP,
+    detail               TEXT NOT NULL DEFAULT '{}',
+    created_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS asset_status_events (
+    id         INTEGER PRIMARY KEY,
+    asset_id   INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL DEFAULT '',
+    old_value  TEXT NOT NULL DEFAULT '{}',
+    new_value  TEXT NOT NULL DEFAULT '{}',
+    source     TEXT NOT NULL DEFAULT '',
+    checked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    detail     TEXT NOT NULL DEFAULT '{}',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS asset_categories (
+    id            INTEGER PRIMARY KEY,
+    company_id    INTEGER REFERENCES companies(id) ON DELETE CASCADE,
+    parent_id     INTEGER REFERENCES asset_categories(id) ON DELETE SET NULL,
+    code          TEXT NOT NULL DEFAULT '',
+    name          TEXT NOT NULL DEFAULT '',
+    category_type TEXT NOT NULL DEFAULT 'business_system',
+    description   TEXT NOT NULL DEFAULT '',
+    sort_order    INTEGER NOT NULL DEFAULT 0,
+    enabled       INTEGER NOT NULL DEFAULT 1,
+    created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS asset_category_links (
+    asset_id    INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES asset_categories(id) ON DELETE CASCADE,
+    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (asset_id, category_id)
+);
+CREATE TABLE IF NOT EXISTS asset_tags (
+    id          INTEGER PRIMARY KEY,
+    company_id  INTEGER REFERENCES companies(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL DEFAULT '',
+    category    TEXT NOT NULL DEFAULT 'custom',
+    color       TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS asset_tag_links (
+    asset_id   INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    tag_id     INTEGER NOT NULL REFERENCES asset_tags(id) ON DELETE CASCADE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (asset_id, tag_id)
+);
+CREATE TABLE IF NOT EXISTS asset_dns_records (
+    id                   INTEGER PRIMARY KEY,
+    asset_id             INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    record_type          TEXT NOT NULL DEFAULT '',
+    value                TEXT NOT NULL DEFAULT '',
+    priority             INTEGER NOT NULL DEFAULT 0,
+    ttl                  INTEGER NOT NULL DEFAULT 0,
+    resolved_ip_asset_id INTEGER REFERENCES assets(id) ON DELETE SET NULL,
+    source               TEXT NOT NULL DEFAULT '',
+    is_current           INTEGER NOT NULL DEFAULT 1,
+    first_seen           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS asset_tls_certificates (
+    id         INTEGER PRIMARY KEY,
+    company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+    sha256     TEXT NOT NULL DEFAULT '',
+    subject    TEXT NOT NULL DEFAULT '',
+    issuer     TEXT NOT NULL DEFAULT '',
+    serial     TEXT NOT NULL DEFAULT '',
+    san        TEXT NOT NULL DEFAULT '[]',
+    not_before TIMESTAMP,
+    not_after  TIMESTAMP,
+    raw        TEXT NOT NULL DEFAULT '{}',
+    first_seen TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS asset_tls_links (
+    asset_id   INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    cert_id    INTEGER NOT NULL REFERENCES asset_tls_certificates(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL DEFAULT 'served',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (asset_id, cert_id, role)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_network_zones_company_name
+    ON network_zones(COALESCE(company_id,0), name) WHERE name <> '';
+CREATE INDEX IF NOT EXISTS idx_asset_status_online ON asset_status(online_status);
+CREATE INDEX IF NOT EXISTS idx_asset_status_checked ON asset_status(last_checked_at DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_status_events_asset ON asset_status_events(asset_id, checked_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_categories_company_code
+    ON asset_categories(COALESCE(company_id,0), code) WHERE code <> '';
+CREATE INDEX IF NOT EXISTS idx_asset_categories_parent ON asset_categories(parent_id);
+CREATE INDEX IF NOT EXISTS idx_asset_category_links_category ON asset_category_links(category_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_tags_company_category_name
+    ON asset_tags(COALESCE(company_id,0), category, name) WHERE name <> '';
+CREATE INDEX IF NOT EXISTS idx_asset_tag_links_tag ON asset_tag_links(tag_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_dns_current
+    ON asset_dns_records(asset_id, record_type, value, priority) WHERE is_current = 1;
+CREATE INDEX IF NOT EXISTS idx_asset_dns_asset ON asset_dns_records(asset_id, record_type);
+CREATE INDEX IF NOT EXISTS idx_asset_dns_resolved ON asset_dns_records(resolved_ip_asset_id)
+    WHERE resolved_ip_asset_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_tls_company_sha
+    ON asset_tls_certificates(COALESCE(company_id,0), sha256) WHERE sha256 <> '';
+CREATE INDEX IF NOT EXISTS idx_asset_tls_not_after ON asset_tls_certificates(not_after);
+CREATE INDEX IF NOT EXISTS idx_asset_tls_links_cert ON asset_tls_links(cert_id);
