@@ -228,6 +228,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	agent.ReconContextProvider = s.reconContextBlock
 	// 资产状态/分类/路径/权限 → 任务提示词 asset-ops-context 注入（见 asset_ops_context.go）。
 	agent.AssetOpsContextProvider = s.assetOpsContextBlock
+	// 资产模型 v2 回填：后台可恢复执行，不阻塞启动（见 asset_model_backfill.go）。
+	s.startAssetModelBackfills()
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
