@@ -106,6 +106,8 @@ function TreeRow({
   ]
     .filter(Boolean)
     .join(" · ");
+  // 权限摘要与攻防计数同一行,避免行高/列内容错位变形。
+  const opsText = [privilegeLabel, ops].filter(Boolean).join(" · ");
   const network = node.networkPosition && node.networkPosition !== "unknown" ? node.networkPosition : "";
   const networkText = network === "internal" ? "内网" : network === "external" ? "外网" : network;
   const networkLabel = [networkText, node.pivotKind ? "跳板" : ""].filter(Boolean).join(" · ");
@@ -192,22 +194,16 @@ function TreeRow({
         </span>
       </td>
       <td className="px-2 py-1.5">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          {privilegeLabel ? (
-            <span
-              className="block truncate rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
-              title={privilegeLabel}
-            >
-              {privilegeLabel}
-            </span>
-          ) : null}
-          <span
-            className="block truncate text-[10px] tabular-nums text-slate-500 dark:text-slate-400"
-            title={ops || undefined}
-          >
-            {ops || (privilegeLabel ? "" : "—")}
-          </span>
-        </div>
+        <span
+          className={`block truncate text-[10px] tabular-nums ${
+            node.privilegeSummary
+              ? "font-medium text-amber-700 dark:text-amber-300"
+              : "text-slate-500 dark:text-slate-400"
+          }`}
+          title={opsText || undefined}
+        >
+          {opsText || "—"}
+        </span>
       </td>
       <td className="px-2 py-1.5">
         <span className="block truncate text-[10px] text-slate-400" title={node.lastSeen}>
