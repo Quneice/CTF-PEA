@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -217,5 +218,34 @@ func TestSetAssetStatusRejectsInvalidEnums(t *testing.T) {
 	}
 	if err := store.SetAssetStatus(AssetStatusInput{AssetID: id, OnlineStatus: "online", ActivityLevel: "high"}); err != nil {
 		t.Fatalf("valid status rejected: %v", err)
+	}
+}
+
+func TestRecordAssetProbeToleratesMalformedExtra(t *testing.T) {
+	d, store, _ := testSetup(t)
+	defer d.Close()
+	id, err := store.UpsertIP(UpsertIPReq{IP: "10.254.1.9"})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET extra='not-json{' WHERE id=?1`, id); err != nil {
+		t.Fatalf("poison extra: %v", err)
+	}
+	if err := store.RecordAssetProbe(id, AssetProbeInfo{
+		Status: "alive", Target: "10.254.1.9:22", Method: "tcp",
+		LatencyMS: 3, At: "2026-12-10T14:00:00Z",
+	}); err != nil {
+		t.Fatalf("probe with malformed extra: %v", err)
+	}
+	var extra string
+	if err := d.QueryRow(`SELECT CAST(extra AS TEXT) FROM assets WHERE id=?1`, id).Scan(&extra); err != nil {
+		t.Fatalf("load extra: %v", err)
+	}
+	var valid int
+	if err := d.QueryRow(`SELECT json_valid(?1)`, extra).Scan(&valid); err != nil || valid != 1 {
+		t.Fatalf("extra is not valid JSON: %q err=%v", extra, err)
+	}
+	if !strings.Contains(extra, `"probe"`) {
+		t.Fatalf("extra.probe missing: %s", extra)
 	}
 }

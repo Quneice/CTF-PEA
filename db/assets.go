@@ -535,7 +535,14 @@ func recordAssetProbeTx(tx *sql.Tx, id int64, p AssetProbeInfo, raw string) erro
     last_seen    = CASE WHEN ?2='alive' THEN CURRENT_TIMESTAMP ELSE last_seen END,
     status_code  = CASE WHEN ?4 > 0 THEN ?4 ELSE status_code END,
     updated_at   = CURRENT_TIMESTAMP,
-    extra        = json_set(json(COALESCE(NULLIF(extra,''),'{}')), '$.probe', json(?3))
+    extra        = CASE
+        WHEN json_valid(COALESCE(NULLIF(extra,''),'{}')) THEN
+            CASE WHEN json_type(COALESCE(NULLIF(extra,''),'{}')) = 'object'
+                 THEN json_set(COALESCE(NULLIF(extra,''),'{}'), '$.probe', json(?3))
+                 ELSE json_object('probe', json(?3))
+            END
+        ELSE json_object('probe', json(?3))
+    END
 WHERE id = ?1`
 	if _, err := tx.Exec(query, id, p.Status, raw, p.StatusCode); err != nil {
 		return err
