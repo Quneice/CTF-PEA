@@ -30,6 +30,10 @@ const CommandsPage = lazy(() => import('@/pages/CommandsPage'));
 const LlmRecordsPage = lazy(() => import('@/pages/LlmRecordsPage'));
 const SchedulesPage = lazy(() => import('@/pages/SchedulesPage'));
 const AssetsPage = lazy(() => import('@/pages/AssetsPage'));
+const AssetCategoriesPage = lazy(() => import('@/pages/AssetCategoriesPage'));
+const AccessPathsPage = lazy(() => import('@/pages/AccessPathsPage'));
+const AssetCredentialsPage = lazy(() => import('@/pages/AssetCredentialsPage'));
+const AssetOpsPage = lazy(() => import('@/pages/AssetOpsPage'));
 const SyncPage = lazy(() => import('@/pages/SyncPage'));
 const WorkspacePage = lazy(() => import('@/pages/WorkspacePage'));
 const AgentsPage = lazy(() => import('@/pages/AgentsPage'));
@@ -93,6 +97,10 @@ export default function AppRoutes() {
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/assets" element={<AssetsPage />} />
+        <Route path="/asset-categories" element={<AssetCategoriesPage />} />
+        <Route path="/access-paths" element={<AccessPathsPage />} />
+        <Route path="/asset-credentials" element={<AssetCredentialsPage />} />
+        <Route path="/asset-ops" element={<AssetOpsPage />} />
         <Route path="/recon" element={<ReconWorkbenchPage />} />
         <Route path="/traffic" element={<TrafficPage />} />
         <Route path="/http-intercept" element={<HttpInterceptPage />} />

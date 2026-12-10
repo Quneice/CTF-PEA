@@ -308,6 +308,18 @@ export function listAssetCategories(companyId?: number): Promise<unknown[]> {
   return api<unknown[]>(`/api/asset-categories${q}`);
 }
 
+export function createAssetCategory(body: {
+  company_id?: number;
+  parent_id?: number;
+  code: string;
+  name: string;
+  category_type?: string;
+  description?: string;
+  sort_order?: number;
+}): Promise<{ id: number }> {
+  return api<{ id: number }>("/api/asset-categories", { method: "POST", body: JSON.stringify(body) });
+}
+
 export function getAssetCategoriesForAsset(id: number): Promise<unknown[]> {
   return api<unknown[]>(`/api/assets/${id}/categories`);
 }
