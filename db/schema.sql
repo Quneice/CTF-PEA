@@ -1508,3 +1508,16 @@ CREATE TABLE IF NOT EXISTS network_paths (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_network_path
     ON network_paths(task_id, src_kind, src_id, dst_kind, dst_id, rel, COALESCE(pivot_id,0));
 CREATE INDEX IF NOT EXISTS idx_network_paths_task ON network_paths(task_id);
+
+-- =====================================================================
+-- I. 资产模型 v2 迁移账本
+-- 每个 phase 一行；启动迁移按 last_id 分批续跑。表结构由
+-- ensureAssetModelV2 同步创建，保证老库也有。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS asset_model_migration (
+    phase      TEXT PRIMARY KEY,
+    batch      INTEGER NOT NULL DEFAULT 0,
+    last_id    INTEGER NOT NULL DEFAULT 0,
+    started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

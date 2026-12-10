@@ -1,0 +1,70 @@
+package db
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+)
+
+// openAssetModelTestDB opens an isolated SQLite database with the production
+// pragmas, matching the existing db test helpers.
+func openAssetModelTestDB(t *testing.T) *DB {
+	t.Helper()
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "asset-model.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
+func TestEnsureAssetModelV2_StateTableAndIdempotent(t *testing.T) {
+	d := openAssetModelTestDB(t)
+	ctx := context.Background()
+
+	var name string
+	if err := d.QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type='table' AND name='asset_model_migration'`,
+	).Scan(&name); err != nil {
+		t.Fatalf("asset_model_migration table missing after Open: %v", err)
+	}
+
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("first ensureAssetModelV2: %v", err)
+	}
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("second ensureAssetModelV2 must be idempotent: %v", err)
+	}
+
+	phase, err := d.AssetModelPhase(ctx)
+	if err != nil {
+		t.Fatalf("AssetModelPhase: %v", err)
+	}
+	if phase != "pending" {
+		t.Fatalf("initial phase = %q, want pending", phase)
+	}
+
+	if err := d.MarkAssetModelPhase(ctx, "details", 1, 42); err != nil {
+		t.Fatalf("MarkAssetModelPhase: %v", err)
+	}
+	state, err := d.AssetModelState(ctx)
+	if err != nil {
+		t.Fatalf("AssetModelState: %v", err)
+	}
+	if state == nil || state.Phase != "details" || state.Batch != 1 || state.LastID != 42 {
+		t.Fatalf("state = %+v, want phase=details batch=1 last_id=42", state)
+	}
+
+	if err := d.MarkAssetModelPhase(ctx, "status", 2, 100); err != nil {
+		t.Fatalf("MarkAssetModelPhase second phase: %v", err)
+	}
+	phase, err = d.AssetModelPhase(ctx)
+	if err != nil {
+		t.Fatalf("AssetModelPhase after mark: %v", err)
+	}
+	if phase != "status" {
+		t.Fatalf("latest phase = %q, want status", phase)
+	}
+}
