@@ -93,13 +93,13 @@ func TestBackfillDetails_PreservesIDsAndIsIdempotent(t *testing.T) {
 		table string
 		id    int64
 	}{
-		"root":   {"asset_root_domains", 101},
-		"sub":    {"asset_subdomains", 102},
-		"ip":     {"asset_ips", 103},
-		"app":    {"asset_apps", 104},
-		"page":   {"asset_web_pages", 105},
-		"svc":    {"asset_services", 106},
-		"api":    {"asset_apis", 107},
+		"root": {"asset_root_domains", 101},
+		"sub":  {"asset_subdomains", 102},
+		"ip":   {"asset_ips", 103},
+		"app":  {"asset_apps", 104},
+		"page": {"asset_web_pages", 105},
+		"svc":  {"asset_services", 106},
+		"api":  {"asset_apis", 107},
 	}
 	for name, want := range ids {
 		var got int64
@@ -275,8 +275,6 @@ LIMIT 1`).Scan(&svc22); err != nil {
 func TestEnsureServiceAssetForEndpointNilTaskIDsUsesEmptyJSON(t *testing.T) {
 	d := openOldSchemaServiceDB(t)
 
-
-
 	id, err := d.Assets().EnsureServiceAssetForEndpoint(201, 8080, "tcp", "http-alt", nil)
 	if err != nil {
 		t.Fatalf("EnsureServiceAssetForEndpoint: %v", err)
@@ -419,6 +417,126 @@ func TestBackfillStatusCategoryDns(t *testing.T) {
 	}
 	if second.StatusInserted != 0 || second.DNSInserted != 0 ||
 		second.CategoryLinks != 0 || second.TagLinks != 0 {
+		t.Fatalf("second report = %+v, want no new rows", second)
+	}
+}
+
+func openOldSchemaOpsDB(t *testing.T) (*DB, int64) {
+	t.Helper()
+	oldSchema, err := os.ReadFile("testdata/old_schema.sql")
+	if err != nil {
+		t.Fatalf("read old schema: %v", err)
+	}
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "old-ops.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := raw.Exec(string(oldSchema)); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed old schema: %v", err)
+	}
+	if _, err := raw.Exec(`
+INSERT INTO assets(id,type,ip,auth,task_ids,technologies,params,open_ports,record_value,bound_domains)
+VALUES (401,'ip','10.0.0.9','[{"type":"basic","username":"admin","password":"secret"}]','[]','[]','[]','[]','[]','[]')
+`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed ops asset: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open migrated old db: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	task, err := d.CreateTask("ops", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO host_access(task_id, asset_id, kind, privilege, username, credential_ref, status, evidence)
+VALUES (?1, 401, 'ssh', 'admin', 'root', 'ref-1', 'active', 'whoami')`, task.ID); err != nil {
+		t.Fatalf("seed host_access: %v", err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO pivots(task_id, entry_asset_id, kind, listen_host, listen_port, proxy_url, target_cidr, status, evidence)
+VALUES (?1, 401, 'socks5', '127.0.0.1', 1080, 'socks5://127.0.0.1:1080', '10.0.0.0/24', 'active', 'pivot test')`, task.ID); err != nil {
+		t.Fatalf("seed pivot: %v", err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO network_paths(task_id, src_kind, src_id, dst_kind, dst_id, rel, evidence)
+VALUES (?1, 'asset', 401, 'segment', 0, 'reaches', 'topology only')`, task.ID); err != nil {
+		t.Fatalf("seed network path: %v", err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO task_intelligence(task_id, kind, title, content, evidence, confidence, status, asset_ids, worker, fingerprint)
+VALUES
+ (?1, 'credential', 'admin', 'admin:secret2', 'login test', 'observed', 'unverified', '[401]', 'test', 'fp-cred-test'),
+ (?1, 'lead', 'VPN线索', '发现VPN入口', 'http response', 'observed', 'new', '[401]', 'test', 'fp-lead-test'),
+ (?1, 'sensitive_data', '员工手机号', '13800000000', 'profile page', 'inferred', 'new', '[401]', 'test', 'fp-sensitive-test')`,
+		task.ID); err != nil {
+		t.Fatalf("seed intelligence: %v", err)
+	}
+	return d, task.ID
+}
+
+func TestBackfillOpsObjects(t *testing.T) {
+	d, _ := openOldSchemaOpsDB(t)
+	ctx := context.Background()
+
+	first, err := d.BackfillAssetOps(ctx, 10)
+	if err != nil {
+		t.Fatalf("ops backfill: %v", err)
+	}
+	if first.Credentials != 2 {
+		t.Fatalf("credentials = %d, want 2", first.Credentials)
+	}
+	if first.Privileges != 1 {
+		t.Fatalf("privileges = %d, want 1", first.Privileges)
+	}
+	if first.AccessPaths != 1 {
+		t.Fatalf("access paths = %d, want 1", first.AccessPaths)
+	}
+	if first.Intel != 2 {
+		t.Fatalf("intel = %d, want 2", first.Intel)
+	}
+
+	var level, status string
+	if err := d.QueryRowContext(ctx,
+		`SELECT privilege_level, status FROM asset_privileges LIMIT 1`).Scan(&level, &status); err != nil {
+		t.Fatalf("read privilege: %v", err)
+	}
+	if level != "local_admin" || status != "active" {
+		t.Fatalf("privilege = %s/%s, want local_admin/active", level, status)
+	}
+
+	var pathType, pathStatus string
+	var pivotID int64
+	if err := d.QueryRowContext(ctx,
+		`SELECT path_type, status, pivot_id FROM asset_access_paths LIMIT 1`).Scan(&pathType, &pathStatus, &pivotID); err != nil {
+		t.Fatalf("read access path: %v", err)
+	}
+	if pathType != "proxy" || pathStatus != "available" || pivotID <= 0 {
+		t.Fatalf("access path = %s/%s/pivot=%d, want proxy/available/positive", pathType, pathStatus, pivotID)
+	}
+
+	var relations int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM asset_relations`).Scan(&relations); err != nil {
+		t.Fatalf("count relations: %v", err)
+	}
+	if relations != 0 {
+		t.Fatalf("network_paths must not be converted to asset_relations, got %d", relations)
+	}
+
+	second, err := d.BackfillAssetOps(ctx, 10)
+	if err != nil {
+		t.Fatalf("second ops backfill: %v", err)
+	}
+	if second.Credentials != 0 || second.Privileges != 0 || second.AccessPaths != 0 || second.Intel != 0 {
 		t.Fatalf("second report = %+v, want no new rows", second)
 	}
 }

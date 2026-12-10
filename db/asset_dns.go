@@ -7,15 +7,15 @@ import (
 
 // DNSRecordInput is one current DNS observation for an asset owner.
 type DNSRecordInput struct {
-	AssetID          int64
-	RecordType       string
-	Value            string
-	Priority         int
-	TTL              int
+	AssetID           int64
+	RecordType        string
+	Value             string
+	Priority          int
+	TTL               int
 	ResolvedIPAssetID int64
-	Source           string
-	FirstSeen        string
-	LastSeen         string
+	Source            string
+	FirstSeen         string
+	LastSeen          string
 }
 
 // UpsertDNSRecord keeps one current row per (asset, type, value, priority).

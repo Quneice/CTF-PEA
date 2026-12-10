@@ -903,3 +903,559 @@ func backfillAssetDNSTx(tx *sql.Tx, a *Asset) (int, error) {
 	}
 	return inserted, nil
 }
+
+// AssetOpsBackfillReport summarizes the credential/path/privilege/intel
+// backfill.
+type AssetOpsBackfillReport struct {
+	Phase       string `json:"phase"`
+	Credentials int    `json:"credentials"`
+	Privileges  int    `json:"privileges"`
+	AccessPaths int    `json:"access_paths"`
+	Intel       int    `json:"intel"`
+	Failed      int    `json:"failed"`
+}
+
+// BackfillAssetOps migrates legacy auth/host_access/pivots/task_intelligence
+// into the normalized operations tables. network_paths is intentionally left
+// alone: it is network topology, not an attack access path.
+func (d *DB) BackfillAssetOps(ctx context.Context, batchSize int) (AssetOpsBackfillReport, error) {
+	report := AssetOpsBackfillReport{Phase: "ops"}
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	if err := d.backfillCredentialsFromAssetAuth(ctx, batchSize, &report); err != nil {
+		return report, err
+	}
+	if err := d.backfillCredentialsFromIntelligence(ctx, batchSize, &report); err != nil {
+		return report, err
+	}
+	if err := d.backfillPrivilegesFromHostAccess(ctx, batchSize, &report); err != nil {
+		return report, err
+	}
+	if err := d.backfillAccessPathsFromPivots(ctx, batchSize, &report); err != nil {
+		return report, err
+	}
+	if err := d.backfillIntelFromIntelligence(ctx, batchSize, &report); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+func (d *DB) assetModelPhaseCursor(ctx context.Context, phase string) int64 {
+	var last int64
+	if err := d.QueryRowContext(ctx,
+		`SELECT last_id FROM asset_model_migration WHERE phase=?1`, phase).Scan(&last); err != nil {
+		return 0
+	}
+	return last
+}
+
+func (d *DB) backfillCredentialsFromAssetAuth(ctx context.Context, batchSize int, report *AssetOpsBackfillReport) error {
+	const phase = "credentials_assets"
+	lastID := d.assetModelPhaseCursor(ctx, phase)
+	batchNo := 0
+	for {
+		rows, err := d.QueryContext(ctx, assetSelectCols+` WHERE id > ?1 ORDER BY id LIMIT ?2`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		assets, scanErr := scanAssets(rows)
+		closeErr := rows.Close()
+		if scanErr != nil {
+			return scanErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if len(assets) == 0 {
+			break
+		}
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, a := range assets {
+			lastID = a.ID
+			for _, item := range a.Auth {
+				in := credentialFromAuthItem(a, item)
+				if in.SecretValue == "" {
+					continue
+				}
+				_, inserted, err := upsertAssetCredentialTx(tx, in)
+				if err != nil {
+					report.Failed++
+					continue
+				}
+				if inserted {
+					report.Credentials++
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		batchNo++
+		if err := d.MarkAssetModelPhase(ctx, phase, batchNo, lastID); err != nil {
+			return err
+		}
+		if len(assets) < batchSize {
+			break
+		}
+	}
+	if batchNo == 0 {
+		return d.MarkAssetModelPhase(ctx, phase, 0, lastID)
+	}
+	return nil
+}
+
+func credentialFromAuthItem(a *Asset, item map[string]any) AssetCredentialInput {
+	username := backfillString(item["username"])
+	token := backfillString(item["token"])
+	cookie := backfillString(item["cookie"])
+	password := backfillString(item["password"])
+	secret, credType := "", "other"
+	switch {
+	case token != "":
+		secret, credType = token, "token"
+	case cookie != "":
+		secret, credType = cookie, "cookie"
+	case password != "":
+		secret, credType = password, "password"
+	}
+	company, firstTask := int64(0), int64(0)
+	if a.CompanyID != nil {
+		company = *a.CompanyID
+	}
+	if len(a.TaskIDs) > 0 {
+		firstTask = a.TaskIDs[0]
+	}
+	extra, _ := json.Marshal(map[string]any{
+		"type":        backfillString(item["type"]),
+		"description": backfillString(item["description"]),
+	})
+	return AssetCredentialInput{
+		CompanyID:      company,
+		FirstTaskID:    firstTask,
+		CredentialType: credType,
+		Account:        username,
+		Domain:         a.Domain,
+		SecretValue:    secret,
+		SecretExtra:    string(extra),
+		TargetAssetID:  a.ID,
+		Source:         "asset_auth",
+		Status:         "unknown",
+	}
+}
+
+func (d *DB) backfillCredentialsFromIntelligence(ctx context.Context, batchSize int, report *AssetOpsBackfillReport) error {
+	const phase = "credentials_intel"
+	lastID := d.assetModelPhaseCursor(ctx, phase)
+	batchNo := 0
+	for {
+		rows, err := d.QueryContext(ctx, `
+SELECT id, task_id, title, content, evidence, confidence, status, asset_ids
+FROM task_intelligence
+WHERE kind='credential' AND id > ?1
+ORDER BY id LIMIT ?2`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id         int64
+			taskID     int64
+			title      string
+			content    string
+			evidence   string
+			confidence string
+			status     string
+			assetIDs   string
+		}
+		var items []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.taskID, &r.title, &r.content, &r.evidence, &r.confidence, &r.status, &r.assetIDs); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			items = append(items, r)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		if len(items) == 0 {
+			break
+		}
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, r := range items {
+			lastID = r.id
+			company := d.companyIDForTaskTx(tx, r.taskID)
+			status := "unknown"
+			if strings.Contains(strings.ToLower(r.status), "verified") {
+				status = "valid"
+			}
+			in := AssetCredentialInput{
+				CompanyID:      company,
+				FirstTaskID:    r.taskID,
+				CredentialType: "password",
+				Account:        r.title,
+				SecretValue:    r.content,
+				SecretExtra:    marshalObject(map[string]any{"confidence": r.confidence, "status": r.status, "evidence": r.evidence}),
+				TargetAssetID:  firstJSONID(r.assetIDs),
+				Source:         "task_intelligence",
+				Status:         status,
+			}
+			_, inserted, err := upsertAssetCredentialTx(tx, in)
+			if err != nil {
+				report.Failed++
+				continue
+			}
+			if inserted {
+				report.Credentials++
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		batchNo++
+		if err := d.MarkAssetModelPhase(ctx, phase, batchNo, lastID); err != nil {
+			return err
+		}
+		if len(items) < batchSize {
+			break
+		}
+	}
+	if batchNo == 0 {
+		return d.MarkAssetModelPhase(ctx, phase, 0, lastID)
+	}
+	return nil
+}
+
+func (d *DB) backfillPrivilegesFromHostAccess(ctx context.Context, batchSize int, report *AssetOpsBackfillReport) error {
+	const phase = "privileges"
+	lastID := d.assetModelPhaseCursor(ctx, phase)
+	batchNo := 0
+	for {
+		rows, err := d.QueryContext(ctx, `
+SELECT id, task_id, asset_id, kind, privilege, username, credential_ref, pivot_id, status, evidence
+FROM host_access WHERE id > ?1 ORDER BY id LIMIT ?2`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id, taskID, assetID, pivotID                               int64
+			kind, privilege, username, credentialRef, status, evidence string
+		}
+		var items []row
+		for rows.Next() {
+			var r row
+			var pivot sql.NullInt64
+			if err := rows.Scan(&r.id, &r.taskID, &r.assetID, &r.kind, &r.privilege, &r.username, &r.credentialRef, &pivot, &r.status, &r.evidence); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if pivot.Valid {
+				r.pivotID = pivot.Int64
+			}
+			items = append(items, r)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		if len(items) == 0 {
+			break
+		}
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, r := range items {
+			lastID = r.id
+			level := "user"
+			switch r.privilege {
+			case "admin":
+				level = "local_admin"
+			case "system":
+				level = "system"
+			case "domain_admin":
+				level = "domain_admin"
+			}
+			status := "active"
+			switch r.status {
+			case "lost":
+				status = "lost"
+			case "closed":
+				status = "revoked"
+			}
+			in := AssetPrivilegeInput{
+				CompanyID:      d.companyIDForTaskTx(tx, r.taskID),
+				TaskID:         r.taskID,
+				AssetID:        r.assetID,
+				TargetScope:    "host",
+				Account:        r.username,
+				PrivilegeLevel: level,
+				AccessMethod:   "valid_account",
+				Status:         status,
+				Evidence:       marshalObject(map[string]any{"legacy_kind": r.kind, "credential_ref": r.credentialRef, "evidence": r.evidence}),
+			}
+			_, inserted, err := upsertAssetPrivilegeTx(tx, in)
+			if err != nil {
+				report.Failed++
+				continue
+			}
+			if inserted {
+				report.Privileges++
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		batchNo++
+		if err := d.MarkAssetModelPhase(ctx, phase, batchNo, lastID); err != nil {
+			return err
+		}
+		if len(items) < batchSize {
+			break
+		}
+	}
+	if batchNo == 0 {
+		return d.MarkAssetModelPhase(ctx, phase, 0, lastID)
+	}
+	return nil
+}
+
+func (d *DB) backfillAccessPathsFromPivots(ctx context.Context, batchSize int, report *AssetOpsBackfillReport) error {
+	const phase = "access_paths"
+	lastID := d.assetModelPhaseCursor(ctx, phase)
+	batchNo := 0
+	for {
+		rows, err := d.QueryContext(ctx, `
+SELECT id, task_id, entry_asset_id, kind, listen_host, listen_port, proxy_url,
+       remote_host, remote_port, target_cidr, target_segment_id, status, owner_phase, evidence
+FROM pivots WHERE id > ?1 ORDER BY id LIMIT ?2`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id, taskID, entryAssetID, targetSegmentID int64
+			listenPort, remotePort                    sql.NullInt64
+			kind, listenHost, proxyURL                string
+			remoteHost, targetCIDR                    string
+			status, ownerPhase, evidence              string
+		}
+		var items []row
+		for rows.Next() {
+			var r row
+			var entry, segment sql.NullInt64
+			if err := rows.Scan(&r.id, &r.taskID, &entry, &r.kind, &r.listenHost, &r.listenPort,
+				&r.proxyURL, &r.remoteHost, &r.remotePort, &r.targetCIDR, &segment,
+				&r.status, &r.ownerPhase, &r.evidence); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if entry.Valid {
+				r.entryAssetID = entry.Int64
+			}
+			if segment.Valid {
+				r.targetSegmentID = segment.Int64
+			}
+			items = append(items, r)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		if len(items) == 0 {
+			break
+		}
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, r := range items {
+			lastID = r.id
+			pathType, status, availability := "tunnel", "available", "available"
+			switch r.kind {
+			case "socks5", "http":
+				pathType = "proxy"
+			case "port_forward", "reverse_http":
+				pathType = "tunnel"
+			}
+			switch r.status {
+			case "closed":
+				status, availability = "closed", "unavailable"
+			case "failed":
+				status, availability = "failed", "unavailable"
+			}
+			notes := "target_segment_id: " + int64String(r.targetSegmentID) +
+				"; target_cidr: " + r.targetCIDR + "; proxy: " + r.proxyURL +
+				"; listen: " + r.listenHost + ":" + intString(r.listenPort) +
+				"; remote: " + r.remoteHost + ":" + intString(r.remotePort)
+			in := AssetAccessPathInput{
+				CompanyID:             d.companyIDForTaskTx(tx, r.taskID),
+				TaskID:                r.taskID,
+				Name:                  r.kind + " pivot #" + int64String(r.id),
+				PathType:              pathType,
+				Direction:             "external_to_internal",
+				EntryAssetID:          r.entryAssetID,
+				SourceNetworkPosition: "external",
+				TargetNetworkPosition: "internal",
+				Status:                status,
+				Availability:          availability,
+				PivotID:               r.id,
+				Evidence:              marshalObject(map[string]any{"legacy_phase": r.ownerPhase, "evidence": r.evidence}),
+				Notes:                 notes,
+			}
+			_, inserted, err := upsertAssetAccessPathTx(tx, in)
+			if err != nil {
+				report.Failed++
+				continue
+			}
+			if inserted {
+				report.AccessPaths++
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		batchNo++
+		if err := d.MarkAssetModelPhase(ctx, phase, batchNo, lastID); err != nil {
+			return err
+		}
+		if len(items) < batchSize {
+			break
+		}
+	}
+	if batchNo == 0 {
+		return d.MarkAssetModelPhase(ctx, phase, 0, lastID)
+	}
+	return nil
+}
+
+func (d *DB) backfillIntelFromIntelligence(ctx context.Context, batchSize int, report *AssetOpsBackfillReport) error {
+	const phase = "intel"
+	lastID := d.assetModelPhaseCursor(ctx, phase)
+	batchNo := 0
+	for {
+		rows, err := d.QueryContext(ctx, `
+SELECT id, task_id, kind, title, content, evidence, confidence, status, asset_ids, created_at
+FROM task_intelligence
+WHERE kind IN ('lead','sensitive_data') AND id > ?1
+ORDER BY id LIMIT ?2`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id, taskID                     int64
+			kind, title, content, evidence string
+			confidence, status, assetIDs   string
+			createdAt                      string
+		}
+		var items []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.taskID, &r.kind, &r.title, &r.content, &r.evidence,
+				&r.confidence, &r.status, &r.assetIDs, &r.createdAt); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			items = append(items, r)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		if len(items) == 0 {
+			break
+		}
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, r := range items {
+			lastID = r.id
+			confidence := 0.5
+			if r.confidence == "observed" {
+				confidence = 1
+			}
+			sensitivity := "medium"
+			if r.kind == "sensitive_data" {
+				sensitivity = "high"
+			}
+			in := AssetIntelItemInput{
+				CompanyID:       d.companyIDForTaskTx(tx, r.taskID),
+				TaskID:          r.taskID,
+				IntelType:       r.kind,
+				Title:           r.title,
+				Value:           r.content,
+				NormalizedValue: hashString(r.title + "\x00" + r.content),
+				Attributes:      marshalObject(map[string]any{"confidence": r.confidence, "status": r.status, "evidence": r.evidence}),
+				Source:          "task_intelligence",
+				Confidence:      confidence,
+				Sensitivity:     sensitivity,
+				RelatedAssetID:  firstJSONID(r.assetIDs),
+				Status:          "new",
+				CollectedAt:     r.createdAt,
+				Sources:         "[]",
+			}
+			_, inserted, err := recordAssetIntelItemTx(tx, in)
+			if err != nil {
+				report.Failed++
+				continue
+			}
+			if inserted {
+				report.Intel++
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		batchNo++
+		if err := d.MarkAssetModelPhase(ctx, phase, batchNo, lastID); err != nil {
+			return err
+		}
+		if len(items) < batchSize {
+			break
+		}
+	}
+	if batchNo == 0 {
+		return d.MarkAssetModelPhase(ctx, phase, 0, lastID)
+	}
+	return nil
+}
+
+func (d *DB) companyIDForTaskTx(tx *sql.Tx, taskID int64) int64 {
+	var company sql.NullInt64
+	_ = tx.QueryRow(`SELECT company_id FROM tasks WHERE id=?1`, taskID).Scan(&company)
+	if company.Valid {
+		return company.Int64
+	}
+	return 0
+}
+
+func firstJSONID(raw string) int64 {
+	var ids []int64
+	if json.Unmarshal([]byte(raw), &ids) == nil && len(ids) > 0 {
+		return ids[0]
+	}
+	return 0
+}
+
+func intString(v sql.NullInt64) string {
+	if !v.Valid {
+		return ""
+	}
+	return strconv.FormatInt(v.Int64, 10)
+}
+
+func int64String(v int64) string {
+	return strconv.FormatInt(v, 10)
+}
