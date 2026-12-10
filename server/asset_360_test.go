@@ -269,3 +269,92 @@ VALUES (?1, ?2, 'test', 'route fixture')`, task.ID, assetID); err != nil {
 		t.Fatalf("patched fields = %+v", items[0])
 	}
 }
+
+func TestAssetOpsListRoutes(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	as := d.Assets()
+	task, err := d.CreateTask("asset-ops-routes", "ops lists", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	assetID, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: "ops-routes.example.test", TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	pathID, err := as.UpsertAssetAccessPath(db.AssetAccessPathInput{
+		TaskID: task.ID, Name: "route-path", PathType: "vpn", TargetAssetID: assetID,
+		Status: "available", Availability: "available",
+	})
+	if err != nil {
+		t.Fatalf("upsert path: %v", err)
+	}
+	if _, err := as.UpsertAssetPrivilege(db.AssetPrivilegeInput{
+		TaskID: task.ID, AssetID: assetID, Account: "routeuser", PrivilegeLevel: "admin", Status: "active",
+	}); err != nil {
+		t.Fatalf("upsert privilege: %v", err)
+	}
+	if _, err := as.UpsertAssetFoothold(db.AssetFootholdInput{
+		TaskID: task.ID, AssetID: assetID, Mechanism: "cron", Name: "route-persist", Status: "active",
+	}); err != nil {
+		t.Fatalf("upsert foothold: %v", err)
+	}
+	if _, err := as.RecordAssetAttackStep(db.AssetAttackStepInput{
+		TaskID: task.ID, StepType: "lateral_move", Title: "route-step", TargetAssetID: assetID,
+	}); err != nil {
+		t.Fatalf("record step: %v", err)
+	}
+	credID, err := as.UpsertAssetCredential(db.AssetCredentialInput{
+		FirstTaskID: task.ID, Account: "routecred", SecretValue: "route-secret",
+		TargetAssetID: assetID, Source: "test",
+	})
+	if err != nil {
+		t.Fatalf("upsert credential: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/access-paths", s.listAccessPaths)
+	mux.HandleFunc("PATCH /api/access-paths/{id}/status", s.updateAccessPathStatus)
+	mux.HandleFunc("GET /api/asset-credentials", s.listAssetCredentials)
+	mux.HandleFunc("POST /api/asset-credentials/{id}/usages", s.recordCredentialUsage)
+	mux.HandleFunc("GET /api/asset-privileges", s.listAssetPrivileges)
+	mux.HandleFunc("GET /api/asset-footholds", s.listAssetFootholds)
+	mux.HandleFunc("GET /api/attack-steps", s.listAttackSteps)
+
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	for path, want := range map[string]string{
+		fmt.Sprintf("/api/access-paths?task_id=%d", task.ID):       "route-path",
+		fmt.Sprintf("/api/asset-credentials?asset_id=%d", assetID): "routecred",
+		fmt.Sprintf("/api/asset-privileges?task_id=%d", task.ID):   "routeuser",
+		fmt.Sprintf("/api/asset-footholds?task_id=%d", task.ID):    "route-persist",
+		fmt.Sprintf("/api/attack-steps?task_id=%d", task.ID):       "route-step",
+	} {
+		rec := get(path)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("%s = %d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/access-paths/%d/status", pathID),
+		strings.NewReader(`{"status":"in_use","availability":"available","reason":"route test"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update path = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/asset-credentials/%d/usages", credID),
+		strings.NewReader(fmt.Sprintf(`{"task_id":%d,"asset_id":%d,"use_method":"login","result":"success"}`, task.ID, assetID))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("record usage = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var usages int
+	if err := d.QueryRow(`SELECT count(*) FROM asset_credential_usages WHERE credential_id=?1`, credID).Scan(&usages); err != nil {
+		t.Fatalf("count usages: %v", err)
+	}
+	if usages != 1 {
+		t.Fatalf("usages = %d", usages)
+	}
+}

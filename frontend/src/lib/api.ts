@@ -256,6 +256,149 @@ export function patchAssetAnnotation(id: number, ann: import("./types").AssetAnn
   return api<{ ok: boolean }>(`/api/assets/${id}`, { method: "PATCH", body: JSON.stringify(body) });
 }
 
+// ── 资产模型 v2：360 / 状态 / 分类 / DNS / TLS / 攻防运营 ──────────────────
+
+export interface AssetStatusPatch {
+  onlineStatus?: string;
+  activityLevel?: string;
+  activityScore?: number;
+  activityWindowDays?: number;
+  checkMethod?: string;
+  responseTimeMs?: number;
+  consecutiveFailures?: number;
+  lastOnlineAt?: string;
+  lastOfflineAt?: string;
+  lastCheckedAt?: string;
+  detail?: Record<string, unknown>;
+}
+
+export function getAsset360(id: number): Promise<import("./assetMappers").RawAsset360> {
+  return api<import("./assetMappers").RawAsset360>(`/api/assets/${id}/360`);
+}
+
+export function getAssetStatus(id: number): Promise<import("./assetMappers").RawAssetStatus> {
+  return api<import("./assetMappers").RawAssetStatus>(`/api/assets/${id}/status`);
+}
+
+export function putAssetStatus(id: number, patch: AssetStatusPatch): Promise<import("./assetMappers").RawAssetStatus> {
+  const body: Record<string, unknown> = {};
+  if (patch.onlineStatus !== undefined) body.online_status = patch.onlineStatus;
+  if (patch.activityLevel !== undefined) body.activity_level = patch.activityLevel;
+  if (patch.activityScore !== undefined) body.activity_score = patch.activityScore;
+  if (patch.activityWindowDays !== undefined) body.activity_window_days = patch.activityWindowDays;
+  if (patch.checkMethod !== undefined) body.check_method = patch.checkMethod;
+  if (patch.responseTimeMs !== undefined) body.response_time_ms = patch.responseTimeMs;
+  if (patch.consecutiveFailures !== undefined) body.consecutive_failures = patch.consecutiveFailures;
+  if (patch.lastOnlineAt !== undefined) body.last_online_at = patch.lastOnlineAt;
+  if (patch.lastOfflineAt !== undefined) body.last_offline_at = patch.lastOfflineAt;
+  if (patch.lastCheckedAt !== undefined) body.last_checked_at = patch.lastCheckedAt;
+  if (patch.detail !== undefined) body.detail = patch.detail;
+  return api<import("./assetMappers").RawAssetStatus>(`/api/assets/${id}/status`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function getAssetStatusEvents(id: number, limit = 100): Promise<unknown[]> {
+  return api<unknown[]>(`/api/assets/${id}/status/events?limit=${limit}`);
+}
+
+export function listAssetCategories(companyId?: number): Promise<unknown[]> {
+  const q = companyId != null ? `?company_id=${companyId}` : "";
+  return api<unknown[]>(`/api/asset-categories${q}`);
+}
+
+export function getAssetCategoriesForAsset(id: number): Promise<unknown[]> {
+  return api<unknown[]>(`/api/assets/${id}/categories`);
+}
+
+export function setAssetCategories(id: number, categoryIds: number[]): Promise<unknown[]> {
+  return api<unknown[]>(`/api/assets/${id}/categories`, {
+    method: "POST",
+    body: JSON.stringify({ category_ids: categoryIds }),
+  });
+}
+
+export function getAssetDNS(id: number): Promise<unknown[]> {
+  return api<unknown[]>(`/api/assets/${id}/dns`);
+}
+
+export function getAssetTLS(id: number): Promise<unknown[]> {
+  return api<unknown[]>(`/api/assets/${id}/tls`);
+}
+
+export interface AssetOpsListParams {
+  task_id?: number;
+  company_id?: number;
+  asset_id?: number;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
+
+function assetOpsQuery(params: AssetOpsListParams): string {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") q.set(key, String(value));
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export function listAccessPaths(params: AssetOpsListParams = {}): Promise<unknown[]> {
+  return api<unknown[]>(`/api/access-paths${assetOpsQuery(params)}`);
+}
+
+export function updateAccessPathStatus(
+  id: number,
+  body: { status?: string; availability?: string; reason?: string; source?: string },
+): Promise<unknown> {
+  return api<unknown>(`/api/access-paths/${id}/status`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export function listAssetCredentials(params: AssetOpsListParams = {}): Promise<unknown[]> {
+  return api<unknown[]>(`/api/asset-credentials${assetOpsQuery(params)}`);
+}
+
+export function recordCredentialUsage(
+  credentialId: number,
+  body: {
+    assetId?: number;
+    serviceAssetId?: number;
+    useMethod?: string;
+    result?: string;
+    usedAt?: string;
+    notes?: string;
+  },
+): Promise<{ ok: boolean }> {
+  const raw: Record<string, unknown> = {};
+  if (body.assetId !== undefined) raw.asset_id = body.assetId;
+  if (body.serviceAssetId !== undefined) raw.service_asset_id = body.serviceAssetId;
+  if (body.useMethod !== undefined) raw.use_method = body.useMethod;
+  if (body.result !== undefined) raw.result = body.result;
+  if (body.usedAt !== undefined) raw.used_at = body.usedAt;
+  if (body.notes !== undefined) raw.notes = body.notes;
+  return api<{ ok: boolean }>(`/api/asset-credentials/${credentialId}/usages`, {
+    method: "POST",
+    body: JSON.stringify(raw),
+  });
+}
+
+export function listAssetPrivileges(params: AssetOpsListParams = {}): Promise<unknown[]> {
+  return api<unknown[]>(`/api/asset-privileges${assetOpsQuery(params)}`);
+}
+
+export function listAssetFootholds(params: AssetOpsListParams = {}): Promise<unknown[]> {
+  return api<unknown[]>(`/api/asset-footholds${assetOpsQuery(params)}`);
+}
+
+export function listAttackSteps(params: AssetOpsListParams = {}): Promise<unknown[]> {
+  return api<unknown[]>(`/api/attack-steps${assetOpsQuery(params)}`);
+}
+
 /** 搜索引擎凭据(GET 脱敏形态,由调用方维护未改动字段)。 */
 export function getSearchEngineSettings(): Promise<Record<string, Record<string, unknown>>> {
   return api<Record<string, Record<string, unknown>>>("/api/settings/search-engines");

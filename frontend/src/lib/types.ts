@@ -339,6 +339,257 @@ export interface Asset {
   viaPivotId?: number;
   pivotKind?: string;
   pivotStatus?: string;
+  // 资产模型 v2 热查询投影(2026-12-10 设计)
+  detailKind?: AssetDetailKind;
+  onlineStatus?: AssetOnlineStatus;
+  activityLevel?: AssetActivityLevel;
+  activityScore?: number;
+  primaryCategoryId?: number;
+  networkPosition?: string;
+  privilegeCount?: number;
+  footholdCount?: number;
+  accessPathCount?: number;
+}
+
+/** 资产模型 v2 明细类型(web_page/api 为归一化后的类型名)。 */
+export type AssetDetailKind = "root_domain" | "subdomain" | "ip" | "service" | "web_page" | "api" | "app";
+export type AssetOnlineStatus = "online" | "offline" | "unknown";
+export type AssetActivityLevel = "high" | "medium" | "low" | "unknown";
+
+/** 资产当前在线/活跃状态(GET /api/assets/{id}/status)。 */
+export interface AssetStatus {
+  assetId: number;
+  onlineStatus: AssetOnlineStatus;
+  activityLevel: AssetActivityLevel;
+  activityScore: number;
+  activityWindowDays: number;
+  checkMethod?: string;
+  responseTimeMs: number;
+  consecutiveFailures: number;
+  lastOnlineAt?: string;
+  lastOfflineAt?: string;
+  lastCheckedAt?: string;
+  detail?: Record<string, unknown>;
+}
+
+/** 状态变更历史。 */
+export interface AssetStatusEvent {
+  id: number;
+  assetId: number;
+  eventType: string;
+  oldValue?: Record<string, unknown>;
+  newValue?: Record<string, unknown>;
+  source?: string;
+  checkedAt?: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface AssetCategory {
+  id: number;
+  companyId?: number;
+  parentId?: number;
+  code: string;
+  name: string;
+  categoryType: string;
+  description?: string;
+  sortOrder: number;
+  enabled: boolean;
+}
+
+export interface AssetDNSRecord {
+  id: number;
+  assetId: number;
+  recordType: string;
+  value: string;
+  priority: number;
+  ttl: number;
+  resolvedIpAssetId?: number;
+  source?: string;
+  isCurrent: boolean;
+  firstSeen?: string;
+  lastSeen?: string;
+}
+
+export interface AssetTLSCertificate {
+  id: number;
+  companyId?: number;
+  sha256: string;
+  subject: string;
+  issuer: string;
+  serial?: string;
+  san?: string[];
+  notBefore?: string;
+  notAfter?: string;
+  firstSeen?: string;
+  lastSeen?: string;
+}
+
+export interface AccessPath {
+  id: number;
+  companyId?: number;
+  taskId: number;
+  parentPathId?: number;
+  name: string;
+  pathType: string;
+  direction: string;
+  entryAssetId?: number;
+  entryZoneId: number;
+  targetAssetId?: number;
+  targetZoneId: number;
+  sourceNetworkPosition: string;
+  targetNetworkPosition: string;
+  status: string;
+  availability: string;
+  lastVerifiedAt?: string;
+  lastSuccessAt?: string;
+  lastFailureAt?: string;
+  failureReason?: string;
+  successCount: number;
+  failureCount: number;
+  credentialId?: number;
+  vulnerabilityId?: number;
+  pivotId?: number;
+  firstUsedAt?: string;
+  lastUsedAt?: string;
+  evidence?: Record<string, unknown>;
+  notes?: string;
+}
+
+export interface AssetPrivilege {
+  id: number;
+  companyId?: number;
+  taskId: number;
+  credentialId?: number;
+  assetId?: number;
+  targetScope: string;
+  domainName?: string;
+  account: string;
+  privilegeLevel: string;
+  accessMethod?: string;
+  obtainedViaFindingId?: number;
+  obtainedViaAccessPathId?: number;
+  status: string;
+  obtainedAt?: string;
+  lastVerifiedAt?: string;
+  expiresAt?: string;
+  evidence?: Record<string, unknown>;
+  notes?: string;
+}
+
+export interface AssetFoothold {
+  id: number;
+  companyId?: number;
+  taskId: number;
+  privilegeId?: number;
+  assetId?: number;
+  mechanism: string;
+  name?: string;
+  location?: string;
+  payloadRef?: string;
+  payloadSha256?: string;
+  details?: Record<string, unknown>;
+  status: string;
+  installedAt?: string;
+  lastCheckinAt?: string;
+  removedAt?: string;
+  cleanupSteps?: string;
+  evidence?: Record<string, unknown>;
+  notes?: string;
+}
+
+export interface AttackStep {
+  id: number;
+  companyId?: number;
+  taskId: number;
+  stepNo: number;
+  stepType: string;
+  title: string;
+  description?: string;
+  sourceAssetId?: number;
+  targetAssetId?: number;
+  findingId?: number;
+  accessPathId?: number;
+  credentialId?: number;
+  privilegeId?: number;
+  footholdId?: number;
+  occurredAt?: string;
+  evidence?: Record<string, unknown>;
+}
+
+export interface AssetIntelItem {
+  id: number;
+  companyId?: number;
+  taskId?: number;
+  intelType: string;
+  title: string;
+  value: string;
+  normalizedValue?: string;
+  attributes?: Record<string, unknown>;
+  source?: string;
+  sourceUrl?: string;
+  confidence: number;
+  sensitivity: string;
+  relatedAssetId?: number;
+  status: string;
+  collectedAt?: string;
+  sources?: string[];
+}
+
+export interface AssetRelation {
+  id: number;
+  companyId?: number;
+  srcAssetId: number;
+  dstAssetId: number;
+  relationType: string;
+  confidence: number;
+  source?: string;
+  metadata?: Record<string, unknown>;
+  isCurrent: boolean;
+}
+
+export interface AssetCredential {
+  id: number;
+  companyId?: number;
+  firstTaskId?: number;
+  credentialType: string;
+  account: string;
+  domain: string;
+  secretValue: string;
+  secretExtra?: Record<string, unknown>;
+  storageMode: string;
+  targetAssetId?: number;
+  source?: string;
+  sourceAssetId?: number;
+  status: string;
+  firstSeenAt?: string;
+  lastSeenAt?: string;
+  lastVerifiedAt?: string;
+  notes?: string;
+}
+
+export interface AssetDetails {
+  rootDomain?: Record<string, unknown>;
+  subdomain?: Record<string, unknown>;
+  ip?: Record<string, unknown>;
+  service?: Record<string, unknown>;
+  webPage?: Record<string, unknown>;
+  api?: Record<string, unknown>;
+  app?: Record<string, unknown>;
+}
+
+export interface Asset360 {
+  asset: Asset;
+  details: AssetDetails;
+  status?: AssetStatus;
+  categories: AssetCategory[];
+  dns: AssetDNSRecord[];
+  tls: AssetTLSCertificate[];
+  accessPaths: AccessPath[];
+  privileges: AssetPrivilege[];
+  footholds: AssetFoothold[];
+  intel: AssetIntelItem[];
+  attackSteps: AttackStep[];
+  relations: AssetRelation[];
 }
 
 /** 网络空间搜索引擎归一化记录(server assetimport.EngineRecord,JSON 已是小写)。 */
