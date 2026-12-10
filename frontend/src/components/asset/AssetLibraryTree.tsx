@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Building,
   ChevronRight,
@@ -13,6 +13,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import type { AssetTreeNode } from '@/lib/types';
+import Pagination from '@/components/common/Pagination';
 import AssetStatusBadge from './AssetStatusBadge';
 
 // 资产库树:company/root_domain/ip/app → subdomain → service → endpoint。
@@ -38,6 +39,9 @@ const KIND_LABEL: Record<string, string> = {
   endpoint: '接口',
 };
 
+/** 每页渲染的树行数;大资产库只挂载这一页 DOM,避免一次性铺开数万行。 */
+const TREE_PAGE_SIZE = 200;
+
 interface TreeNode extends AssetTreeNode {
   children: TreeNode[];
   depth: number;
@@ -62,6 +66,19 @@ export function buildAssetLibraryTree(nodes: AssetTreeNode[]): TreeNode[] {
   };
   for (const r of roots) setDepth(r, 0);
   return roots;
+}
+
+/** 展开状态下的可见行(扁平平铺,供分页渲染)。 */
+export function flattenTreeRows(list: TreeNode[], isOpen: (node: TreeNode) => boolean): TreeNode[] {
+  const out: TreeNode[] = [];
+  const walk = (nodes: TreeNode[]) => {
+    for (const node of nodes) {
+      out.push(node);
+      if (isOpen(node)) walk(node.children);
+    }
+  };
+  walk(list);
+  return out;
 }
 
 function filterTree(nodes: TreeNode[], keyword: string): TreeNode[] {
@@ -168,7 +185,12 @@ function TreeRow({
       <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
       <button
         type="button"
-        onClick={() => (node.assetId ? onOpenDetail(node.assetId) : hasChildren && onToggle())}
+        onClick={() => {
+          // 有子节点的行优先展开/折叠,避免打开详情抽屉后遮住顶部页签;
+          // 详情走右侧眼睛按钮,叶子资产仍可直接点开。
+          if (hasChildren) onToggle();
+          else if (node.assetId) onOpenDetail(node.assetId);
+        }}
         className="min-w-0 flex-1 truncate py-1 text-left hover:text-emerald-600 dark:hover:text-emerald-400"
         title={`${KIND_LABEL[node.kind] ?? node.kind} · ${node.label}`}
       >
@@ -255,7 +277,6 @@ export default function AssetLibraryTree({
   const searching = keyword.trim() !== '';
   const searchKeys = useMemo(() => (searching ? collectKeys(visible) : null), [searching, visible]);
 
-  const isOpen = (node: TreeNode) => (searchKeys ? searchKeys.has(node.key) : expanded.has(node.key));
   const toggle = (key: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -267,36 +288,30 @@ export default function AssetLibraryTree({
   const expandAll = () => setExpanded(collectKeys(visible));
   const collapseAll = () => setExpanded(new Set());
 
-  const allAssetIds = useMemo(() => {
-    const ids: number[] = [];
-    const walk = (list: TreeNode[]) => {
-      for (const n of list) {
-        if (n.assetId) ids.push(n.assetId);
-        walk(n.children);
-      }
-    };
-    walk(visible);
-    return ids;
-  }, [visible]);
-  const allSelected = allAssetIds.length > 0 && allAssetIds.every((id) => selectedIds.includes(id));
+  const flatRows = useMemo(
+    () => flattenTreeRows(visible, (node) => (searchKeys ? searchKeys.has(node.key) : expanded.has(node.key))),
+    [visible, searchKeys, expanded],
+  );
+  const totalPages = Math.max(1, Math.ceil(flatRows.length / TREE_PAGE_SIZE));
+  const [page, setPage] = useState(1);
+  const currentPage = Math.min(page, totalPages);
 
-  const render = (list: TreeNode[]): ReactNode =>
-    list.map((node) => {
-      const open = isOpen(node);
-      return (
-        <div key={node.key}>
-          <TreeRow
-            node={node}
-            open={open}
-            selected={node.assetId ? selectedIds.includes(node.assetId) : false}
-            onToggle={() => toggle(node.key)}
-            onToggleSelect={onToggleSelect}
-            onOpenDetail={onOpenDetail}
-          />
-          {open && node.children.length > 0 ? render(node.children) : null}
-        </div>
-      );
-    });
+  useEffect(() => {
+    setPage(1);
+  }, [keyword, nodes]);
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  const pageRows = useMemo(
+    () => flatRows.slice((currentPage - 1) * TREE_PAGE_SIZE, currentPage * TREE_PAGE_SIZE),
+    [flatRows, currentPage],
+  );
+  const allAssetIds = useMemo(
+    () => pageRows.flatMap((node) => (node.assetId ? [node.assetId] : [])),
+    [pageRows],
+  );
+  const allSelected = allAssetIds.length > 0 && allAssetIds.every((id) => selectedIds.includes(id));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -306,9 +321,9 @@ export default function AssetLibraryTree({
             type="checkbox"
             checked={allSelected}
             onChange={() => onToggleSelectAll(allAssetIds)}
-            aria-label="全选当前树内资产"
+            aria-label="全选本页资产"
           />
-          全选
+          全选本页
         </label>
         <label className="relative w-64">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -347,14 +362,27 @@ export default function AssetLibraryTree({
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 p-1 dark:border-slate-800">
         {loading ? (
           <p className="p-3 text-xs text-slate-400 dark:text-slate-500">加载资产树…</p>
-        ) : visible.length === 0 ? (
+        ) : flatRows.length === 0 ? (
           <p className="p-3 text-xs text-slate-400 dark:text-slate-500">
             {keyword.trim() ? '树内没有匹配的标签。' : '当前筛选下没有资产。'}
           </p>
         ) : (
-          render(visible)
+          pageRows.map((node) => (
+            <TreeRow
+              key={node.key}
+              node={node}
+              open={searchKeys ? true : expanded.has(node.key)}
+              selected={node.assetId ? selectedIds.includes(node.assetId) : false}
+              onToggle={() => toggle(node.key)}
+              onToggleSelect={onToggleSelect}
+              onOpenDetail={onOpenDetail}
+            />
+          ))
         )}
       </div>
+      {flatRows.length > TREE_PAGE_SIZE && !loading ? (
+        <Pagination page={currentPage} totalPages={totalPages} onPage={setPage} total={flatRows.length} />
+      ) : null}
     </div>
   );
 }
