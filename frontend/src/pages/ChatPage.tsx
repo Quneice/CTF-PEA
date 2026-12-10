@@ -115,10 +115,12 @@ export default function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // URL ?c=<id> 恢复选中(刷新回到原会话)
+  // URL ?c=<id> 恢复选中(刷新回到原会话)。漏洞拉回(?finding=)必须新开会话,
+  // 不能被 ?c= 或 store 里上一次的 activeId 拉回旧会话。
   useEffect(() => {
     if (restoredRef.current) return;
     restoredRef.current = true;
+    if (params.get('finding')) return;
     const c = Number(params.get('c'));
     if (Number.isFinite(c) && c > 0 && useChatStore.getState().activeId !== c) void open(c);
     else if (useChatStore.getState().activeId != null) useChatStore.getState().resume();
@@ -143,19 +145,24 @@ export default function ChatPage() {
   }, [agents, draftAgent]);
 
   // 漏洞拉回(2026-12-04 finding-to-chat 设计):/chat?finding=&agent= 预填草稿,
-  // 不自动发送;处理一次即清查询参数,防切页签回来重复预填。详情拉取失败回退仅提及 token。
+  // 不自动发送。**始终新开一个草稿会话**——不把内容塞进上一次/正在运行的会话。
+  // 详情里的 task_id 会预选为草稿的任务上下文(可在发送前改)。
   const prefillDone = useRef(false);
   useEffect(() => {
     if (prefillDone.current) return;
     const findingId = params.get('finding');
     if (!findingId) return;
     prefillDone.current = true;
+    // 立即退出当前会话回到草稿态,避免预填内容落进正在运行的对话。
+    closeActive();
+    setDraftTaskId(null);
     const agentParam = params.get('agent');
     if (agentParam) setDraftAgent(agentParam);
     void (async () => {
       let name = '';
       let endpoint = '';
       let parameter = '';
+      let findingTaskId: number | null = null;
       let draftAssets: Array<{ label: string; type: string }> = [];
       try {
         const f = await api<{
@@ -163,11 +170,14 @@ export default function ChatPage() {
           vuln_class?: string;
           endpoint?: string;
           parameter?: string;
+          task_id?: string | number;
           assets?: Array<{ label?: string; type?: string }>;
         }>(`/api/exploration/findings/${findingId}`);
         name = f.name || f.vuln_class || '';
         endpoint = f.endpoint || '';
         parameter = f.parameter || '';
+        const tid = Number(f.task_id);
+        if (Number.isFinite(tid) && tid > 0) findingTaskId = tid;
         draftAssets = (f.assets ?? [])
           .filter((a) => typeof a?.label === 'string' && a.label)
           .map((a) => ({ label: a.label as string, type: typeof a.type === 'string' ? a.type : '' }));
@@ -175,9 +185,11 @@ export default function ChatPage() {
         // 回退为仅提及 token 的草稿
       }
       setInput(buildFindingChatDraft(findingId, name, endpoint, parameter, draftAssets));
+      if (findingTaskId != null) setDraftTaskId(findingTaskId);
       const next = new URLSearchParams(params);
       next.delete('finding');
       next.delete('agent');
+      next.delete('c');
       setParams(next, { replace: true });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -295,6 +307,9 @@ export default function ChatPage() {
               options={[
                 { value: '', label: '不绑定任务(可选)' },
                 ...tasks.map((t) => ({ value: t.id, label: taskLabel(t) })),
+                ...(draftTaskId != null && !tasks.some((t) => Number(t.id) === draftTaskId)
+                  ? [{ value: String(draftTaskId), label: `#${draftTaskId}(任务未加载)` }]
+                  : []),
               ]}
             />
           </span>
