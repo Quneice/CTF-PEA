@@ -9,12 +9,24 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Quneice/CTF-PEA/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 // assetInterceptCandidates 提取一条待插入资产输入项的 域名/IP/URL 候选串，用于资产拦截匹配。
 // URL 的 host 会拆出归类，使「只带 URL」的服务/端点资产也能被 域名/IP 规则命中。
+// credentialAuthField returns the first non-empty string value among keys.
+func credentialAuthField(auth map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := auth[key].(string); ok {
+			if s := strings.TrimSpace(v); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
 func assetInterceptCandidates(item assetInputItem) (domains, ips, urls []string) {
 	add := func(dst *[]string, s string) {
 		if s = strings.TrimSpace(s); s != "" {
@@ -344,6 +356,44 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					errs = append(errs, errEntry{Index: i, Error: err.Error()})
 					continue
 				}
+				// auth 双写：旧结构原样保留在 assets.auth，同时进入凭据库供后续
+				// 测试复用（明文，按产品要求）。
+				for _, auth := range item.Auth {
+					credDomain := strings.TrimSpace(item.Domain)
+					if credDomain == "" {
+						credDomain = strings.TrimSpace(item.IP)
+					}
+					if credDomain == "" && item.URL != "" {
+						if u, parseErr := url.Parse(item.URL); parseErr == nil {
+							credDomain = u.Hostname()
+						}
+					}
+					rawAuth, _ := json.Marshal(auth)
+					credType := credentialAuthField(auth, "type")
+					if credType == "" {
+						credType = "password"
+					}
+					account := credentialAuthField(auth, "username", "user", "account", "login")
+					secret := credentialAuthField(auth, "password", "secret", "token")
+					if account == "" && secret == "" {
+						continue
+					}
+					if _, credErr := t.as.UpsertAssetCredential(db.AssetCredentialInput{
+						FirstTaskID:    taskID,
+						CredentialType: credType,
+						Account:        account,
+						Domain:         credDomain,
+						SecretValue:    secret,
+						SecretExtra:    string(rawAuth),
+						TargetAssetID:  id,
+						SourceAssetID:  id,
+						Source:         "insert_assets",
+						Status:         "unknown",
+						Notes:          "insert_assets auth",
+					}); credErr != nil {
+						errs = append(errs, errEntry{Index: i, Error: "资产已保存，凭据未保存：" + credErr.Error()})
+					}
+				}
 				if intelligenceEnabled() && typ == "service" && taskID > 0 {
 					for _, auth := range item.Auth {
 						raw, _ := json.Marshal(auth)
@@ -557,6 +607,7 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 			"DSL：field=value 模糊(ILIKE) | field==value 精确 | field!=value 排除 | 数字字段支持 > >= < <= | 裸词=全文模糊；AND/OR 组合(AND 优先级高)，可用括号分组。资产类型用独立 type 参数，不写进 DSL。\n"+
 			"未传 id/ids 时 dsl 必须非空（不允许无条件全量查询）。\n"+
 			"可用字段：domain(根/子/服务域名)、root_domain、ip、url、page_title、icp、service_name、app_name、method(如 GET/POST)、service_type(http|other)、record_type(如 A/CNAME)、technology(数组，=模糊 ==精确)、port/status_code/company_id(整数)。\n"+
+			"资产状态字段：detail_kind、online_status、activity_level、activity_score(数值)、network_position、category_id、access_path_status、has_privilege/has_foothold(布尔)；返回的每个资产含 online_status/activity_level/activity_score/network_position/privilege_count/foothold_count/access_path_count 等状态与权限计数。\n"+
 			"示例：status_code>=400 AND technology=shiro ；(port==80 OR port==443) AND technology=nginx",
 		obj(map[string]any{
 			"dsl":    str(`DSL 查询表达式（语法/字段见工具描述）。未传 id/ids 时必须非空。`),
