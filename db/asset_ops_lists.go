@@ -8,13 +8,50 @@ import (
 // AssetOpsFilter selects rows from one ops table. Only fields relevant to the
 // requested kind are applied.
 type AssetOpsFilter struct {
-	CompanyID   int64
-	TaskID      int64
-	AssetID     int64
+	CompanyID    int64
+	TaskID       int64
+	AssetID      int64
 	AccessPathID int64
-	Status      string
-	Limit       int
-	Offset      int
+	Status       string
+	Limit        int
+	Offset       int
+}
+
+// AssetCategoryCount is one category name with its task-asset count.
+type AssetCategoryCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// TaskCategoryCounts counts a task's assets per category (uncategorized included).
+func (s *AssetStore) TaskCategoryCounts(taskID int64) ([]AssetCategoryCount, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	if taskID <= 0 {
+		return nil, fmt.Errorf("task id is required")
+	}
+	rows, err := s.db.Query(`
+SELECT COALESCE(c.name,'未分类') AS name, count(DISTINCT a.id) AS n
+FROM assets a
+LEFT JOIN asset_category_links l ON l.asset_id = a.id
+LEFT JOIN asset_categories c ON c.id = l.category_id
+WHERE EXISTS (SELECT 1 FROM json_each(a.task_ids) je WHERE je.value = ?1)
+GROUP BY COALESCE(c.name,'未分类')
+ORDER BY n DESC, name`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetCategoryCount{}
+	for rows.Next() {
+		var c AssetCategoryCount
+		if err := rows.Scan(&c.Name, &c.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // ListAssetOpsRows returns ops-table rows as column maps. It backs the

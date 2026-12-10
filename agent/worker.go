@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Quneice/CTF-PEA/db"
-	"github.com/Quneice/CTF-PEA/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it
@@ -47,16 +47,16 @@ type Worker struct {
 	model           string
 	// agentKey selects the phase agent's prompt, skills, MCP tools and tool
 	// bindings. Empty means the generic "worker" (legacy behavior).
-	agentKey string
-	workDir         string
-	proxyAddr       string
-	proxyAddrFn     func() string
-	proxyCACert     string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
-	webSearch       WebSearchOpts     // web_search tool backend selection (off by default)
-	tx              *transcript.Store // raw LLM conversation persistence (nil = off)
-	window          int               // context window in tokens (for compaction)
-	windowFn        func() int        // optional dynamic task-chain minimum
-	maxTurns        int               // max agent turns per run (0 = unlimited)
+	agentKey    string
+	workDir     string
+	proxyAddr   string
+	proxyAddrFn func() string
+	proxyCACert string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	webSearch   WebSearchOpts     // web_search tool backend selection (off by default)
+	tx          *transcript.Store // raw LLM conversation persistence (nil = off)
+	window      int               // context window in tokens (for compaction)
+	windowFn    func() int        // optional dynamic task-chain minimum
+	maxTurns    int               // max agent turns per run (0 = unlimited)
 	// runTimeout is the wall-clock budget for the main exploration of one intent
 	// (0 = unlimited). When it fires, the run is cut and a settlement round is
 	// forced so already-identified facts get written back instead of being lost.
@@ -469,6 +469,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
 	sysBody += reconContextBlock(scopeChecker, taskID) // 侦察工作台情报(session-fixed,缓存边界内)
+	sysBody += assetOpsContextBlock(taskID)            // 资产状态/分类/路径/权限摘要(session-fixed)
 	intentBlock := renderIntentTask(intent)
 	assetsBlock := ""
 	if as != nil {

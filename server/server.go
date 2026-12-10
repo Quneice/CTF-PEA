@@ -87,6 +87,10 @@ type Server struct {
 	probeMu  sync.Mutex
 	probeJob *assetProbeJob
 
+	// assetOpsCache keeps each task's <asset-ops-context> block byte-stable for
+	// the session (mirrors the recon-context cache contract).
+	assetOpsCache sync.Map // taskID -> string
+
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
@@ -222,6 +226,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.wireTaskReportHooks()
 	// 侦察工作台情报 → 任务提示词 recon-context 注入（见 recon_context.go）。
 	agent.ReconContextProvider = s.reconContextBlock
+	// 资产状态/分类/路径/权限 → 任务提示词 asset-ops-context 注入（见 asset_ops_context.go）。
+	agent.AssetOpsContextProvider = s.assetOpsContextBlock
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()

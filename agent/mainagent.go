@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Quneice/CTF-PEA/db"
-	"github.com/Quneice/CTF-PEA/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
 // MainAgent is the thin human-interface orchestrator (docs §4.2 / §7). The human
@@ -102,8 +102,14 @@ const mainAgentDefaultTmpl = `你是一个授权渗透测试系统的"主 agent"
 
 不要编造发现；只根据工具返回的真实数据回答。`
 
-func mainAgentSystem(goal, dataDir, workDir string) string {
-	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+func mainAgentSystem(goal, dataDir, workDir string, assetSummary ...string) string {
+	summary := ""
+	if len(assetSummary) > 0 {
+		summary = assetSummary[0]
+	}
+	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{
+		Goal: goal, AssetSummary: summary, DataDir: dataDir, Now: nowStr(),
+	})
 	return body + artifactSpec(workDir)
 }
 
@@ -139,8 +145,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
-	sysBody := mainAgentSystem(goal, m.workDir, mainDir)
+	sysBody := mainAgentSystem(goal, m.workDir, mainDir, BuildAssetSummary(as, taskID))
 	sysBody += reconContextBlock(scopeChecker, taskID) // 侦察工作台情报(session-fixed,缓存边界内)
+	sysBody += assetOpsContextBlock(taskID)            // 资产状态/分类/路径/权限摘要(session-fixed)
 	system, boundary := deferredSystem(sysBody, def)
 	proxyAddr := m.proxyAddr
 	if m.proxyAddrFn != nil {
