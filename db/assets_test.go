@@ -1768,9 +1768,9 @@ func seedDSLEnrichAssets(t *testing.T, av2 *AssetStore, d *DB) map[string]int64 
 	mk("dsl-svc.io", "http")
 	mk("dsl-other.io", "other")
 	d.Exec(`UPDATE assets SET country='中国', city='杭州', asn='AS9808', org='CMNET', os='Linux' WHERE domain='dsl-geo.io'`)
-	d.Exec(`UPDATE assets SET banner='nginx/1.24 server header' WHERE domain='dsl-svc.io' AND type='service'`)
+	d.Exec(`UPDATE assets SET banner='nginx/1.24 server header' WHERE domain='dsl-svc.io' AND type='service' AND service_type='http'`)
 	d.Exec(`UPDATE assets SET tags='["web","edge"]', note='边界', importance='high', asset_status='alive', source_type='engine', batch_id='bdsl', created_by_batch='bdsl' WHERE domain='dsl-other.io' AND type='service'`)
-	d.Exec(`UPDATE assets SET extra='{"cert_issuer":"Let''s Encrypt"}' WHERE domain='dsl-svc.io' AND type='service'`)
+	d.Exec(`UPDATE assets SET extra='{"cert_issuer":"Let''s Encrypt"}' WHERE domain='dsl-svc.io' AND type='service' AND service_type='http'`)
 	t.Cleanup(func() {
 		d.Exec(`DELETE FROM assets WHERE domain LIKE 'dsl-%'`)
 	})
@@ -1922,5 +1922,261 @@ func TestOpenOnOldSchemaAppliesImportMigration(t *testing.T) {
 	var idx int
 	if err := d.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_assets_country'`).Scan(&idx); err != nil || idx != 1 {
 		t.Fatalf("conditional index missing after migration: %d %v", idx, err)
+	}
+}
+
+// detailRowCount returns how many rows a detail table holds for one asset.
+func detailRowCount(t *testing.T, d *DB, table string, assetID int64) int {
+	t.Helper()
+	var n int
+	if err := d.QueryRow("SELECT count(*) FROM "+table+" WHERE asset_id = ?1", assetID).Scan(&n); err != nil {
+		t.Fatalf("count %s for asset %d: %v", table, assetID, err)
+	}
+	return n
+}
+
+func assetDetailKind(t *testing.T, d *DB, assetID int64) string {
+	t.Helper()
+	var kind string
+	if err := d.QueryRow(`SELECT detail_kind FROM assets WHERE id = ?1`, assetID).Scan(&kind); err != nil {
+		t.Fatalf("detail_kind for asset %d: %v", assetID, err)
+	}
+	return kind
+}
+
+func TestUpsertWritesDetailAndProjection(t *testing.T) {
+	d, store, _ := testSetup(t)
+	defer d.Close()
+
+	rootID, err := store.UpsertRootDomain(UpsertRootDomainReq{Domain: "dual.example.test", ICP: "ICP-DUAL"})
+	if err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	ipID, err := store.UpsertIP(UpsertIPReq{IP: "10.0.0.5", OS: "linux"})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	subID, err := store.UpsertSubdomain(UpsertSubdomainReq{
+		Domain: "www.dual.example.test", RecordType: "A", RecordValue: []string{"10.0.0.5"},
+	})
+	if err != nil {
+		t.Fatalf("upsert subdomain: %v", err)
+	}
+	appID, err := store.UpsertApp(UpsertAppReq{
+		Name: "DualApp", BundleID: "com.dual.app", Category: "portal",
+	})
+	if err != nil {
+		t.Fatalf("upsert app: %v", err)
+	}
+	httpID, err := store.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL: "https://web.dual.example.test/login", PageTitle: "Login",
+	})
+	if err != nil {
+		t.Fatalf("upsert http service: %v", err)
+	}
+	sshID, err := store.UpsertOtherService(UpsertOtherServiceReq{
+		IP: "10.0.0.5", Port: 22, ServiceName: "ssh",
+	})
+	if err != nil {
+		t.Fatalf("upsert other service: %v", err)
+	}
+	epID, err := store.UpsertEndpoint(UpsertEndpointReq{
+		URL: "https://api.dual.example.test/v1/users", Method: "POST",
+	})
+	if err != nil {
+		t.Fatalf("upsert endpoint: %v", err)
+	}
+
+	want := []struct {
+		name   string
+		table  string
+		id     int64
+		kind   string
+		column string
+		value  string
+	}{
+		{"root", "asset_root_domains", rootID, "root_domain", "domain", "dual.example.test"},
+		{"ip", "asset_ips", ipID, "ip", "ip", "10.0.0.5"},
+		{"subdomain", "asset_subdomains", subID, "subdomain", "fqdn", "www.dual.example.test"},
+		{"app", "asset_apps", appID, "app", "app_name", "DualApp"},
+		{"http", "asset_web_pages", httpID, "web_page", "url", "https://web.dual.example.test/login"},
+		{"ssh", "asset_services", sshID, "service", "service_name", "ssh"},
+		{"endpoint", "asset_apis", epID, "api", "method", "POST"},
+	}
+	for _, tc := range want {
+		if n := detailRowCount(t, d, tc.table, tc.id); n != 1 {
+			t.Fatalf("%s detail rows = %d, want 1", tc.name, n)
+		}
+		if got := assetDetailKind(t, d, tc.id); got != tc.kind {
+			t.Fatalf("%s detail_kind = %q, want %q", tc.name, got, tc.kind)
+		}
+		var got string
+		if err := d.QueryRow("SELECT "+tc.column+" FROM "+tc.table+" WHERE asset_id = ?1", tc.id).Scan(&got); err != nil {
+			t.Fatalf("%s detail %s: %v", tc.name, tc.column, err)
+		}
+		if got != tc.value {
+			t.Fatalf("%s detail %s = %q, want %q", tc.name, tc.column, got, tc.value)
+		}
+	}
+
+	// The HTTP service root owns a web_page detail plus an ensured network
+	// service asset for the same host:port.
+	var serviceCount int
+	if err := d.QueryRow(`
+SELECT count(*) FROM asset_services svc
+JOIN assets a ON a.id = svc.asset_id
+WHERE a.type='service' AND a.service_type='other' AND a.port=443
+  AND a.domain='web.dual.example.test'`).Scan(&serviceCount); err != nil {
+		t.Fatalf("count ensured http service: %v", err)
+	}
+	if serviceCount != 1 {
+		t.Fatalf("ensured http service rows = %d, want 1", serviceCount)
+	}
+
+	// Re-running every upsert must update in place, never duplicate details.
+	if _, err := store.UpsertRootDomain(UpsertRootDomainReq{Domain: "dual.example.test", ICP: "ICP-DUAL-2"}); err != nil {
+		t.Fatalf("re-upsert root: %v", err)
+	}
+	if _, err := store.UpsertIP(UpsertIPReq{IP: "10.0.0.5", City: "Shanghai"}); err != nil {
+		t.Fatalf("re-upsert ip: %v", err)
+	}
+	if _, err := store.UpsertSubdomain(UpsertSubdomainReq{
+		Domain: "www.dual.example.test", RecordType: "A", RecordValue: []string{"10.0.0.5"},
+	}); err != nil {
+		t.Fatalf("re-upsert subdomain: %v", err)
+	}
+	if _, err := store.UpsertApp(UpsertAppReq{Name: "DualApp", BundleID: "com.dual.app", Category: "portal"}); err != nil {
+		t.Fatalf("re-upsert app: %v", err)
+	}
+	if _, err := store.UpsertHTTPService(UpsertHTTPServiceReq{URL: "https://web.dual.example.test/login"}); err != nil {
+		t.Fatalf("re-upsert http service: %v", err)
+	}
+	if _, err := store.UpsertOtherService(UpsertOtherServiceReq{IP: "10.0.0.5", Port: 22, ServiceName: "ssh"}); err != nil {
+		t.Fatalf("re-upsert other service: %v", err)
+	}
+	if _, err := store.UpsertEndpoint(UpsertEndpointReq{
+		URL: "https://api.dual.example.test/v1/users", Method: "POST",
+	}); err != nil {
+		t.Fatalf("re-upsert endpoint: %v", err)
+	}
+	for _, tc := range want {
+		if n := detailRowCount(t, d, tc.table, tc.id); n != 1 {
+			t.Fatalf("%s detail rows after re-upsert = %d, want 1", tc.name, n)
+		}
+	}
+	var rootICP string
+	if err := d.QueryRow(`SELECT icp FROM asset_root_domains WHERE asset_id = ?1`, rootID).Scan(&rootICP); err != nil {
+		t.Fatalf("root icp: %v", err)
+	}
+	if rootICP != "ICP-DUAL-2" {
+		t.Fatalf("root icp = %q, want updated ICP-DUAL-2", rootICP)
+	}
+
+	// Legacy fields remain readable through the existing DTO/DSL.
+	assets, err := store.GetByIDs([]int64{httpID, sshID})
+	if err != nil {
+		t.Fatalf("get legacy fields: %v", err)
+	}
+	if len(assets) != 2 {
+		t.Fatalf("assets = %d, want 2", len(assets))
+	}
+	byID := map[int64]*Asset{}
+	for _, a := range assets {
+		byID[a.ID] = a
+	}
+	if byID[httpID].URL != "https://web.dual.example.test/login" || byID[httpID].ServiceName != "HTTPS" {
+		t.Fatalf("http legacy fields = %+v", byID[httpID])
+	}
+	if byID[sshID].Port == nil || *byID[sshID].Port != 22 || byID[sshID].ServiceName != "ssh" {
+		t.Fatalf("ssh legacy fields = %+v", byID[sshID])
+	}
+	hits, err := store.QueryDSL(`service_name=ssh`, "", 0, 50, 0)
+	if err != nil {
+		t.Fatalf("legacy dsl: %v", err)
+	}
+	if !asset360HasID(hits, sshID) {
+		t.Fatalf("service_name=ssh did not return %d", sshID)
+	}
+
+	// Ops writes maintain the count projections on the asset root.
+	task, err := d.CreateTask("dual-write ops", "projection counts", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := store.UpsertAssetPrivilege(AssetPrivilegeInput{
+		TaskID: task.ID, AssetID: ipID, Account: "root", PrivilegeLevel: "root", Status: "active",
+	}); err != nil {
+		t.Fatalf("upsert privilege: %v", err)
+	}
+	if _, err := store.UpsertAssetFoothold(AssetFootholdInput{
+		TaskID: task.ID, AssetID: ipID, Mechanism: "cron", Name: "persist", Status: "active",
+	}); err != nil {
+		t.Fatalf("upsert foothold: %v", err)
+	}
+	if _, err := store.UpsertAssetAccessPath(AssetAccessPathInput{
+		TaskID: task.ID, Name: "vpn", PathType: "vpn", TargetAssetID: ipID,
+		Status: "available", Availability: "available",
+	}); err != nil {
+		t.Fatalf("upsert access path: %v", err)
+	}
+	var privilegeCount, footholdCount, accessPathCount int
+	if err := d.QueryRow(`
+SELECT privilege_count, foothold_count, access_path_count
+FROM assets WHERE id = ?1`, ipID).Scan(&privilegeCount, &footholdCount, &accessPathCount); err != nil {
+		t.Fatalf("load projections: %v", err)
+	}
+	if privilegeCount != 1 || footholdCount != 1 || accessPathCount != 1 {
+		t.Fatalf("ops projections = %d/%d/%d, want 1/1/1", privilegeCount, footholdCount, accessPathCount)
+	}
+}
+
+func TestUpdateAssetAnnotationWritesStatus(t *testing.T) {
+	d, store, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := store.UpsertRootDomain(UpsertRootDomainReq{Domain: "annot-status.test"})
+	if err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	alive := "alive"
+	if err := store.UpdateAssetAnnotation(id, AssetAnnotation{AssetStatus: &alive}); err != nil {
+		t.Fatalf("annotate alive: %v", err)
+	}
+	var online string
+	if err := d.QueryRow(`SELECT online_status FROM asset_status WHERE asset_id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load asset_status: %v", err)
+	}
+	if online != "online" {
+		t.Fatalf("asset_status.online_status = %q, want online", online)
+	}
+	if err := d.QueryRow(`SELECT online_status FROM assets WHERE id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load projection: %v", err)
+	}
+	if online != "online" {
+		t.Fatalf("assets.online_status = %q, want online", online)
+	}
+	var events int
+	if err := d.QueryRow(`SELECT count(*) FROM asset_status_events WHERE asset_id = ?1 AND event_type = 'status_changed'`, id).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("status events = %d, want 1", events)
+	}
+
+	offline := "offline"
+	if err := store.UpdateAssetAnnotation(id, AssetAnnotation{AssetStatus: &offline}); err != nil {
+		t.Fatalf("annotate offline: %v", err)
+	}
+	if err := d.QueryRow(`SELECT online_status FROM asset_status WHERE asset_id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load offline status: %v", err)
+	}
+	if online != "offline" {
+		t.Fatalf("asset_status.online_status after offline = %q", online)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM asset_status_events WHERE asset_id = ?1 AND event_type = 'status_changed'`, id).Scan(&events); err != nil {
+		t.Fatalf("count offline events: %v", err)
+	}
+	if events != 2 {
+		t.Fatalf("status events after offline = %d, want 2", events)
 	}
 }

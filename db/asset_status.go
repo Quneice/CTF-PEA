@@ -131,12 +131,59 @@ func insertAssetStatusIfMissingTx(tx *sql.Tx, in AssetStatusInput) (bool, error)
 func insertAssetStatusEventTx(tx *sql.Tx, in AssetStatusEventInput) error {
 	if _, err := tx.Exec(`
 INSERT INTO asset_status_events(asset_id, event_type, old_value, new_value, source, checked_at, detail)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, CURRENT_TIMESTAMP), ?7)`,
 		in.AssetID, in.EventType, marshalObject(in.OldValue), marshalObject(in.NewValue),
 		in.Source, nilIfEmpty(in.CheckedAt), marshalObject(in.Detail)); err != nil {
 		return fmt.Errorf("insert asset status event %d: %w", in.AssetID, err)
 	}
 	return nil
+}
+
+// applyAssetOnlineStatusTx writes one online/offline observation without
+// clobbering the independently computed activity level. It records a status
+// event only when the effective online status changes.
+func applyAssetOnlineStatusTx(tx *sql.Tx, assetID int64, online, source, method string, responseMS int, checkedAt string) error {
+	if online != "online" && online != "offline" && online != "unknown" {
+		return fmt.Errorf("online_status 只接受 online|offline|unknown,收到 %q", online)
+	}
+	var old string
+	err := tx.QueryRow(`SELECT online_status FROM asset_status WHERE asset_id = ?1`, assetID).Scan(&old)
+	if err == sql.ErrNoRows {
+		old = "unknown"
+	} else if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO asset_status(asset_id, online_status, check_method, response_time_ms,
+    last_checked_at, last_online_at, last_offline_at)
+VALUES (?1, ?2, ?3, ?4, COALESCE(?5, CURRENT_TIMESTAMP),
+    CASE WHEN ?2='online' THEN COALESCE(?5, CURRENT_TIMESTAMP) ELSE NULL END,
+    CASE WHEN ?2='offline' THEN COALESCE(?5, CURRENT_TIMESTAMP) ELSE NULL END)
+ON CONFLICT(asset_id) DO UPDATE SET
+    online_status = EXCLUDED.online_status,
+    check_method = CASE WHEN EXCLUDED.check_method <> '' THEN EXCLUDED.check_method ELSE asset_status.check_method END,
+    response_time_ms = CASE WHEN EXCLUDED.response_time_ms > 0 THEN EXCLUDED.response_time_ms ELSE asset_status.response_time_ms END,
+    last_checked_at = EXCLUDED.last_checked_at,
+    last_online_at = COALESCE(EXCLUDED.last_online_at, asset_status.last_online_at),
+    last_offline_at = COALESCE(EXCLUDED.last_offline_at, asset_status.last_offline_at),
+    updated_at = CURRENT_TIMESTAMP`,
+		assetID, online, method, responseMS, nilIfEmpty(checkedAt)); err != nil {
+		return fmt.Errorf("apply online status %d: %w", assetID, err)
+	}
+	if _, err := tx.Exec(`UPDATE assets SET online_status = ?1 WHERE id = ?2`, online, assetID); err != nil {
+		return fmt.Errorf("update online projection %d: %w", assetID, err)
+	}
+	if old == online {
+		return nil
+	}
+	return insertAssetStatusEventTx(tx, AssetStatusEventInput{
+		AssetID:   assetID,
+		EventType: "status_changed",
+		OldValue:  map[string]any{"online_status": old},
+		NewValue:  map[string]any{"online_status": online},
+		Source:    source,
+		CheckedAt: checkedAt,
+	})
 }
 
 func marshalObject(v map[string]any) string {

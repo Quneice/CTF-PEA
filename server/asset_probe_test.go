@@ -197,3 +197,68 @@ func TestProbeSourceHasNoCap(t *testing.T) {
 		t.Fatalf("nextOffset(2000,0) = %d,%v", next, done)
 	}
 }
+
+func TestAssetProbeWritesStatus(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	s.ctx = context.Background()
+	as := d.Assets()
+
+	id, err := as.UpsertIP(db.UpsertIPReq{IP: "10.99.0.7"})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	if err := as.RecordAssetProbe(id, db.AssetProbeInfo{
+		Status: "alive", Target: "10.99.0.7:22", Method: "tcp", LatencyMS: 7, At: at,
+	}); err != nil {
+		t.Fatalf("record alive probe: %v", err)
+	}
+
+	var online string
+	if err := d.QueryRow(`SELECT online_status FROM asset_status WHERE asset_id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load asset_status: %v", err)
+	}
+	if online != "online" {
+		t.Fatalf("asset_status.online_status = %q, want online", online)
+	}
+	if err := d.QueryRow(`SELECT online_status FROM assets WHERE id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load projection: %v", err)
+	}
+	if online != "online" {
+		t.Fatalf("assets.online_status = %q, want online", online)
+	}
+	var events int
+	if err := d.QueryRow(`SELECT count(*) FROM asset_status_events WHERE asset_id = ?1 AND event_type = 'status_changed'`, id).Scan(&events); err != nil {
+		t.Fatalf("count status events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("status events = %d, want 1", events)
+	}
+
+	if err := as.RecordAssetProbe(id, db.AssetProbeInfo{
+		Status: "offline", Target: "10.99.0.7:22", Method: "tcp", Error: "connection refused", At: at,
+	}); err != nil {
+		t.Fatalf("record offline probe: %v", err)
+	}
+	if err := d.QueryRow(`SELECT online_status FROM asset_status WHERE asset_id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load offline status: %v", err)
+	}
+	if online != "offline" {
+		t.Fatalf("asset_status.online_status after offline probe = %q", online)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM asset_status_events WHERE asset_id = ?1 AND event_type = 'status_changed'`, id).Scan(&events); err != nil {
+		t.Fatalf("count status events after offline: %v", err)
+	}
+	if events != 2 {
+		t.Fatalf("status events after offline = %d, want 2", events)
+	}
+
+	// The legacy probe payload stays in extra.probe for existing consumers.
+	var extra string
+	if err := d.QueryRow(`SELECT COALESCE(CAST(extra AS TEXT),'') FROM assets WHERE id = ?1`, id).Scan(&extra); err != nil {
+		t.Fatalf("load extra: %v", err)
+	}
+	if !bytes.Contains([]byte(extra), []byte(`"probe"`)) {
+		t.Fatalf("extra.probe was not preserved: %s", extra)
+	}
+}

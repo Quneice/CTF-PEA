@@ -81,6 +81,9 @@ SET status=?1,
 WHERE id=?6`, status, availability, nilIfEmpty(in.LastUsedAt), defaultString(in.Evidence, "{}"), in.Notes, id); err != nil {
 			return 0, false, err
 		}
+		if err := refreshAccessPathCountsTx(tx, id); err != nil {
+			return 0, false, err
+		}
 		return id, false, nil
 	}
 	if err != sql.ErrNoRows {
@@ -123,6 +126,9 @@ RETURNING id`,
 		defaultString(in.Evidence, "{}"), in.Notes,
 	).Scan(&id); err != nil {
 		return 0, false, fmt.Errorf("insert asset access path: %w", err)
+	}
+	if err := refreshAccessPathCountsTx(tx, id); err != nil {
+		return 0, false, err
 	}
 	return id, true, nil
 }
@@ -172,6 +178,9 @@ FROM asset_access_paths WHERE id=?1`,
 		marshalObject(map[string]any{"status": status, "availability": availability}),
 		reason, source,
 	); err != nil {
+		return err
+	}
+	if err := refreshAccessPathCountsTx(tx, id); err != nil {
 		return err
 	}
 	return tx.Commit()

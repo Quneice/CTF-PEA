@@ -69,6 +69,9 @@ SET status=?1,
 WHERE id=?5`, status, nilIfEmpty(in.LastVerifiedAt), defaultString(in.Evidence, "{}"), in.Notes, id); err != nil {
 			return 0, false, err
 		}
+		if err := refreshAssetOpsCountsTx(tx, in.AssetID); err != nil {
+			return 0, false, err
+		}
 		return id, false, nil
 	}
 	if err != sql.ErrNoRows {
@@ -88,6 +91,9 @@ RETURNING id`,
 		defaultString(in.Evidence, "{}"), in.Notes,
 	).Scan(&id); err != nil {
 		return 0, false, fmt.Errorf("insert asset privilege: %w", err)
+	}
+	if err := refreshAssetOpsCountsTx(tx, in.AssetID); err != nil {
+		return 0, false, err
 	}
 	return id, true, nil
 }

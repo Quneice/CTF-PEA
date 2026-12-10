@@ -70,6 +70,9 @@ WHERE id=?6`, status, nilIfEmpty(in.LastCheckinAt), nilIfEmpty(in.RemovedAt),
 			in.CleanupSteps, defaultString(in.Details, "{}"), id); err != nil {
 			return 0, false, err
 		}
+		if err := refreshAssetOpsCountsTx(tx, in.AssetID); err != nil {
+			return 0, false, err
+		}
 		return id, false, nil
 	}
 	if err != sql.ErrNoRows {
@@ -88,6 +91,9 @@ RETURNING id`,
 		in.CleanupSteps, defaultString(in.Evidence, "{}"), in.Notes,
 	).Scan(&id); err != nil {
 		return 0, false, fmt.Errorf("insert asset foothold: %w", err)
+	}
+	if err := refreshAssetOpsCountsTx(tx, in.AssetID); err != nil {
+		return 0, false, err
 	}
 	return id, true, nil
 }

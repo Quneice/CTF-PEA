@@ -460,7 +460,13 @@ RETURNING id`, append([]any{domain, icpVal, bindCompany(companyID), companySourc
 		newEnrichmentArgs(req.OS, req.Country, req.City, req.ASN, req.Org, req.Banner,
 			req.Extra, req.SourceType, req.SourceDetail, req.BatchKey).values()...)...,
 	).Scan(&id)
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if err := writeRootDomainDetailTx(s.tx, id, domain, req.ICP); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // AssetAnnotation is the human-annotation patch input. Every field updates
@@ -499,6 +505,9 @@ type AssetProbeResult struct {
 // last_seen; offline leaves it at the last successful sighting. extra.probe is
 // merged via JSON1 so unrelated enrichment keys are preserved.
 func (s *AssetStore) RecordAssetProbe(id int64, p AssetProbeInfo) error {
+	if id <= 0 {
+		return fmt.Errorf("asset id is required")
+	}
 	if p.Status != "alive" && p.Status != "offline" {
 		return fmt.Errorf("probe status 只接受 alive|offline,收到 %q", p.Status)
 	}
@@ -506,6 +515,21 @@ func (s *AssetStore) RecordAssetProbe(id int64, p AssetProbeInfo) error {
 	if err != nil {
 		return err
 	}
+	if s.tx != nil {
+		return recordAssetProbeTx(s.tx, id, p, string(raw))
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := recordAssetProbeTx(tx, id, p, string(raw)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func recordAssetProbeTx(tx *sql.Tx, id int64, p AssetProbeInfo, raw string) error {
 	query := `UPDATE assets SET
     asset_status = ?2,
     last_seen    = CASE WHEN ?2='alive' THEN CURRENT_TIMESTAMP ELSE last_seen END,
@@ -513,12 +537,14 @@ func (s *AssetStore) RecordAssetProbe(id int64, p AssetProbeInfo) error {
     updated_at   = CURRENT_TIMESTAMP,
     extra        = json_set(json(COALESCE(NULLIF(extra,''),'{}')), '$.probe', json(?3))
 WHERE id = ?1`
-	if s.tx != nil {
-		_, err = s.tx.Exec(query, id, p.Status, string(raw), p.StatusCode)
-	} else {
-		_, err = s.db.Exec(query, id, p.Status, string(raw), p.StatusCode)
+	if _, err := tx.Exec(query, id, p.Status, raw, p.StatusCode); err != nil {
+		return err
 	}
-	return err
+	online := "offline"
+	if p.Status == "alive" {
+		online = "online"
+	}
+	return applyAssetOnlineStatusTx(tx, id, online, "probe", p.Method, int(p.LatencyMS), p.At)
 }
 
 // RecordAssetProbes writes a batch in one transaction. Probe jobs use this to
@@ -574,9 +600,36 @@ func (s *AssetStore) UpdateAssetAnnotation(id int64, ann AssetAnnotation) error 
 	if len(set) == 0 {
 		return fmt.Errorf("无可更新的标注字段(至少提供 note/tags/importance/asset_status 之一)")
 	}
+	if s.tx != nil {
+		return updateAssetAnnotationTx(s.tx, id, ann, set, args)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := updateAssetAnnotationTx(tx, id, ann, set, args); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func updateAssetAnnotationTx(tx *sql.Tx, id int64, ann AssetAnnotation, set []string, args []any) error {
 	args = append(args, id)
-	_, err := s.db.Exec(`UPDATE assets SET `+strings.Join(set, ", ")+` WHERE id = ?`, args...)
-	return err
+	if _, err := tx.Exec(`UPDATE assets SET `+strings.Join(set, ", ")+` WHERE id = ?`, args...); err != nil {
+		return err
+	}
+	if ann.AssetStatus == nil {
+		return nil
+	}
+	online := "unknown"
+	switch *ann.AssetStatus {
+	case "alive":
+		online = "online"
+	case "offline":
+		online = "offline"
+	}
+	return applyAssetOnlineStatusTx(tx, id, online, "annotation", "manual", 0, "")
 }
 
 // ErrAssetIPInvalid marks a non-address value in an asset's ip field. Both
@@ -676,7 +729,13 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
     task_ids   = json_merge_distinct(assets.task_ids, EXCLUDED.task_ids),
     last_seen  = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`, append([]any{req.IP, csegVal, boundDomains, openPortsJSON, bindCompany(companyID), companySource, taskIDs}, ea.values()...)...).Scan(&id)
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if err := writeIPDetailTx(s.tx, id, req.IP, cseg, req.ASN, req.Org, req.Country, req.City, req.OS, req.Banner); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // AppendIPPort appends a {port, service} entry to an existing IP asset's open_ports.
@@ -829,7 +888,14 @@ ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDAT
     record_value = json_merge_distinct(assets.record_value, EXCLUDED.record_value),
     last_seen    = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`, append([]any{domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, bindCompany(companyID), companySource, taskIDs}, ea.values()...)...).Scan(&id)
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	resolved := req.RecordType == "A" || req.RecordType == "AAAA"
+	if err := writeSubdomainDetailTx(s.tx, id, domain, rootDomain, resolved); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // =====================================================================
@@ -953,7 +1019,13 @@ ON CONFLICT (app_name) WHERE type = 'app' AND bundle_id IS NULL DO UPDATE SET
     last_seen       = now()`+assetEnrichmentUpsertSet+`
 RETURNING id`, append([]any{req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs}, ea.values()...)...).Scan(&id)
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if err := writeAppDetailTx(s.tx, id, req.BundleID, req.Name, req.Category, req.Description, req.ICP); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // =====================================================================
@@ -1101,6 +1173,19 @@ RETURNING id`,
 			CompanyID: req.CompanyID,
 		})
 	}
+	var taskIDsList []int64
+	if req.TaskID > 0 {
+		taskIDsList = []int64{req.TaskID}
+	}
+	ipAssetID, resolvedIP := resolveIPAssetTx(s.tx, req.IP, domain)
+	serviceID, _, err := ensureServiceAssetTx(s.tx, id, ipAssetID, resolvedIP, domain, port, "tcp", serviceName, taskIDsList)
+	if err != nil {
+		return 0, err
+	}
+	if err := writeWebPageDetailTx(s.tx, id, serviceID, normURL, port, req.StatusCode,
+		req.PageTitle, req.FaviconMMH3, req.ContentLength, req.Technologies); err != nil {
+		return 0, err
+	}
 	return id, nil
 }
 
@@ -1239,6 +1324,10 @@ RETURNING id`,
 		})
 	}
 	s.linkHostAssets(domain, rootDomain, req.TaskID, ea, req.CompanyID)
+	ipAssetID, _ := resolveIPAssetTx(s.tx, req.IP, domain)
+	if err := writeServiceDetailTx(s.tx, id, ipAssetID, req.Port, "tcp", "other", serviceName); err != nil {
+		return 0, err
+	}
 	return id, nil
 }
 
@@ -1392,6 +1481,9 @@ RETURNING id`,
 			SourceType: req.SourceType, SourceDetail: req.SourceDetail, BatchKey: req.BatchKey,
 			CompanyID: req.CompanyID,
 		})
+	}
+	if err := writeAPIDetailTx(s.tx, id, 0, method, normURL, port, req.Params, nil, nil); err != nil {
+		return 0, err
 	}
 	return id, nil
 }
