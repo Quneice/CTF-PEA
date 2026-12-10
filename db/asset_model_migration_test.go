@@ -68,3 +68,68 @@ func TestEnsureAssetModelV2_StateTableAndIdempotent(t *testing.T) {
 		t.Fatalf("latest phase = %q, want status", phase)
 	}
 }
+
+func TestEnsureAssetModelV2_DetailTablesAndProjectionColumns(t *testing.T) {
+	d := openAssetModelTestDB(t)
+	ctx := context.Background()
+
+	tables := []string{
+		"asset_root_domains",
+		"asset_subdomains",
+		"asset_ips",
+		"asset_services",
+		"asset_web_pages",
+		"asset_apis",
+		"asset_apps",
+	}
+	for _, table := range tables {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1`, table,
+		).Scan(&n); err != nil {
+			t.Fatalf("query sqlite_master(%s): %v", table, err)
+		}
+		if n != 1 {
+			t.Fatalf("detail table %s missing", table)
+		}
+		var pk int
+		if err := d.QueryRowContext(ctx,
+			`SELECT count(*) FROM pragma_table_info(?1) WHERE name='asset_id' AND pk=1`, table,
+		).Scan(&pk); err != nil {
+			t.Fatalf("query pragma_table_info(%s): %v", table, err)
+		}
+		if pk != 1 {
+			t.Fatalf("detail table %s must use asset_id as primary key", table)
+		}
+	}
+
+	cols := []string{
+		"detail_kind",
+		"online_status",
+		"activity_level",
+		"activity_score",
+		"primary_category_id",
+		"network_position",
+		"privilege_count",
+		"foothold_count",
+		"access_path_count",
+	}
+	for _, col := range cols {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT count(*) FROM pragma_table_info('assets') WHERE name=?1`, col,
+		).Scan(&n); err != nil {
+			t.Fatalf("query assets.%s: %v", col, err)
+		}
+		if n != 1 {
+			t.Fatalf("assets.%s missing", col)
+		}
+	}
+
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("first ensureAssetModelV2 after Open: %v", err)
+	}
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("second ensureAssetModelV2 must be idempotent: %v", err)
+	}
+}
