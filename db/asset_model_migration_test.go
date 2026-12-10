@@ -208,3 +208,77 @@ func TestEnsureAssetModelV2_StatusCategoryDnsTlsTables(t *testing.T) {
 		t.Fatalf("second ensureAssetModelV2 must be idempotent: %v", err)
 	}
 }
+
+func TestEnsureAssetModelV2_OpsTablesAndFindingsColumns(t *testing.T) {
+	d := openAssetModelTestDB(t)
+	ctx := context.Background()
+
+	tables := []string{
+		"asset_access_paths",
+		"asset_access_path_events",
+		"asset_credentials",
+		"asset_credential_usages",
+		"asset_privileges",
+		"asset_footholds",
+		"asset_attack_steps",
+		"asset_intel_items",
+		"asset_relations",
+		"asset_change_events",
+	}
+	for _, table := range tables {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1`, table,
+		).Scan(&n); err != nil {
+			t.Fatalf("query sqlite_master(%s): %v", table, err)
+		}
+		if n != 1 {
+			t.Fatalf("table %s missing", table)
+		}
+	}
+
+	for _, col := range []string{"exploit_status", "exploited_at"} {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT count(*) FROM pragma_table_info('findings') WHERE name=?1`, col,
+		).Scan(&n); err != nil {
+			t.Fatalf("query findings.%s: %v", col, err)
+		}
+		if n != 1 {
+			t.Fatalf("findings.%s missing", col)
+		}
+	}
+
+	companyCols := []string{
+		"org_type", "industry", "website", "address",
+		"parent_id", "importance", "aliases", "description",
+	}
+	for _, col := range companyCols {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT count(*) FROM pragma_table_info('companies') WHERE name=?1`, col,
+		).Scan(&n); err != nil {
+			t.Fatalf("query companies.%s: %v", col, err)
+		}
+		if n != 1 {
+			t.Fatalf("companies.%s missing", col)
+		}
+	}
+
+	var secretCol int
+	if err := d.QueryRowContext(ctx,
+		`SELECT count(*) FROM pragma_table_info('asset_credentials') WHERE name='secret_value'`,
+	).Scan(&secretCol); err != nil {
+		t.Fatalf("query asset_credentials.secret_value: %v", err)
+	}
+	if secretCol != 1 {
+		t.Fatalf("asset_credentials.secret_value missing")
+	}
+
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("first ensureAssetModelV2 after Open: %v", err)
+	}
+	if err := ensureAssetModelV2(ctx, d); err != nil {
+		t.Fatalf("second ensureAssetModelV2 must be idempotent: %v", err)
+	}
+}
