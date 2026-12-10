@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // AssetBackfillReport summarizes one BackfillAssetModelV2 run.
@@ -678,4 +679,227 @@ func backfillString(v any) string {
 		return s
 	}
 	return ""
+}
+
+// AssetMetadataBackfillReport summarizes status/category/tag/DNS backfill.
+type AssetMetadataBackfillReport struct {
+	Phase          string `json:"phase"`
+	Processed      int    `json:"processed"`
+	StatusInserted int    `json:"status_inserted"`
+	CategoryLinks  int    `json:"category_links"`
+	TagLinks       int    `json:"tag_links"`
+	DNSInserted    int    `json:"dns_inserted"`
+	Failed         int    `json:"failed"`
+	LastID         int64  `json:"last_id"`
+}
+
+// BackfillAssetMetadata backfills current status, categories/tags and DNS rows
+// from the legacy columns. It never overwrites an existing asset_status row and
+// re-running it is idempotent.
+func (d *DB) BackfillAssetMetadata(ctx context.Context, batchSize int) (AssetMetadataBackfillReport, error) {
+	report := AssetMetadataBackfillReport{Phase: "metadata"}
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	if err := d.Assets().EnsureDefaultAssetCategories(0); err != nil {
+		return report, err
+	}
+	state, err := d.AssetModelState(ctx)
+	if err != nil {
+		return report, err
+	}
+	lastID := int64(0)
+	if state.Phase == "metadata" {
+		lastID = state.LastID
+	}
+
+	batchNo := 0
+	for {
+		rows, err := d.QueryContext(ctx, assetSelectCols+` WHERE id > ?1 ORDER BY id LIMIT ?2`, lastID, batchSize)
+		if err != nil {
+			return report, fmt.Errorf("query assets for metadata backfill: %w", err)
+		}
+		assets, scanErr := scanAssets(rows)
+		closeErr := rows.Close()
+		if scanErr != nil {
+			return report, fmt.Errorf("scan assets for metadata backfill: %w", scanErr)
+		}
+		if closeErr != nil {
+			return report, fmt.Errorf("close metadata backfill rows: %w", closeErr)
+		}
+		if len(assets) == 0 {
+			break
+		}
+
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			return report, fmt.Errorf("begin metadata backfill batch: %w", err)
+		}
+		for _, a := range assets {
+			report.Processed++
+			lastID = a.ID
+			statusInserted, err := backfillAssetStatusTx(tx, a)
+			if err != nil {
+				report.Failed++
+			} else if statusInserted {
+				report.StatusInserted++
+			}
+			categoryLinks, tagLinks, err := backfillAssetCategoriesTx(tx, a)
+			if err != nil {
+				report.Failed++
+			} else {
+				report.CategoryLinks += categoryLinks
+				report.TagLinks += tagLinks
+			}
+			dnsInserted, err := backfillAssetDNSTx(tx, a)
+			if err != nil {
+				report.Failed++
+			} else {
+				report.DNSInserted += dnsInserted
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return report, fmt.Errorf("commit metadata backfill batch: %w", err)
+		}
+		batchNo++
+		if err := d.MarkAssetModelPhase(ctx, "metadata", batchNo, lastID); err != nil {
+			return report, err
+		}
+		if len(assets) < batchSize {
+			break
+		}
+	}
+	if batchNo == 0 {
+		if err := d.MarkAssetModelPhase(ctx, "metadata", 0, lastID); err != nil {
+			return report, err
+		}
+	}
+	report.LastID = lastID
+	return report, nil
+}
+
+func backfillAssetStatusTx(tx *sql.Tx, a *Asset) (bool, error) {
+	status := strings.TrimSpace(a.AssetStatus)
+	var probe map[string]any
+	if p, ok := a.Extra["probe"].(map[string]any); ok {
+		probe = p
+		if status == "" {
+			status = strings.TrimSpace(backfillString(p["status"]))
+		}
+	}
+	if status == "" {
+		return false, nil
+	}
+	online := "unknown"
+	switch status {
+	case "alive", "online":
+		online = "online"
+	case "offline":
+		online = "offline"
+	}
+	method, checkedAt := "", ""
+	latency := 0
+	if probe != nil {
+		method = backfillString(probe["method"])
+		checkedAt = backfillString(probe["at"])
+		latency = backfillPort(probe["latency_ms"])
+	}
+	in := AssetStatusInput{
+		AssetID:        a.ID,
+		OnlineStatus:   online,
+		ActivityLevel:  "unknown",
+		CheckMethod:    method,
+		ResponseTimeMS: latency,
+		LastCheckedAt:  checkedAt,
+		Detail:         probe,
+	}
+	if online == "online" {
+		in.LastOnlineAt = checkedAt
+	} else if online == "offline" {
+		in.LastOfflineAt = checkedAt
+	}
+	inserted, err := insertAssetStatusIfMissingTx(tx, in)
+	if err != nil || !inserted {
+		return inserted, err
+	}
+	return true, insertAssetStatusEventTx(tx, AssetStatusEventInput{
+		AssetID:   a.ID,
+		EventType: online,
+		OldValue:  map[string]any{},
+		NewValue: map[string]any{
+			"online_status":  online,
+			"activity_level": "unknown",
+			"activity_score": 0,
+		},
+		Source:    "backfill",
+		CheckedAt: checkedAt,
+		Detail:    probe,
+	})
+}
+
+func backfillAssetCategoriesTx(tx *sql.Tx, a *Asset) (categoryLinks, tagLinks int, err error) {
+	companyID := int64(0)
+	if a.CompanyID != nil {
+		companyID = *a.CompanyID
+	}
+	if strings.TrimSpace(a.Category) != "" {
+		code := legacyCategoryCode(a.Category)
+		categoryID, err := ensureAssetCategoryTx(tx, companyID, code, a.Category, "business_system")
+		if err != nil {
+			return categoryLinks, tagLinks, err
+		}
+		added, err := linkAssetCategoryTx(tx, a.ID, categoryID)
+		if err != nil {
+			return categoryLinks, tagLinks, err
+		}
+		if added {
+			categoryLinks++
+		}
+	}
+	for _, tag := range a.Tags {
+		if strings.TrimSpace(tag) == "" {
+			continue
+		}
+		tagID, err := ensureAssetTagTx(tx, companyID, tag, "custom")
+		if err != nil {
+			return categoryLinks, tagLinks, err
+		}
+		added, err := linkAssetTagTx(tx, a.ID, tagID)
+		if err != nil {
+			return categoryLinks, tagLinks, err
+		}
+		if added {
+			tagLinks++
+		}
+	}
+	return categoryLinks, tagLinks, nil
+}
+
+func backfillAssetDNSTx(tx *sql.Tx, a *Asset) (int, error) {
+	if len(a.RecordValue) == 0 {
+		return 0, nil
+	}
+	recordType := strings.TrimSpace(a.RecordType)
+	if recordType == "" {
+		recordType = "A"
+	}
+	inserted := 0
+	for _, value := range a.RecordValue {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		_, isNew, err := upsertDNSRecordTx(tx, DNSRecordInput{
+			AssetID:    a.ID,
+			RecordType: recordType,
+			Value:      value,
+			Source:     "backfill",
+		})
+		if err != nil {
+			return inserted, err
+		}
+		if isNew {
+			inserted++
+		}
+	}
+	return inserted, nil
 }

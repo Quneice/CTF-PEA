@@ -1,0 +1,187 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+)
+
+// defaultAssetCategories are the built-in business categories. company_id is
+// NULL for these templates; companies may add their own on top.
+var defaultAssetCategories = []struct {
+	Code string
+	Name string
+}{
+	{"oa", "OA"},
+	{"erp", "ERP"},
+	{"crm", "CRM"},
+	{"hr", "HR"},
+	{"portal", "门户"},
+	{"mail", "邮件"},
+	{"vpn", "VPN"},
+	{"network_device", "网络设备"},
+	{"security_device", "安全设备"},
+	{"database", "数据库"},
+	{"middleware", "中间件"},
+	{"cloud", "云平台"},
+	{"other", "其他"},
+}
+
+// EnsureDefaultAssetCategories seeds the built-in category tree for a company
+// (0 means the global template set). It is idempotent.
+func (s *AssetStore) EnsureDefaultAssetCategories(companyID int64) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("asset store unavailable")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := ensureDefaultAssetCategoriesTx(tx, companyID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func ensureDefaultAssetCategoriesTx(tx *sql.Tx, companyID int64) error {
+	for _, c := range defaultAssetCategories {
+		if _, err := ensureAssetCategoryTx(tx, companyID, c.Code, c.Name, "business_system"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetAssetCategories replaces an asset's category links and mirrors the first
+// category into assets.primary_category_id for cheap list filtering.
+func (s *AssetStore) SetAssetCategories(assetID int64, categoryIDs []int64) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("asset store unavailable")
+	}
+	if assetID <= 0 {
+		return fmt.Errorf("asset id is required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.Exec(`DELETE FROM asset_category_links WHERE asset_id=?1`, assetID); err != nil {
+		return err
+	}
+	primary := int64(0)
+	for _, categoryID := range categoryIDs {
+		if categoryID <= 0 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO asset_category_links(asset_id, category_id) VALUES (?1, ?2)`, assetID, categoryID); err != nil {
+			return err
+		}
+		if primary == 0 {
+			primary = categoryID
+		}
+	}
+	if _, err := tx.Exec(`UPDATE assets SET primary_category_id=?1 WHERE id=?2`, primary, assetID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func ensureAssetCategoryTx(tx *sql.Tx, companyID int64, code, name, categoryType string) (int64, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return 0, fmt.Errorf("category code is required")
+	}
+	var id int64
+	err := tx.QueryRow(`
+SELECT id FROM asset_categories
+WHERE COALESCE(company_id,0)=?1 AND code=?2
+LIMIT 1`, companyID, code).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if err != sql.ErrNoRows {
+		return 0, err
+	}
+	var company any
+	if companyID > 0 {
+		company = companyID
+	}
+	if categoryType == "" {
+		categoryType = "business_system"
+	}
+	if err := tx.QueryRow(`
+INSERT INTO asset_categories(company_id, code, name, category_type)
+VALUES (?1, ?2, ?3, ?4)
+RETURNING id`, company, code, name, categoryType).Scan(&id); err != nil {
+		return 0, fmt.Errorf("insert asset category %q: %w", code, err)
+	}
+	return id, nil
+}
+
+func linkAssetCategoryTx(tx *sql.Tx, assetID, categoryID int64) (bool, error) {
+	res, err := tx.Exec(`INSERT OR IGNORE INTO asset_category_links(asset_id, category_id) VALUES (?1, ?2)`, assetID, categoryID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func ensureAssetTagTx(tx *sql.Tx, companyID int64, name, category string) (int64, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("tag name is required")
+	}
+	if category == "" {
+		category = "custom"
+	}
+	var id int64
+	err := tx.QueryRow(`
+SELECT id FROM asset_tags
+WHERE COALESCE(company_id,0)=?1 AND category=?2 AND name=?3
+LIMIT 1`, companyID, category, name).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if err != sql.ErrNoRows {
+		return 0, err
+	}
+	var company any
+	if companyID > 0 {
+		company = companyID
+	}
+	if err := tx.QueryRow(`
+INSERT INTO asset_tags(company_id, name, category)
+VALUES (?1, ?2, ?3)
+RETURNING id`, company, name, category).Scan(&id); err != nil {
+		return 0, fmt.Errorf("insert asset tag %q: %w", name, err)
+	}
+	return id, nil
+}
+
+func linkAssetTagTx(tx *sql.Tx, assetID, tagID int64) (bool, error) {
+	res, err := tx.Exec(`INSERT OR IGNORE INTO asset_tag_links(asset_id, tag_id) VALUES (?1, ?2)`, assetID, tagID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// legacyCategoryCode turns a legacy free-text app category into a stable code.
+func legacyCategoryCode(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return ""
+	}
+	name = strings.ReplaceAll(name, " ", "_")
+	return "legacy_" + name
+}

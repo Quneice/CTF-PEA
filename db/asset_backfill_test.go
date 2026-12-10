@@ -275,6 +275,8 @@ LIMIT 1`).Scan(&svc22); err != nil {
 func TestEnsureServiceAssetForEndpointNilTaskIDsUsesEmptyJSON(t *testing.T) {
 	d := openOldSchemaServiceDB(t)
 
+
+
 	id, err := d.Assets().EnsureServiceAssetForEndpoint(201, 8080, "tcp", "http-alt", nil)
 	if err != nil {
 		t.Fatalf("EnsureServiceAssetForEndpoint: %v", err)
@@ -295,5 +297,128 @@ func TestEnsureServiceAssetForEndpointNilTaskIDsUsesEmptyJSON(t *testing.T) {
 	}
 	if detail != 1 {
 		t.Fatalf("service detail rows = %d, want 1", detail)
+	}
+}
+
+func openOldSchemaMetadataDB(t *testing.T) *DB {
+	t.Helper()
+	oldSchema, err := os.ReadFile("testdata/old_schema.sql")
+	if err != nil {
+		t.Fatalf("read old schema: %v", err)
+	}
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "old-metadata.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := raw.Exec(string(oldSchema)); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed old schema: %v", err)
+	}
+	if _, err := raw.Exec(`
+INSERT INTO assets(id,type,domain,root_domain,record_type,record_value,category,extra,task_ids,technologies,auth,params,open_ports)
+VALUES (301,'subdomain','sub.example.com','example.com','A','["1.2.3.4"]','社交','{}','[]','[]','[]','[]','[]')
+`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed metadata asset: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open migrated old db: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	if _, err := d.Exec(`
+UPDATE assets
+SET asset_status='alive',
+    tags='["web","edge"]',
+    extra='{"probe":{"status":"alive","method":"dns","latency_ms":12,"at":"2026-12-10T00:00:00Z"}}'
+WHERE id=301`); err != nil {
+		t.Fatalf("seed metadata columns: %v", err)
+	}
+	return d
+}
+
+func TestBackfillStatusCategoryDns(t *testing.T) {
+	d := openOldSchemaMetadataDB(t)
+	ctx := context.Background()
+
+	first, err := d.BackfillAssetMetadata(ctx, 10)
+	if err != nil {
+		t.Fatalf("metadata backfill: %v", err)
+	}
+	if first.Phase != "metadata" {
+		t.Fatalf("phase = %q, want metadata", first.Phase)
+	}
+	if first.StatusInserted != 1 {
+		t.Fatalf("status inserted = %d, want 1", first.StatusInserted)
+	}
+	if first.DNSInserted != 1 {
+		t.Fatalf("dns inserted = %d, want 1", first.DNSInserted)
+	}
+
+	var online string
+	if err := d.QueryRowContext(ctx,
+		`SELECT online_status FROM asset_status WHERE asset_id=301`).Scan(&online); err != nil {
+		t.Fatalf("read asset_status: %v", err)
+	}
+	if online != "online" {
+		t.Fatalf("online_status = %q, want online", online)
+	}
+	var projection string
+	if err := d.QueryRowContext(ctx,
+		`SELECT online_status FROM assets WHERE id=301`).Scan(&projection); err != nil {
+		t.Fatalf("read assets projection: %v", err)
+	}
+	if projection != "online" {
+		t.Fatalf("assets.online_status = %q, want online", projection)
+	}
+
+	var events int
+	if err := d.QueryRowContext(ctx,
+		`SELECT count(*) FROM asset_status_events WHERE asset_id=301`).Scan(&events); err != nil {
+		t.Fatalf("count status events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("status events = %d, want 1", events)
+	}
+
+	var dnsValue, dnsType string
+	var isCurrent int
+	if err := d.QueryRowContext(ctx,
+		`SELECT value, record_type, is_current FROM asset_dns_records WHERE asset_id=301`).Scan(&dnsValue, &dnsType, &isCurrent); err != nil {
+		t.Fatalf("read dns record: %v", err)
+	}
+	if dnsValue != "1.2.3.4" || dnsType != "A" || isCurrent != 1 {
+		t.Fatalf("dns = %q/%q current=%d, want 1.2.3.4/A/1", dnsValue, dnsType, isCurrent)
+	}
+
+	var categoryLinks int
+	if err := d.QueryRowContext(ctx,
+		`SELECT count(*) FROM asset_category_links WHERE asset_id=301`).Scan(&categoryLinks); err != nil {
+		t.Fatalf("count category links: %v", err)
+	}
+	if categoryLinks != 1 {
+		t.Fatalf("category links = %d, want 1", categoryLinks)
+	}
+	var tagLinks int
+	if err := d.QueryRowContext(ctx,
+		`SELECT count(*) FROM asset_tag_links WHERE asset_id=301`).Scan(&tagLinks); err != nil {
+		t.Fatalf("count tag links: %v", err)
+	}
+	if tagLinks != 2 {
+		t.Fatalf("tag links = %d, want 2", tagLinks)
+	}
+
+	second, err := d.BackfillAssetMetadata(ctx, 10)
+	if err != nil {
+		t.Fatalf("second metadata backfill: %v", err)
+	}
+	if second.StatusInserted != 0 || second.DNSInserted != 0 ||
+		second.CategoryLinks != 0 || second.TagLinks != 0 {
+		t.Fatalf("second report = %+v, want no new rows", second)
 	}
 }
