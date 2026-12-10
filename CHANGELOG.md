@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+### 新增与改进
+
+- 阶段智能体与内网资产模型：planner 给 intent 打 `phase`（recon/vuln_test/exploit/privesc/lateral/cleanup），引擎领取后路由到独立阶段 worker；每个阶段有独立提示词、技能、工具绑定和可选模型，高危阶段带前置条件（利用需 confirmed finding/observed fact，提权/横向需 active access/pivot，清理需一次性人工审批）。新增网络分段/跳板/主机访问/可达路径模型与 `register_network_segment`/`register_pivot`/`close_pivot`/`upsert_host_access`/`list_network_map`/`link_network_path` 工具；拓扑图展示安全域、跳板和可达边；MCP 可见性支持工具级隔离。设计：`docs/superpowers/specs/2026-12-09-phase-agents-and-internal-network-design.md`。
+- MCP 按阶段真实拆分：`mcp_servers` 新增 `tool_filter`（raw 工具名 JSON 数组，空=全部），为六个阶段各创建一个指向同一 sidecar、但只暴露本阶段工具子集的 MCP 服务器行（`Pentest Tools · 信息收集/漏洞测试/…`）；阶段 agent 只授权到自己的分组，通用 agent 仍用完整入口。MCP 管理页新增「配置 → 工具范围」手动勾选工具（`GET /api/mcp/{id}/tools?full=1` 拉取 live 完整目录），服务重启时保留用户编辑的范围并同步 sidecar 端点。
+- 阶段知识库与 Skill 分类：`agent/phase_skills.go` 把 `desktop/skills` 全部技能按 recon/vuln_test/exploit/privesc/lateral/cleanup 分类，跨阶段技能归入 shared 并授权给全部阶段；启动时为每个阶段生成 `phase-<phase>-kb` 索引技能。阶段 worker 的系统提示注入 `<phase-knowledge-base>`，要求本 intent 第一次工具动作优先调用对应 KB 技能，再按意图加载具体技能；Skill 页支持按阶段过滤并在详情显示阶段标签。
+- 资产探活：资产页新增「资产探活」按钮（选中资产 / 当前页签与 DSL 范围 / 全部资产），后台异步执行 HTTP(S)、TCP、DNS 探测，实时进度条显示存活/离线数量；结果写回 `asset_status`、`last_seen` 和 `extra.probe`，表格新增存活状态列，详情抽屉显示最近探活方式、时间与错误。接口：`POST /api/assets/probe` + `GET /api/assets/probe`。探活采用 512 并发、分页流式读取（无数量上限）、IP 多端口并行探测，并以 512 条/事务批量写回，适合大规模资产库。
+- 资产库树形视图与筛选：资产库改为单一资产树视图（不分页，一次返回全部匹配节点），按 company → 根域名/IP → 子域 → 服务 → 接口组装可折叠树（IP 优先作为服务父节点，展开 IP 即可看到全部服务与接口）；树节点可勾选/查看详情，新增存活状态/重要性/公司/安全域/跳板的组合筛选并与 DSL 叠加；资产树展示安全域/跳板信息，详情抽屉同步展示。接口：`GET /api/assets/tree`、`GET /api/network/options`。
+- 资产管理增强与网络空间搜索引擎导入：资产新增结构化扩展字段（OS/国家/城市/ASN/组织/Banner 正式列，证书/JARM 等长尾进 `extra`）、人工标注（备注/标签/重要性/存活状态，详情抽屉可编辑，`PATCH /api/assets/{id}`）与来源批次追踪（`source_type`/`source_detail`/`created_by_batch`，批次可整体回滚——仅删除该批新建且未被任务认领/人工标注的资产）。资产页新增「导入资产」抽屉：FOFA/Hunter 鹰图/360 Quake/Shodan 四平台 API 直连查询（凭据存本地 settings，GET 脱敏）或上传平台导出文件（xlsx/csv/json 自动识别），预览带「库内已存在」标记、勾选后入库；一条引擎记录按现有管线展开为服务/IP/子域/根域资产，ICP 自动参与公司归属。DSL 搜索新增上述全部字段（`extra.<key>` 通配、`tag==` 精确、`batch=` 批次），并修复数组字段 `==` 在 SQLite 下报错与 `extra` 合并 `||` 拼接损坏 JSON 两个存量缺陷。设置页新增「网络空间搜索引擎」凭据卡（含连通性测试）。设计：`docs/superpowers/specs/2026-12-03-asset-enrichment-import-design.md`。
+- 侦察工作台（`/recon`，侧栏「侦察」）：把目录枚举、端口扫描、Web 指纹、子域名枚举、JS 接口提取、HTTP 响应头 6 个侦察工具集中到一个页面手动执行，结果按目标沉淀进主库 `recon_records`。server 后台每 15 秒从 sidecar 同步成功 job（手动 + AI 跑的都进同一份历史，首次运行回填已有记录）。后续 AI 渗透任务启动时按任务 scope 自动注入匹配目标的 `<recon-context>` 情报摘要（4KB 封顶、session-fixed 不破坏缓存），并新增 agent 工具 `get_recon_results` 供按需查询完整历史；工作台支持「发起 AI 渗透任务」一键建任务（情报随 goal 携带 + 自动登记 scope）。渗透工具目录页 6 张侦察卡片保留并追加「在工作台打开」跳转。设计：`docs/superpowers/specs/2026-12-02-recon-workbench-design.md`。
+- 侧边栏导航重构：核心解题入口保持平铺；渗透工具 14 个分类收进默认展开的可折叠组，子项直达 `/pentest-tools?category=<id>`（工具页按分类过滤并提供一键清除）；Agents/MCP/技能/工具/通知/拦截审批/日志/设置/命令/LLM 记录/同步/计划任务收进默认收起的「平台管理」组。分组展开状态持久化到 localStorage，侧栏图标态下折叠组收敛为组头直达链接。
+
+### 变更
+
+- 系统统一更名为 CTF-PENTEST：桌面 exe、窗口标题、数据目录、环境变量前缀、固定登录用户名、JWT/Cookie、API Token 前缀、Docker 镜像/服务与 CI 产物全部换名。
+- 桌面版首次启动自动迁移旧数据目录（SQLite、skills、JWT key）；迁移失败继续使用旧路径，不会打开空库。
+- 破坏性变更：环境变量改为 `CTF_PENTEST_*`；PostgreSQL 用户/库改为 `ctf_pentest`；Docker 服务/卷改名；旧登录会话与 Basic Auth 会话需要重新登录。
+- 桌面端本地 UI 偏好（主题、折叠状态、Repeater 草稿、排序偏好）的存储键同步换名，升级后这些偏好会重置一次。
+
 ## [0.3.30] - 2026-11-14
 
 ### 新增与改进
@@ -77,8 +95,8 @@
 
 ### 部署与发布维护
 
-- 迁移至独立的 `RuoJi6/ARTEX` 仓库，保留原提交历史与分支。
-- 页面在线更新源为 `RuoJi6/ARTEX`；GitHub Actions 构建五个平台程序包和 SHA256 校验文件。
+- 迁移至独立的 `Quneice/CTF-PEA` 仓库，保留原提交历史与分支。
+- 页面在线更新源为 `Quneice/CTF-PEA`；GitHub Actions 构建五个平台程序包和 SHA256 校验文件。
 - 在原生 AMD64、ARM64 runner 上构建 Docker Hub 镜像，并验证程序启动、数据库连接和内嵌前端。
 - 两种架构验证通过后，发布 `v0.3.15`、`latest` 镜像及对应程序包。
 - Compose 和部署说明使用本仓库的镜像，补充已有部署保留数据的迁移方式。
@@ -106,7 +124,7 @@
 
 - **修复掩码可被「改目标地址、保留凭据」绕过（严重）**：配置合并对「未提及的键」一律保留库中原值，于是只改地址、对凭据避而不谈，就能让服务端把库里的真凭据发到任意地址，且完全静默。现规定目标地址一旦变化，每个凭据字段都必须显式表态——给新值，或显式留空表示不再需要。
 - **修复 markdown 系渠道对不可信内容零转义**：漏洞标题与摘要来自模型输出、资产 URL 来自扫描结果，构造的标题会在钉钉 / 企业微信 / 飞书里渲染成可点击外链，图片语法则会在渲染时被客户端拉取并泄露阅读者 IP。现统一做单行化 + markdown 元字符转义，且转义发生在各渠道的渲染出口而非共用的标题函数。
-- **修复投递地址的 SSRF 面**：此前环回、内网与云元数据地址一律可投递，而失败响应体前 200 字节会进 `last_error` 并被投递历史回显，构成一条半盲读原语。现改在**拨号阶段**设防，覆盖 DNS 重绑定，并拒绝跨主机重定向；环回与链路本地地址需显式设置 `ARTEX_NOTIFY_ALLOW_LOCAL=1`，RFC1918 私网仍放行（内网自建 SMTP 中继很常见）。
+- **修复投递地址的 SSRF 面**：此前环回、内网与云元数据地址一律可投递，而失败响应体前 200 字节会进 `last_error` 并被投递历史回显，构成一条半盲读原语。现改在**拨号阶段**设防，覆盖 DNS 重绑定，并拒绝跨主机重定向；环回与链路本地地址需显式设置 `CTF_PENTEST_NOTIFY_ALLOW_LOCAL=1`，RFC1918 私网仍放行（内网自建 SMTP 中继很常见）。
 - **修复推送凭据经错误信息外泄**：钉钉的 `access_token`、企业微信的 `key`、Telegram 的 bot token 都在 URL 里，而投递失败时完整 URL 会流入 `last_error`、投递历史、服务端日志与前端提示四处。现统一脱敏，只保留 `scheme://host` 与底层原因。
 - **修复汇总消息被截断后整批标记已送达导致的静默丢失**：被截掉的漏洞既不在消息里、也不在失败列表里，投递历史却显示成功。现改为按**整条**打包，只标记装进本条的那些，其余回队列等下一条续发且不消耗重试次数，消息头部也写明还有多少条将在下一条继续。
 - **修复最低级别门槛打错字会让过滤器静默失效**：`min_severity` 写成 `hgih` 这类笔误时未知级别序数为 0，判定退化成恒真，用户以为只收高危、实际全部漏洞都被灌进群里。现于写入路径校验取值并列出可选值。
@@ -487,13 +505,13 @@
 #### 新增的功能
 
 - 支持**页面一键更新**：系统配置页新增「版本与更新」卡片，顶栏在有新版时亮出提示。流程为下载发布包 → 校验 `SHA256SUMS` → 冒烟测试 → 暂存 → 退出由守护脚本重新拉起完成换装，页面自动刷新。
-- 新增守护启动脚本 `start.sh` / `start.bat` 作为正式启动入口（发布包与 Docker 镜像均已带上，`install.sh` 不变），按退出码决定是否重新拉起，并负责把 SIGTERM 转发给 artex。校验与换装逻辑都在 Go 里，脚本保持傻瓜化。
+- 新增守护启动脚本 `start.sh` / `start.bat` 作为正式启动入口（发布包与 Docker 镜像均已带上，`install.sh` 不变），按退出码决定是否重新拉起，并负责把 SIGTERM 转发给 ctf-pentest。校验与换装逻辑都在 Go 里，脚本保持傻瓜化。
 - 失败自动兜底：校验或冒烟不通过就丢弃、继续跑当前版本；新版连续 3 次启动失败则回滚上一版本。设置页另有手动回滚（注意数据库结构不会回退）。
 - 更新只认 GitHub 域名且强制 HTTPS，发布源不可配置；开发构建禁用一键更新。GitHub 查询结果缓存 30 分钟，避免顶栏提示耗尽 API 配额。
 
 #### 已知限制
 
-- Docker 下只换程序、不换镜像：工具链不会跟着升级，且重建容器会退回镜像自带版本，需要时仍用 `docker compose pull artex`。
+- Docker 下只换程序、不换镜像：工具链不会跟着升级，且重建容器会退回镜像自带版本，需要时仍用 `docker compose pull ctf-pentest`。
 - 不同步发布包里的 `skills/`，新版新增的内置 skill 不会自动生效。
 - 更新即重启，会中断正在运行的任务。
 
@@ -717,7 +735,7 @@
 
 #### 新增的功能
 
-- 新增 `reset-password.sh` 重置管理员（用户名固定 `ARTEX`）密码：支持 local / docker 两种部署，连接信息可显式指定或自动从 `--dsn`/`$ARTEX_PG_DSN`/`config.json` 读取；在库内用 `pgcrypto` 生成与后端登录兼容的 bcrypt 哈希并写回 `settings.auth.password_hash`，重置后无需重启服务。密码经环境变量传入、不进入进程 argv，并做转义防注入。
+- 新增 `reset-password.sh` 重置管理员（用户名固定 `CTF-PENTEST`）密码：支持 local / docker 两种部署，连接信息可显式指定或自动从 `--dsn`/`$CTF_PENTEST_PG_DSN`/`config.json` 读取；在库内用 `pgcrypto` 生成与后端登录兼容的 bcrypt 哈希并写回 `settings.auth.password_hash`，重置后无需重启服务。密码经环境变量传入、不进入进程 argv，并做转义防注入。
 
 ### 贡献者
 
@@ -812,7 +830,7 @@
 - LLM 配置页改为配置卡片列表和右侧抽屉编辑，并提供 Pool 轮询顺序、优先级、排除项、健康状态和恢复操作。
 - 配置链耗尽信息支持窄屏换行；当前模型由会话列表图标改为当前会话标题旁的文字标签和完整 Tooltip。
 - 任务内各角色解析 LLM 的顺序调整为「Agent 绑定 → 任务配置链 → 全局」：显式绑定模型的角色始终跑在该模型上，未绑定角色才落到任务链，任务链为空时再落到全局。
-- 出站代理留空即直连，不再回退 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量（显式 `ARTEX_LLM_PROXY` 不受影响）；代理输入支持带账号密码的 `socks5://user:pass@host:port`。
+- 出站代理留空即直连，不再回退 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量（显式 `CTF_PENTEST_LLM_PROXY` 不受影响）；代理输入支持带账号密码的 `socks5://user:pass@host:port`。
 
 #### 修复的问题
 
@@ -963,13 +981,13 @@
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/Autumn-27/ARTEX/compare/v0.3.10...HEAD
-[0.3.10]: https://github.com/Autumn-27/ARTEX/compare/v0.3.9...v0.3.10
-[0.3.9]: https://github.com/Autumn-27/ARTEX/compare/v0.3.8...v0.3.9
-[0.3.8]: https://github.com/Autumn-27/ARTEX/compare/v0.3.7...v0.3.8
-[0.3.7]: https://github.com/Autumn-27/ARTEX/compare/v0.3.6...v0.3.7
-[0.3.6]: https://github.com/Autumn-27/ARTEX/compare/v0.3.5...v0.3.6
-[0.3.5]: https://github.com/Autumn-27/ARTEX/compare/v0.3.4...v0.3.5
-[0.3.4]: https://github.com/Autumn-27/ARTEX/compare/v0.3.3...v0.3.4
-[0.3.3]: https://github.com/Autumn-27/ARTEX/compare/v0.3.2...v0.3.3
-[0.3.2]: https://github.com/Autumn-27/ARTEX/compare/v0.3.1...v0.3.2
+[Unreleased]: https://github.com/Quneice/CTF-PEA/compare/v0.3.10...HEAD
+[0.3.10]: https://github.com/Quneice/CTF-PEA/compare/v0.3.9...v0.3.10
+[0.3.9]: https://github.com/Quneice/CTF-PEA/compare/v0.3.8...v0.3.9
+[0.3.8]: https://github.com/Quneice/CTF-PEA/compare/v0.3.7...v0.3.8
+[0.3.7]: https://github.com/Quneice/CTF-PEA/compare/v0.3.6...v0.3.7
+[0.3.6]: https://github.com/Quneice/CTF-PEA/compare/v0.3.5...v0.3.6
+[0.3.5]: https://github.com/Quneice/CTF-PEA/compare/v0.3.4...v0.3.5
+[0.3.4]: https://github.com/Quneice/CTF-PEA/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/Quneice/CTF-PEA/compare/v0.3.2...v0.3.3
+[0.3.2]: https://github.com/Quneice/CTF-PEA/compare/v0.3.1...v0.3.2

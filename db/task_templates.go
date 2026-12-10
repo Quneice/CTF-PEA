@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -186,8 +185,8 @@ func normalizeTaskTemplatePatch(patch TaskTemplatePatch) (TaskTemplatePatch, *st
 }
 
 func taskTemplateUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	// SQLite/modernc 唯一约束冲突(替代 PG 23505)。
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
 // CreateTaskTemplate inserts one globally reusable preset.
@@ -202,7 +201,7 @@ func (d *DB) CreateTaskTemplate(in TaskTemplateInput) (*TaskTemplate, error) {
 	}
 	t, err := scanTaskTemplate(d.QueryRow(`
 INSERT INTO task_templates(name, nkey, description, goal, remark, category_id, intercept_rules, worker_count)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
 ON CONFLICT (nkey) DO NOTHING
 RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.Remark, in.CategoryID, rulesJSON, in.WorkerCount))
 	if err == sql.ErrNoRows {
@@ -234,7 +233,7 @@ func (d *DB) ListTaskTemplates() ([]*TaskTemplate, error) {
 
 // GetTaskTemplate returns nil when id does not exist.
 func (d *DB) GetTaskTemplate(id int64) (*TaskTemplate, error) {
-	t, err := scanTaskTemplate(d.QueryRow(`SELECT `+taskTemplateCols+` FROM task_templates WHERE id=$1`, id))
+	t, err := scanTaskTemplate(d.QueryRow(`SELECT `+taskTemplateCols+` FROM task_templates WHERE id=?1`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -269,15 +268,15 @@ func (d *DB) PatchTaskTemplate(id int64, patch TaskTemplatePatch) (*TaskTemplate
 		return nil, err
 	}
 	t, err := scanTaskTemplate(d.QueryRow(`UPDATE task_templates
-SET name=CASE WHEN $2 THEN $3::text ELSE name END,
-    nkey=CASE WHEN $2 THEN $4::text ELSE nkey END,
-    description=CASE WHEN $5 THEN $6::text ELSE description END,
-    goal=CASE WHEN $7 THEN $8::text ELSE goal END,
-    remark=CASE WHEN $9 THEN $10::text ELSE remark END,
-    category_id=CASE WHEN $11 THEN $12::bigint ELSE category_id END,
-    intercept_rules=CASE WHEN $13 THEN $14::jsonb ELSE intercept_rules END,
-    worker_count=CASE WHEN $15 THEN $16::integer ELSE worker_count END
-WHERE id=$1
+SET name=CASE WHEN ?2 THEN CAST(?3 AS TEXT) ELSE name END,
+    nkey=CASE WHEN ?2 THEN CAST(?4 AS TEXT) ELSE nkey END,
+    description=CASE WHEN ?5 THEN CAST(?6 AS TEXT) ELSE description END,
+    goal=CASE WHEN ?7 THEN CAST(?8 AS TEXT) ELSE goal END,
+    remark=CASE WHEN ?9 THEN CAST(?10 AS TEXT) ELSE remark END,
+    category_id=CASE WHEN ?11 THEN CAST(?12 AS INTEGER) ELSE category_id END,
+    intercept_rules=CASE WHEN ?13 THEN ?14 ELSE intercept_rules END,
+    worker_count=CASE WHEN ?15 THEN ?16 ELSE worker_count END
+WHERE id=?1
 RETURNING `+taskTemplateCols,
 		id,
 		patch.Name != nil, patch.Name, nkey,
@@ -302,7 +301,7 @@ RETURNING `+taskTemplateCols,
 
 // DeleteTaskTemplate deletes one preset and reports whether it existed.
 func (d *DB) DeleteTaskTemplate(id int64) (bool, error) {
-	result, err := d.Exec(`DELETE FROM task_templates WHERE id=$1`, id)
+	result, err := d.Exec(`DELETE FROM task_templates WHERE id=?1`, id)
 	if err != nil {
 		return false, err
 	}

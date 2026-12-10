@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 // companyScopeInputs accepts both the new [{kind,value}] contract and the
@@ -316,6 +316,55 @@ const (
 	maxAssetPageSize     = 200
 )
 
+// assetListFilterDSL folds the new asset-library filters into the DSL so the
+// existing QueryDSL/CountDSL path keeps serving list queries.
+func assetListFilterDSL(r *http.Request) (string, error) {
+	q := r.URL.Query()
+	safeToken := func(v string) bool {
+		if v == "" {
+			return false
+		}
+		for i := 0; i < len(v); i++ {
+			c := v[i]
+			if !(c == '_' || c == '-' || c == '.' ||
+				(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+				return false
+			}
+		}
+		return true
+	}
+	parts := []string{}
+	for _, field := range []string{"online_status", "activity_level", "network_position", "access_path_status"} {
+		v := strings.TrimSpace(q.Get(field))
+		if v == "" {
+			continue
+		}
+		if !safeToken(v) {
+			return "", fmt.Errorf("%s 参数含非法字符: %q", field, v)
+		}
+		parts = append(parts, field+"=="+v)
+	}
+	if v := strings.TrimSpace(q.Get("category_id")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			return "", fmt.Errorf("category_id 需要正整数")
+		}
+		parts = append(parts, fmt.Sprintf("category_id==%d", n))
+	}
+	for _, field := range []string{"has_privilege", "has_foothold"} {
+		v := strings.TrimSpace(q.Get(field))
+		if v == "" {
+			continue
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return "", fmt.Errorf("%s 需要布尔值", field)
+		}
+		parts = append(parts, fmt.Sprintf("%s==%t", field, b))
+	}
+	return strings.Join(parts, " AND "), nil
+}
+
 func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	as := s.assetStore()
 	if as == nil {
@@ -341,7 +390,20 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	// beyond the last row can return an empty page without an expensive scan.
 	total := 0
 
-	if dsl := q.Get("dsl"); dsl != "" {
+	dsl := strings.TrimSpace(q.Get("dsl"))
+	filter, filterErr := assetListFilterDSL(r)
+	if filterErr != nil {
+		writeErr(w, http.StatusBadRequest, filterErr.Error())
+		return
+	}
+	if filter != "" {
+		if dsl == "" {
+			dsl = filter
+		} else {
+			dsl = "(" + dsl + ") AND " + filter
+		}
+	}
+	if dsl != "" {
 		if err := db.ValidateDSL(dsl); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -411,6 +473,76 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, counts)
+}
+
+// getAsset GET /api/assets/{id} — one asset for the tree's detail drawer.
+func (s *Server) getAsset(w http.ResponseWriter, r *http.Request) {
+	as := s.assetStore()
+	if as == nil {
+		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "非法资产 id")
+		return
+	}
+	assets, err := as.GetByIDs([]int64{id})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(assets) == 0 {
+		writeErr(w, http.StatusNotFound, "资产不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, assets[0])
+}
+
+// assetTree GET /api/assets/tree?type=&dsl= — the asset-library tree, with
+// ancestors of matched assets and (for a pure type filter) all descendants.
+func (s *Server) assetTree(w http.ResponseWriter, r *http.Request) {
+	if s.m == nil || s.m.pg == nil {
+		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	q := r.URL.Query()
+	dsl := strings.TrimSpace(q.Get("dsl"))
+	typ := strings.TrimSpace(q.Get("type"))
+	if dsl != "" {
+		if err := db.ValidateDSL(dsl); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	tree, err := s.m.pg.BuildAssetTree(dsl, typ)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tree)
+}
+
+// networkOptions GET /api/network/options — global segment/pivot choices for
+// the asset-library filters and network badges.
+func (s *Server) networkOptions(w http.ResponseWriter, r *http.Request) {
+	as := s.assetStore()
+	if as == nil {
+		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	n := as.Network()
+	segments, err := n.ListSegments(nil, 0)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pivots, err := n.ListAllPivots(strings.TrimSpace(r.URL.Query().Get("status")))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"segments": segments, "pivots": pivots})
 }
 
 // =====================================================================

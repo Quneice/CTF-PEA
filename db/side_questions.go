@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/Quneice/CTF-PEA/sidequestion"
 	"github.com/google/uuid"
 )
 
@@ -20,13 +20,13 @@ func lockSideParent(ctx context.Context, tx *sql.Tx, p sidequestion.Parent) erro
 	var id int64
 	var err error
 	if p.ApprovalID > 0 {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM intercept_pending WHERE id=$1 FOR SHARE`, p.ApprovalID).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM intercept_pending WHERE id=?1`, p.ApprovalID).Scan(&id)
 	} else if p.ConversationID > 0 {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id=$1 FOR SHARE`, p.ConversationID).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id=?1`, p.ConversationID).Scan(&id)
 	} else {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL AND archived_at IS NULL FOR SHARE`, p.TaskID, p.ExplorationID).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id=?1 AND exploration_id=?2 AND deleted_at IS NULL AND archived_at IS NULL`, p.TaskID, p.ExplorationID).Scan(&id)
 		if err == nil && p.IntentID > 0 {
-			err = tx.QueryRowContext(ctx, `SELECT id FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state<>'stopped' FOR SHARE`, p.IntentID, p.ExplorationID).Scan(&id)
+			err = tx.QueryRowContext(ctx, `SELECT id FROM exploration_nodes WHERE id=?1 AND exploration_id=?2 AND kind='intent' AND state<>'stopped'`, p.IntentID, p.ExplorationID).Scan(&id)
 		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -56,7 +56,7 @@ func (d *DB) SaveSideSnapshot(ctx context.Context, s sidequestion.Snapshot) erro
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,approval_id,run_id,version,snapshot)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
+VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
 WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.run_id,EXCLUDED.version)`,
 		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), nullableSideID(s.Parent.ApprovalID), s.RunID, s.Version, string(jsonbClean(b)))
 	if err != nil {
@@ -67,7 +67,7 @@ WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.r
 
 func (d *DB) SideSnapshot(ctx context.Context, key string) (*sidequestion.Snapshot, error) {
 	var b []byte
-	err := d.QueryRowContext(ctx, `SELECT snapshot FROM side_question_sessions WHERE session_key=$1`, key).Scan(&b)
+	err := d.QueryRowContext(ctx, `SELECT CAST(snapshot AS BLOB) AS snapshot FROM side_question_sessions WHERE session_key=?1`, key).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -82,7 +82,7 @@ func (d *DB) SideSnapshot(ctx context.Context, key string) (*sidequestion.Snapsh
 const sideCols = `id,ordinal,session_key,generation,client_id,question,answer,status,error,model,snapshot_at,created_at,sequence,usage,context_info`
 
 func (d *DB) ExistingSideRequest(ctx context.Context, key, client string) (*sidequestion.Exchange, error) {
-	e, err := scanSide(d.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND client_id=$2 AND generation=(SELECT generation FROM side_question_sessions WHERE session_key=$1)`, key, client))
+	e, err := scanSide(d.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=?1 AND client_id=?2 AND generation=(SELECT generation FROM side_question_sessions WHERE session_key=?1)`, key, client))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -107,7 +107,7 @@ func scanSide(row interface{ Scan(...any) error }) (sidequestion.Exchange, error
 }
 
 func (d *DB) SideRequest(ctx context.Context, id string) (*sidequestion.Exchange, error) {
-	e, err := scanSide(d.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE id=$1`, id))
+	e, err := scanSide(d.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE id=?1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -115,7 +115,7 @@ func (d *DB) SideRequest(ctx context.Context, id string) (*sidequestion.Exchange
 }
 
 func (d *DB) CurrentSideRequest(ctx context.Context, key string) (*sidequestion.Exchange, error) {
-	e, err := scanSide(d.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND status='running'`, key))
+	e, err := scanSide(d.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=?1 AND status='running'`, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -123,7 +123,7 @@ func (d *DB) CurrentSideRequest(ctx context.Context, key string) (*sidequestion.
 }
 
 func (d *DB) SideHistory(ctx context.Context, key string, before int64, limit int) ([]sidequestion.Exchange, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND ($2::bigint=0 OR ordinal<$2) ORDER BY ordinal DESC LIMIT $3`, key, before, limit)
+	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=?1 AND (CAST(?2 AS INTEGER)=0 OR ordinal<?2) ORDER BY ordinal DESC LIMIT ?3`, key, before, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func (d *DB) SideHistory(ctx context.Context, key string, before int64, limit in
 }
 
 func (d *DB) SideReplay(ctx context.Context, key string) ([]sidequestion.Exchange, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND status='completed' ORDER BY ordinal DESC LIMIT 20`, key)
+	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=?1 AND status='completed' ORDER BY ordinal DESC LIMIT 20`, key)
 	if err != nil {
 		return nil, err
 	}
@@ -169,10 +169,10 @@ func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clie
 		return nil, false, err
 	}
 	var generation int64
-	if err = tx.QueryRowContext(ctx, `SELECT generation FROM side_question_sessions WHERE session_key=$1 FOR UPDATE`, s.Parent.Key()).Scan(&generation); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT generation FROM side_question_sessions WHERE session_key=?1`, s.Parent.Key()).Scan(&generation); err != nil {
 		return nil, false, err
 	}
-	e, err := scanSide(tx.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND generation=$2 AND client_id=$3`, s.Parent.Key(), generation, clientID))
+	e, err := scanSide(tx.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=?1 AND generation=?2 AND client_id=?3`, s.Parent.Key(), generation, clientID))
 	if err == nil {
 		if e.Question != question {
 			return nil, false, fmt.Errorf("同一请求 ID 不能用于不同问题")
@@ -183,7 +183,7 @@ func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clie
 		return nil, false, err
 	}
 	var busy bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM side_question_requests WHERE session_key=$1 AND status='running')`, s.Parent.Key()).Scan(&busy); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM side_question_requests WHERE session_key=?1 AND status='running')`, s.Parent.Key()).Scan(&busy); err != nil {
 		return nil, false, err
 	}
 	if busy {
@@ -193,7 +193,7 @@ func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clie
 	if err != nil {
 		return nil, false, err
 	}
-	e, err = scanSide(tx.QueryRowContext(ctx, `INSERT INTO side_question_requests(id,session_key,generation,client_id,question,status,model,snapshot_at) VALUES($1,$2,$3,$4,$5,'running',$6,$7) RETURNING `+sideCols, uuid.NewString(), s.Parent.Key(), generation, clientID, question, string(model), s.CapturedAt))
+	e, err = scanSide(tx.QueryRowContext(ctx, `INSERT INTO side_question_requests(id,session_key,generation,client_id,question,status,model,snapshot_at) VALUES(?1,?2,?3,?4,?5,'running',?6,?7) RETURNING `+sideCols, uuid.NewString(), s.Parent.Key(), generation, clientID, question, string(model), s.CapturedAt))
 	if err != nil {
 		return nil, false, err
 	}
@@ -211,8 +211,8 @@ func (d *DB) UpdateSideRequest(ctx context.Context, e sidequestion.Exchange) (bo
 	if err != nil {
 		return false, err
 	}
-	r, err := d.ExecContext(ctx, `UPDATE side_question_requests r SET answer=$2,status=$3,error=$4,sequence=$5,usage=$6,context_info=$7
-WHERE r.id=$1 AND r.status='running' AND r.sequence<$5 AND EXISTS(SELECT 1 FROM side_question_sessions s WHERE s.session_key=r.session_key AND s.generation=r.generation)`, e.ID, e.Answer, e.Status, e.Error, e.Sequence, string(usage), string(info))
+	r, err := d.ExecContext(ctx, `UPDATE side_question_requests SET answer=?2,status=?3,error=?4,sequence=?5,usage=?6,context_info=?7
+WHERE id=?1 AND status='running' AND sequence<?5 AND EXISTS(SELECT 1 FROM side_question_sessions s WHERE s.session_key=side_question_requests.session_key AND s.generation=side_question_requests.generation)`, e.ID, e.Answer, e.Status, e.Error, e.Sequence, string(usage), string(info))
 	if err != nil {
 		return false, err
 	}
@@ -226,10 +226,10 @@ func (d *DB) ClearSideHistory(ctx context.Context, key string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE side_question_sessions SET generation=generation+1,memory='{}' WHERE session_key=$1`, key); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE side_question_sessions SET generation=generation+1,memory='{}' WHERE session_key=?1`, key); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM side_question_requests WHERE session_key=$1`, key); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM side_question_requests WHERE session_key=?1`, key); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -239,7 +239,7 @@ func (d *DB) SideMemory(ctx context.Context, e sidequestion.Exchange) (sidequest
 	var memory sidequestion.Memory
 	var raw []byte
 	err := d.QueryRowContext(ctx, `SELECT s.memory FROM side_question_sessions s JOIN side_question_requests r ON r.session_key=s.session_key
-WHERE r.id=$1 AND r.generation=s.generation AND s.generation=$2 AND r.status='running'`, e.ID, e.Generation).Scan(&raw)
+WHERE r.id=?1 AND r.generation=s.generation AND s.generation=?2 AND r.status='running'`, e.ID, e.Generation).Scan(&raw)
 	if err != nil {
 		return memory, err
 	}
@@ -250,8 +250,8 @@ WHERE r.id=$1 AND r.generation=s.generation AND s.generation=$2 AND r.status='ru
 // Unlike SideReplay's UI-era 20-row window, this cursor visits all unsummarized
 // successful exchanges, in bounded pages and only before the admitted request.
 func (d *DB) SideReplayPage(ctx context.Context, e sidequestion.Exchange, after int64) ([]sidequestion.Exchange, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND generation=$2
-AND status='completed' AND ordinal>$3 AND ordinal<$4 ORDER BY ordinal LIMIT 20`, e.SessionKey, e.Generation, after, e.Ordinal)
+	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=?1 AND generation=?2
+AND status='completed' AND ordinal>?3 AND ordinal<?4 ORDER BY ordinal LIMIT 20`, e.SessionKey, e.Generation, after, e.Ordinal)
 	if err != nil {
 		return nil, err
 	}
@@ -272,8 +272,8 @@ func (d *DB) SaveSideMemory(ctx context.Context, e sidequestion.Exchange, memory
 	if err != nil {
 		return err
 	}
-	result, err := d.ExecContext(ctx, `UPDATE side_question_sessions s SET memory=$3 WHERE s.session_key=$1 AND s.generation=$2
-AND EXISTS(SELECT 1 FROM side_question_requests r WHERE r.id=$4 AND r.session_key=s.session_key AND r.generation=s.generation AND r.status='running')`, e.SessionKey, e.Generation, string(raw), e.ID)
+	result, err := d.ExecContext(ctx, `UPDATE side_question_sessions SET memory=?3 WHERE session_key=?1 AND generation=?2
+AND EXISTS(SELECT 1 FROM side_question_requests r WHERE r.id=?4 AND r.session_key=side_question_sessions.session_key AND r.generation=side_question_sessions.generation AND r.status='running')`, e.SessionKey, e.Generation, string(raw), e.ID)
 	if err != nil {
 		return err
 	}

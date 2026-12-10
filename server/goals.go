@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 type goalSpec struct {
@@ -161,7 +161,7 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 	lifecycle := t.lifecycleSnapshot()
 	if scheduled {
 		var managed bool
-		if err := s.m.pg.QueryRow(`SELECT schedule_paused FROM tasks WHERE id=$1`, t.ID).Scan(&managed); err != nil {
+		if err := s.m.pg.QueryRow(`SELECT schedule_paused FROM tasks WHERE id=?1`, t.ID).Scan(&managed); err != nil {
 			return false, err
 		}
 		if !managed {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -11,34 +12,30 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
-// isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE
-// 23503) — e.g. an activity insert whose exploration_id has no parent row.
+// isFKViolation reports whether err is a foreign-key violation (SQLite 787 /
+// PG 23503 等价) — e.g. an activity insert whose exploration_id has no parent row.
 func isFKViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+	return err != nil && strings.Contains(err.Error(), "constraint failed") &&
+		strings.Contains(err.Error(), "FOREIGN KEY")
 }
 
 // dropReason classifies why an activity write was dropped, so the log can be
 // grouped/analysed by cause rather than by raw error text.
 func dropReason(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23503":
-			return "fk_violation(23503,父exploration不存在)"
-		case "23505":
-			return "unique_violation(23505)"
-		default:
-			return "pg_error(" + pgErr.Code + ")"
-		}
+	switch {
+	case isFKViolation(err):
+		return "fk_violation(父exploration不存在)"
+	case err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed"):
+		return "unique_violation"
+	case err != nil:
+		return "write_error(" + err.Error() + ")"
 	}
 	return "write_error"
 }
@@ -142,6 +139,12 @@ type Engine struct {
 	stamped      sync.Map // taskID -> bool, first_run_at 是否已盖章(本进程内只盖一次)
 	inflight     sync.Map // taskID -> *int64, 在跑的 planner.Plan + worker.Execute 计数(用于 drain)
 	coordStarted sync.Map // taskID -> bool, deadline 协调器是否已启动(Run/reload 去重)
+	// goalMet marks a task whose goals were judged met but which still has
+	// in-flight intentions. New intents stop being claimed; running workers get a
+	// grace window to finish before the task is finalized as done. This prevents a
+	// "one goal proved" signal from cutting off a deep exploit chain mid-run.
+	goalMet      sync.Map // taskID -> struct{}
+	goalMetGrace time.Duration
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -149,7 +152,9 @@ type Engine struct {
 	resolve              func(t *Task) (*agent.Planner, *agent.Worker)
 	resolveAuthoritative bool
 	workerResolve        func(t *Task, slot WorkerSlot) (*agent.Worker, error)
-	slotState            sync.Map // task/slot -> slotAvailability
+	workerResolveIntent  func(t *Task, slot WorkerSlot, intent *db.Node) (*agent.Worker, error)
+	phaseStrict          func() bool // phase_agents_strict resolver (nil = false)
+	slotState            sync.Map    // task/slot -> slotAvailability
 	slotPlans            sync.Map // task -> map[slot name]profile ID; immutable for a run
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
@@ -188,6 +193,9 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 // for it (a long worker.Execute would otherwise keep going until it finishes).
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
+	// A pause during the goal-met drain cancels the drain (no forced done); on
+	// resume the planner must be allowed to re-evaluate the task.
+	e.goalMet.Delete(taskID)
 	e.cancelExec(taskID, cause)
 }
 
@@ -202,6 +210,7 @@ func (e *Engine) BeginDelete(taskID string) bool {
 		return false
 	}
 	e.paused.Store(taskID, true)
+	e.goalMet.Delete(taskID)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
 	return true
@@ -289,6 +298,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
+	e.goalMet.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.settling.Delete(taskID)
@@ -409,7 +419,7 @@ func NewEngine(m *Manager) *Engine {
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
-		runtimes: map[string]*taskRuntime{}}
+		runtimes: map[string]*taskRuntime{}, goalMetGrace: defaultGoalMetGrace}
 }
 
 // registerWork records the cancel for the work currently running intentID.
@@ -738,6 +748,66 @@ func (e *Engine) SetWorkerResolver(fn func(t *Task, slot WorkerSlot) (*agent.Wor
 	e.workerResolve = fn
 }
 
+// SetWorkerIntentResolver installs the per-intent phase worker resolver. It is
+// called after an intent is claimed, because the phase lives in the intent.
+func (e *Engine) SetWorkerIntentResolver(fn func(t *Task, slot WorkerSlot, intent *db.Node) (*agent.Worker, error)) {
+	e.workerResolveIntent = fn
+}
+
+// SetPhaseStrictResolver installs the phase_agents_strict switch. When it
+// returns true, an intent whose phase agent is unavailable is blocked instead
+// of falling back to the generic worker.
+func (e *Engine) SetPhaseStrictResolver(fn func() bool) { e.phaseStrict = fn }
+
+func (e *Engine) phaseStrictEnabled() bool {
+	return e.phaseStrict != nil && e.phaseStrict()
+}
+
+// phaseOfIntent reads the optional phase label from an intent payload. Missing
+// or malformed payloads mean "legacy intent" (generic worker).
+func phaseOfIntent(n *db.Node) string {
+	if n == nil || len(n.Payload) == 0 {
+		return ""
+	}
+	var p struct {
+		Phase string `json:"phase"`
+	}
+	if err := json.Unmarshal(n.Payload, &p); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Phase)
+}
+
+// resolveIntentWorker routes one claimed intent to its phase worker. It returns
+// the worker to run, the phase label (for activity display), whether the generic
+// fallback was used, and an error when strict mode blocks the intent.
+func (e *Engine) resolveIntentWorker(t *Task, slot WorkerSlot, intent *db.Node, fallback *agent.Worker) (*agent.Worker, string, bool, error) {
+	if agent.PhaseAgentsEnabled == nil || !agent.PhaseAgentsEnabled() {
+		return fallback, "", false, nil
+	}
+	phase := phaseOfIntent(intent)
+	if phase == "" {
+		return fallback, "", false, nil
+	}
+	if e.workerResolveIntent == nil {
+		if e.phaseStrictEnabled() {
+			return nil, phase, false, fmt.Errorf("阶段 agent %s 不可用：resolver 未接线", phase)
+		}
+		return fallback, phase, true, nil
+	}
+	worker, err := e.workerResolveIntent(t, slot, intent)
+	if err == nil && worker != nil {
+		return worker, phase, false, nil
+	}
+	if e.phaseStrictEnabled() {
+		if err == nil {
+			err = fmt.Errorf("阶段 agent %s 未启用", phase)
+		}
+		return nil, phase, false, err
+	}
+	return fallback, phase, true, nil
+}
+
 func (e *Engine) reportSlotAvailability(t *Task, slot WorkerSlot, err error) {
 	key := t.ID + "/" + slot.Name
 	now := time.Now()
@@ -897,6 +967,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				break drain
 			}
 		}
+		if e.isGoalMet(t.ID) {
+			return // goals already met; in-flight work is draining, do not plan
+		}
 		planner, _ := e.snapshotFor(t)
 		if planner == nil {
 			return // idle until LLM configured
@@ -975,14 +1048,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 		case met:
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
-			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
-				log.Printf("[planner] task %s 标记完成落库失败: %v", t.ID, err)
-			}
-			// 任务已判完成 → 立刻取消在跑的 worker：它们手头的意图跑出来也没意义了。
-			// 下一轮 worker 循环撞终态门就不再领新意图;被取消的这批走下方"任务已完成"分支
-			// 归为 stopped(而非 blocked)。
-			e.cancelExec(t.ID, agent.AbortGoalMet)
+			// 不再立刻 cancelExec：深挖型意图（上传绕过、盲注时间验证等）往往正在
+			// 最后一公里。先停止派发新意图，给在跑 worker 一个宽限窗口自然收尾；
+			// 超过宽限才硬取消，然后落 done。见 markGoalMet/waitForGoalMetDrain。
+			e.markGoalMet(t)
 		default:
 			log.Printf("[planner] task %s 规划完成", t.ID)
 		}
@@ -1005,12 +1074,19 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 }
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
-	name := slot.Name
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
+		}
+		if e.isGoalMet(t.ID) {
+			// Goals are met: stop claiming new intents. In-flight intents keep
+			// running until they finish (or the drain's hard-cancel fires).
+			if sleepCtx(ctx, 500*time.Millisecond) {
+				return
+			}
+			continue
 		}
 		var worker *agent.Worker
 		var resolveErr error
@@ -1060,7 +1136,7 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
+		claimed := e.runWorkerStep(ctx, t, slot, worker)
 		e.decInflight(t.ID)
 		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
 			return
@@ -1068,15 +1144,39 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 	}
 }
 
-// runWorkerStep claims one intent from the frontier and fully settles it via
-// runIntent. Returns false when nothing was claimable. The pool worker loop is its
-// only caller.
-func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent := e.claimNext(t, name)
+// runWorkerStep claims one intent from the frontier, routes it to its phase
+// worker, and fully settles it via runIntent. Returns false when nothing was
+// claimable. The pool worker loop is its only caller.
+func (e *Engine) runWorkerStep(ctx context.Context, t *Task, slot WorkerSlot, fallback *agent.Worker) bool {
+	intent := e.claimNext(t, slot.Name)
 	if intent == nil {
 		return false
 	}
-	log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
+	worker, phase, usedFallback, err := e.resolveIntentWorker(t, slot, intent, fallback)
+	if err != nil || worker == nil {
+		reason := fmt.Sprintf("阶段 %s 的 agent 不可用", phase)
+		if err != nil {
+			reason += "：" + err.Error()
+		}
+		_ = t.Store.SetIntentBlockedReason(intent.ID, reason)
+		e.emitActivity(t, db.Activity{
+			Worker: "system", Kind: "text", IsError: true,
+			Summary: fmt.Sprintf("意图 #%d 的阶段 %s 不可用，已阻断", intent.ID, phase),
+			Detail:  reason,
+		})
+		return true
+	}
+	if usedFallback && phase != "" {
+		e.emitActivity(t, db.Activity{
+			Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("阶段 %s 的 agent 未启用，意图 #%d 回退到通用 worker", phase, intent.ID),
+		})
+	}
+	name := slot.Name
+	if phase != "" && !usedFallback {
+		name = phase + "#" + name
+	}
+	log.Printf("[worker %s] task %s 领取意图 #%d (phase=%s)", name, t.ID, intent.ID, phase)
 	return e.runIntent(ctx, t, name, worker, intent, "", "")
 }
 
@@ -1090,6 +1190,15 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker
 // cannot observe quiescence between the LLM return and the final DB writes.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
 	hasChatMessage := message != ""
+	if err := e.checkPhasePreconditions(t, intent); err != nil {
+		_ = t.Store.SetIntentBlockedReason(intent.ID, err.Error())
+		e.emitActivity(t, db.Activity{
+			Worker: "system", Kind: "text", IsError: true,
+			Summary: fmt.Sprintf("意图 #%d 未满足阶段前置条件，已阻断", intent.ID),
+			Detail:  err.Error(),
+		})
+		return true
+	}
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
 	emit := func(r db.Activity) {
@@ -1244,6 +1353,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 被终止(stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
+		e.blockDependentIntents(t, intent.ID)
 		t.Notify()
 		return true
 	}
@@ -1269,6 +1379,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if stateErr := transitionIntentState(t.Store, intent.ID, "running", state); stateErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateErr)
 		}
+	}
+	if state != "done" {
+		e.blockDependentIntents(t, intent.ID)
 	}
 	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
@@ -1306,14 +1419,16 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 		return fmt.Errorf("intent not found")
 	}
 	owner := node.Owner
+	slot := WorkerSlot{Name: owner}
 	var worker *agent.Worker
 	if value, ok := e.slotPlans.Load(t.ID); ok {
 		if plan, ok := value.(map[string]int64); ok {
 			if profileID, pinned := plan[owner]; pinned && profileID > 0 {
+				slot.ProfileID = profileID
 				if e.workerResolve == nil {
 					return fmt.Errorf("意图所属的 LLM 配置 #%d 不可用：pinned worker resolver unavailable", profileID)
 				}
-				worker, err = e.workerResolve(t, WorkerSlot{Name: owner, ProfileID: profileID})
+				worker, err = e.workerResolve(t, slot)
 				if err != nil || worker == nil {
 					if err == nil {
 						err = errors.New("worker resolver returned no worker")
@@ -1328,6 +1443,15 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 		if worker == nil {
 			return fmt.Errorf("worker 尚未就绪")
 		}
+	}
+	resolved, phase, usedFallback, resolveErr := e.resolveIntentWorker(t, slot, node, worker)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	worker = resolved
+	runName := "chat"
+	if phase != "" && !usedFallback {
+		runName = phase + "#chat"
 	}
 	changed, err := t.Store.CompareAndSetIntentState(intentID, "paused", "running")
 	if err != nil {
@@ -1346,7 +1470,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, requestID, agentMessage)
+		e.runIntent(ctx, t, runName, worker, node, requestID, agentMessage)
 	}()
 	return nil
 }
@@ -1371,6 +1495,24 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 		return true
 	case <-time.After(d):
 		return false
+	}
+}
+
+// blockDependentIntents cascades a failed chain step: open intents that depend
+// on a blocked/stopped/exhausted intent are marked blocked so the task does not
+// stay alive waiting for work that can never run.
+func (e *Engine) blockDependentIntents(t *Task, intentID int64) {
+	if t == nil || t.Store == nil {
+		return
+	}
+	n, err := t.Store.BlockDependentIntents()
+	if err != nil {
+		log.Printf("[worker] task %s 阻断依赖意图失败: %v", t.ID, err)
+		return
+	}
+	if n > 0 {
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("意图 #%d 未成功，%d 条依赖意图已中断", intentID, n)})
 	}
 }
 

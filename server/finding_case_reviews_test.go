@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
 func TestFindingCaseReviewTaskMessagePolicy(t *testing.T) {
@@ -85,8 +85,8 @@ func TestFindingCaseReviewCompletionRequiresReadsNotFreshReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv := runs[0].ConversationID
-	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv)
-	if _, err := s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, conv); err != nil {
+	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=?1`, conv)
+	if _, err := s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=?1`, conv); err != nil {
 		t.Fatal(err)
 	}
 	ctx := intercept.WithConvID(context.Background(), conv)
@@ -115,7 +115,7 @@ func TestFindingCaseReviewCompletionRequiresReadsNotFreshReport(t *testing.T) {
 	if err := s.checkCaseReviewScope(ctx, "update_finding_case_report", findingCaseRequest{CaseID: json.RawMessage(fmt.Sprint(cid))}); err == nil {
 		t.Fatal("sealed review can still mutate")
 	}
-	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence='new proof' WHERE id=$1`, ids[0]); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence='new proof' WHERE id=?1`, ids[0]); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.validateFindingReviewCompletion(conv); err != nil {
@@ -134,7 +134,7 @@ func TestFindingCaseReviewProtectsOriginalToolWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv := runs[0].ConversationID
-	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv)
+	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=?1`, conv)
 	ctx := intercept.WithConvID(context.Background(), conv)
 	workflowCall(t, ctx, s.toolUpdateFindingReport(), map[string]any{"finding_id": f.NodeID, "report": "OVERWRITE", "evidence_version": original.EvidenceVersion}, true)
 	if err := s.agentFindingTrafficAccess(ctx, f.FindingID, true); err == nil {
@@ -155,8 +155,8 @@ func TestFindingCaseReviewSuggestionNeedsSavedSuggestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv := runs[0].ConversationID
-	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv)
-	s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, conv)
+	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=?1`, conv)
+	s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=?1`, conv)
 	ctx := intercept.WithConvID(context.Background(), conv)
 	a := findingReviewConclusion{Summary: "需人工确认共同组件"}
 	for _, id := range ids[:2] {
@@ -181,7 +181,7 @@ func TestFindingCaseReviewCandidatesStayWithinSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv := runs[0].ConversationID
-	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv)
+	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=?1`, conv)
 	ctx := intercept.WithConvID(context.Background(), conv)
 	a := findingCaseRequest{FindingID: json.RawMessage(fmt.Sprint(ids[0]))}
 	v, err := s.performFindingCaseTool(ctx, "search_finding_duplicates", a)

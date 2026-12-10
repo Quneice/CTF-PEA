@@ -24,10 +24,10 @@ func TestUpdateSettingsHTTPPersistence(t *testing.T) {
 		if existed {
 			m.pg.SetSetting(updateSettingsKey, old)
 		} else {
-			m.pg.Exec("DELETE FROM settings WHERE key=$1", updateSettingsKey)
+			m.pg.Exec("DELETE FROM settings WHERE key=?1", updateSettingsKey)
 		}
 	}()
-	m.pg.Exec("DELETE FROM settings WHERE key=$1", updateSettingsKey)
+	m.pg.Exec("DELETE FROM settings WHERE key=?1", updateSettingsKey)
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

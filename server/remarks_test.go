@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
@@ -32,17 +32,20 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = m.pg.DeleteTaskSchedule(schedule.ID) }()
-	if _, err := m.pg.Exec(`UPDATE task_schedules SET status='completed',last_window_key='preserve-window',last_error='preserve-error',last_transition_at=now() WHERE id=$1`, schedule.ID); err != nil {
-		t.Fatal(err)
-	}
-	original, err := m.pg.GetTaskSchedule(schedule.ID)
-	if err != nil {
+	if _, err := m.pg.Exec(`UPDATE task_schedules SET status='completed',last_window_key='preserve-window',last_error='preserve-error',last_transition_at=now() WHERE id=?1`, schedule.ID); err != nil {
 		t.Fatal(err)
 	}
 	originalLifecycle := task.lifecycleSnapshot()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	// Snapshot AFTER New: its calendar scheduler may transition the schedule
+	// status during startup; the test is about rename preserving the then-current
+	// state, not about pinning a pre-scheduler snapshot.
+	original, err := m.pg.GetTaskSchedule(schedule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)

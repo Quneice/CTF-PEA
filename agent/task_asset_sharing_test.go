@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 func TestTaskAssetSharingLiveToolPolicy(t *testing.T) {

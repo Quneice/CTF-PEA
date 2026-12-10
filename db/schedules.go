@@ -48,9 +48,9 @@ type TaskScheduleInput struct {
 }
 
 const scheduleCols = `id,name,remark,enabled,timezone_mode,schedule_type,
-COALESCE(to_char(run_date,'YYYY-MM-DD'),''),weekdays,to_char(start_time,'HH24:MI:SS'),
-COALESCE(to_char(end_date,'YYYY-MM-DD'),''),
-COALESCE(to_char(end_time,'HH24:MI:SS'),''),start_immediately,status,last_window_key,
+COALESCE(run_date,''),weekdays,start_time,
+COALESCE(end_date,''),
+COALESCE(end_time,''),start_immediately,status,last_window_key,
 last_transition_at,last_error,created_at,updated_at`
 
 func marshalWeekdays(days []int) string {
@@ -173,7 +173,7 @@ func createTaskScheduleTxCommit(tx *sql.Tx, in TaskScheduleInput) (*TaskSchedule
 
 func insertTaskSchedule(tx *sql.Tx, in TaskScheduleInput) (*TaskSchedule, error) {
 	row := tx.QueryRow(`INSERT INTO task_schedules(name,enabled,timezone_mode,schedule_type,run_date,end_date,weekdays,start_time,end_time,start_immediately)
-VALUES ($1,$2,$3,$4,NULLIF($5,'')::date,NULLIF($6,'')::date,$7,$8::time,NULLIF($9,'')::time,$10) RETURNING `+scheduleCols,
+VALUES (?1,?2,?3,?4,NULLIF(?5,''),NULLIF(?6,''),?7,?8,NULLIF(?9,''),?10) RETURNING `+scheduleCols,
 		in.Name, in.Enabled, in.TimezoneMode, in.ScheduleType, in.RunDate, in.EndDate, marshalWeekdays(in.Weekdays), in.StartTime, in.EndTime, in.StartImmediately)
 	s, err := scanSchedule(row)
 	if err != nil {
@@ -184,13 +184,13 @@ VALUES ($1,$2,$3,$4,NULLIF($5,'')::date,NULLIF($6,'')::date,$7,$8::time,NULLIF($
 			return nil, fmt.Errorf("task_id 无效")
 		}
 		var exists bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&exists); err != nil || !exists {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND deleted_at IS NULL)`, taskID).Scan(&exists); err != nil || !exists {
 			if err != nil {
 				return nil, err
 			}
 			return nil, fmt.Errorf("任务 #%d 不存在", taskID)
 		}
-		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id) VALUES($1,$2)`, s.ID, taskID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id) VALUES(?1,?2)`, s.ID, taskID); err != nil {
 			return nil, err
 		}
 	}
@@ -208,17 +208,17 @@ func (d *DB) UpdateTaskSchedule(id int64, in TaskScheduleInput) (*TaskSchedule, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	row := tx.QueryRow(`UPDATE task_schedules SET name=$2,enabled=$3,timezone_mode=$4,schedule_type=$5,run_date=NULLIF($6,'')::date,end_date=NULLIF($7,'')::date,weekdays=$8,start_time=$9::time,end_time=NULLIF($10,'')::time,start_immediately=$11,status=CASE WHEN $3 THEN CASE WHEN status='completed' THEN 'waiting' ELSE status END ELSE 'paused' END,last_error='',last_window_key='' WHERE id=$1 RETURNING `+scheduleCols,
+	row := tx.QueryRow(`UPDATE task_schedules SET name=?2,enabled=?3,timezone_mode=?4,schedule_type=?5,run_date=NULLIF(?6,''),end_date=NULLIF(?7,''),weekdays=?8,start_time=?9,end_time=NULLIF(?10,''),start_immediately=?11,status=CASE WHEN ?3 THEN CASE WHEN status='completed' THEN 'waiting' ELSE status END ELSE 'paused' END,last_error='',last_window_key='' WHERE id=?1 RETURNING `+scheduleCols,
 		id, in.Name, in.Enabled, in.TimezoneMode, in.ScheduleType, in.RunDate, in.EndDate, marshalWeekdays(in.Weekdays), in.StartTime, in.EndTime, in.StartImmediately)
 	s, err := scanSchedule(row)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`DELETE FROM task_schedule_tasks WHERE schedule_id=$1`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM task_schedule_tasks WHERE schedule_id=?1`, id); err != nil {
 		return nil, err
 	}
 	for _, taskID := range in.TaskIDs {
-		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id) VALUES($1,$2)`, id, taskID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id) VALUES(?1,?2)`, id, taskID); err != nil {
 			return nil, err
 		}
 	}
@@ -230,17 +230,17 @@ func (d *DB) UpdateTaskSchedule(id int64, in TaskScheduleInput) (*TaskSchedule, 
 }
 
 func (d *DB) DeleteTaskSchedule(id int64) error {
-	_, err := d.Exec(`DELETE FROM task_schedules WHERE id=$1`, id)
+	_, err := d.Exec(`DELETE FROM task_schedules WHERE id=?1`, id)
 	return err
 }
 
 func (d *DB) SetTaskScheduleEnabled(id int64, enabled bool) error {
-	_, err := d.Exec(`UPDATE task_schedules SET enabled=$2,status=CASE WHEN $2 THEN 'waiting' ELSE 'paused' END,last_error='' WHERE id=$1`, id, enabled)
+	_, err := d.Exec(`UPDATE task_schedules SET enabled=?2,status=CASE WHEN ?2 THEN 'waiting' ELSE 'paused' END,last_error='' WHERE id=?1`, id, enabled)
 	return err
 }
 
 func (d *DB) GetTaskSchedule(id int64) (*TaskSchedule, error) {
-	s, err := scanSchedule(d.QueryRow(`SELECT `+scheduleCols+` FROM task_schedules WHERE id=$1`, id))
+	s, err := scanSchedule(d.QueryRow(`SELECT `+scheduleCols+` FROM task_schedules WHERE id=?1`, id))
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +291,7 @@ func (d *DB) ListEnabledTaskSchedules() ([]*TaskSchedule, error) {
 }
 
 func (d *DB) scheduleTaskIDs(id int64) ([]int64, error) {
-	rows, err := d.Query(`SELECT task_id FROM task_schedule_tasks WHERE schedule_id=$1 ORDER BY task_id`, id)
+	rows, err := d.Query(`SELECT task_id FROM task_schedule_tasks WHERE schedule_id=?1 ORDER BY task_id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -308,12 +308,12 @@ func (d *DB) scheduleTaskIDs(id int64) ([]int64, error) {
 }
 
 func (d *DB) TouchTaskSchedule(id int64, status, windowKey, lastError string) error {
-	_, err := d.Exec(`UPDATE task_schedules SET status=$2,last_window_key=$3,last_transition_at=now(),last_error=$4 WHERE id=$1`, id, status, windowKey, lastError)
+	_, err := d.Exec(`UPDATE task_schedules SET status=?2,last_window_key=?3,last_transition_at=now(),last_error=?4 WHERE id=?1`, id, status, windowKey, lastError)
 	return err
 }
 
 func (d *DB) MarkTaskScheduleManual(id int64) error {
-	_, err := d.Exec(`UPDATE task_schedules SET status='running',last_window_key='manual',last_transition_at=now(),last_error='' WHERE id=$1`, id)
+	_, err := d.Exec(`UPDATE task_schedules SET status='running',last_window_key='manual',last_transition_at=now(),last_error='' WHERE id=?1`, id)
 	return err
 }
 
@@ -330,7 +330,7 @@ func (d *DB) ScheduleRunStats(id int64) (ScheduleRunStats, error) {
 	err := d.QueryRow(`
 		SELECT COUNT(*) FILTER (WHERE task_id IS NULL AND action='running'),
 		       MAX(created_at) FILTER (WHERE task_id IS NULL AND action='running')
-		FROM task_schedule_history WHERE schedule_id=$1`, id).Scan(&stats.RunCount, &lastRunAt)
+		FROM task_schedule_history WHERE schedule_id=?1`, id).Scan(&stats.RunCount, &lastRunAt)
 	if lastRunAt.Valid {
 		stats.LastRunAt = &lastRunAt.Time
 	}
@@ -339,7 +339,7 @@ func (d *DB) ScheduleRunStats(id int64) (ScheduleRunStats, error) {
 
 // TaskScheduleTasks returns all schedule IDs that reference a task.
 func (d *DB) TaskScheduleTasks(taskID int64) ([]int64, error) {
-	rows, err := d.Query(`SELECT schedule_id FROM task_schedule_tasks WHERE task_id=$1 ORDER BY schedule_id`, taskID)
+	rows, err := d.Query(`SELECT schedule_id FROM task_schedule_tasks WHERE task_id=?1 ORDER BY schedule_id`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +356,7 @@ func (d *DB) TaskScheduleTasks(taskID int64) ([]int64, error) {
 }
 
 func (d *DB) SetSchedulePaused(scheduleID, taskID int64, paused bool) error {
-	_, err := d.Exec(`UPDATE task_schedule_tasks SET paused_by_schedule=$3 WHERE schedule_id=$1 AND task_id=$2`, scheduleID, taskID, paused)
+	_, err := d.Exec(`UPDATE task_schedule_tasks SET paused_by_schedule=?3 WHERE schedule_id=?1 AND task_id=?2`, scheduleID, taskID, paused)
 	return err
 }
 
@@ -365,7 +365,7 @@ func (d *DB) SetSchedulePaused(scheduleID, taskID int64, paused bool) error {
 // distinguish a scheduled pause from a manual pause.
 func (d *DB) TaskPausedBySchedule(taskID int64) (bool, error) {
 	var paused bool
-	err := d.QueryRow(`SELECT schedule_paused FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&paused)
+	err := d.QueryRow(`SELECT schedule_paused FROM tasks WHERE id=?1 AND deleted_at IS NULL`, taskID).Scan(&paused)
 	return paused, err
 }
 
@@ -385,11 +385,11 @@ type ScheduleHistory struct {
 }
 
 func (d *DB) RecordScheduleHistory(id, taskID int64, action string, success bool, message string) error {
-	_, err := d.Exec(`INSERT INTO task_schedule_history(schedule_id,task_id,action,success,message) VALUES($1,NULLIF($2,0),$3,$4,$5)`, id, taskID, action, success, message)
+	_, err := d.Exec(`INSERT INTO task_schedule_history(schedule_id,task_id,action,success,message) VALUES(?1,NULLIF(?2,0),?3,?4,?5)`, id, taskID, action, success, message)
 	return err
 }
 func (d *DB) ListScheduleHistory(id int64) ([]ScheduleHistory, error) {
-	rows, err := d.Query(`SELECT id,task_id,action,success,message,created_at FROM task_schedule_history WHERE schedule_id=$1 ORDER BY id DESC LIMIT 100`, id)
+	rows, err := d.Query(`SELECT id,task_id,action,success,message,created_at FROM task_schedule_history WHERE schedule_id=?1 ORDER BY id DESC LIMIT 100`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -418,9 +418,9 @@ func (d *DB) UpdateTaskScheduleRemark(id int64, remark string) (*TaskSchedule, e
 
 func (d *DB) UpdateTaskScheduleMetadata(id int64, patch TaskSchedulePatch) (*TaskSchedule, error) {
 	item, err := scanSchedule(d.QueryRow(`UPDATE task_schedules SET
-      name=CASE WHEN $2::boolean THEN $3 ELSE name END,
-      remark=CASE WHEN $4::boolean THEN $5 ELSE remark END
-      WHERE id=$1 RETURNING `+scheduleCols, id, patch.Name != nil, patch.Name, patch.Remark != nil, patch.Remark))
+      name=CASE WHEN ?2 THEN ?3 ELSE name END,
+      remark=CASE WHEN ?4 THEN ?5 ELSE remark END
+      WHERE id=?1 RETURNING `+scheduleCols, id, patch.Name != nil, patch.Name, patch.Remark != nil, patch.Remark))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

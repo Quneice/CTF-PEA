@@ -14,13 +14,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/internal/httpidentity"
 )
 
 // 本文件实现自定义工具执行器(docs/自定义工具设计.md)。system=false 的 tools 行按
@@ -187,6 +189,11 @@ const settingPythonInterp = "python_interpreter"
 func detectPython() string {
 	for _, c := range []string{"python3", "python"} {
 		if p, err := exec.LookPath(c); err == nil {
+			// Windows:Microsoft Store 的 WindowsApps 占位 stub 启动即弹商店/
+			// 退出,不是可用解释器——跳过,优先找真身。
+			if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(p), "windowsapps") {
+				continue
+			}
 			return p
 		}
 	}
@@ -344,7 +351,7 @@ func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, pa
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
-	return actool.NewBash().Call(ctx, bashIn, tc)
+	return agent.NewProjectBash(actool.NewBash()).Call(ctx, bashIn, tc)
 }
 
 // ---------- script(仅 Python):临时文件 + stdin JSON + env ----------
@@ -397,6 +404,7 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c := exec.CommandContext(runCtx, interp, tmp)
+	hideCmdWindow(c) // GUI 进程下 python 子进程不弹控制台(见 procattr_windows.go)
 	c.Dir = workDir
 	c.Env = append(os.Environ(), sessionEnv...) // 会话代理 env
 	for k, v := range params {                  // 标量参数镜像成 TOOL_<NAME>

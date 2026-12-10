@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 func TestNoResultRemaining(t *testing.T) {
@@ -91,7 +91,7 @@ func TestNoResultCheckpointAndRevival(t *testing.T) {
 			if err := m.SetTaskStatus(task.ID, "running"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := m.pg.Exec(`UPDATE tasks SET active_run_seconds=60 WHERE id=$1`, id); err != nil {
+			if _, err := m.pg.Exec(`UPDATE tasks SET active_run_seconds=60 WHERE id=?1`, id); err != nil {
 				t.Fatal(err)
 			}
 			if err := m.syncTaskRuntime(task.ID, id); err != nil {
@@ -118,7 +118,7 @@ func TestNoResultCheckpointAndRevival(t *testing.T) {
 			}
 			if !stop {
 				// Losing the qualifying finding later does not start a new check.
-				if _, err := m.pg.Exec(`DELETE FROM findings WHERE task_id=$1`, id); err != nil {
+				if _, err := m.pg.Exec(`DELETE FROM findings WHERE task_id=?1`, id); err != nil {
 					t.Fatal(err)
 				}
 				e.deadlineCoordinator(t.Context(), task)
@@ -171,7 +171,7 @@ func TestNoResultCoordinatorStopsAndReleasesMarker(t *testing.T) {
 	}
 	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
 	id, _ := strconv.ParseInt(task.ID, 10, 64)
-	if _, err := m.pg.Exec(`UPDATE tasks SET active_run_seconds=60 WHERE id=$1`, id); err != nil {
+	if _, err := m.pg.Exec(`UPDATE tasks SET active_run_seconds=60 WHERE id=?1`, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.syncTaskRuntime(task.ID, id); err != nil {

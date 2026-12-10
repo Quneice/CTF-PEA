@@ -1,15 +1,16 @@
 package agent
 
 import (
+	"path/filepath"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/guard"
+	"github.com/Quneice/CTF-PEA/intercept"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/tool"
 )
@@ -17,10 +18,8 @@ import (
 // Real PostgreSQL + SDK hooks: Worker reviews receive the current call only.
 // Intent summaries, inherited background and prior execution are excluded.
 func TestWorkerReviewContextAcrossToolCalls(t *testing.T) {
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skip("no test database configured")
-	}
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "test.db")) +
+		"?_pragma=journal_mode(WAL)&_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
 	d, err := db.Open(dsn)
 	if err != nil {
 		t.Fatal(err)

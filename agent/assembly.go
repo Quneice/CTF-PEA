@@ -18,8 +18,10 @@ import (
 type DeferredInfo struct {
 	IntelligenceGuidance string
 	CaseGuidance         string // independent of optional traffic binding
+	NdayGuidance         string // present only when nday_search/nday_get_doc are bound
 
 	FindingGuidance string            // derived from the final permitted tools, including DB overrides
+	SkillGuidance   string            // phase knowledge-base / proactive Skill() policy
 	Deferred        []string          // all MCP tool names (schema withheld)
 	GlobalNames     []string          // MCP names to list in the system-prompt block
 	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
@@ -35,6 +37,13 @@ type DeferredInfo struct {
 // When nil, agents run with only their built-in tools — behavior is unchanged
 // until a user assigns a skill/MCP to the agent in the UI.
 var ToolAugment func(ctx context.Context, agentKey string) (extra []actool.CoreTool, def DeferredInfo, cleanup func())
+
+// TaskRunTools, if set, supplies domain tools bound to the run's task. It is how
+// a chat conversation linked to an exploration task gets a real per-task
+// ToolSet (with ExplorationStore) instead of the task-less server registry copy,
+// so record_fact / report_finding / graph reads work in that conversation.
+// Implementations must return nil when ctx carries no task (RunInfo.TaskID <= 0).
+var TaskRunTools func(ctx context.Context, agentKey string) (extra []actool.CoreTool, cleanup func())
 
 // AugmentTools returns base plus the agent's visible skill/MCP tools, the
 // DeferredInfo, and a cleanup func the caller must defer (closes MCP clients).
@@ -56,6 +65,19 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 			out = append(append([]actool.CoreTool{}, base...), extra...)
 		}
 	}
+	if TaskRunTools != nil {
+		extra, cl := TaskRunTools(ctx, agentKey)
+		if cl != nil {
+			prev := cleanup
+			cleanup = func() {
+				cl()
+				prev()
+			}
+		}
+		if len(extra) > 0 {
+			out = append(append([]actool.CoreTool{}, out...), extra...)
+		}
+	}
 	// DB tools table has the final say on the built-in tools: drop the ones this
 	// agent isn't bound to (or that are disabled) and swap in overridden
 	// descriptions/schemas + default injection. MCP/skill/host tools have no row
@@ -63,12 +85,21 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if ToolResolve != nil {
 		out = ToolResolve(ctx, agentKey, out)
 	}
+	// Windows shell parity: keep the SDK's Bash schema/permissions but execute
+	// through Git Bash (or a UTF-8 PowerShell fallback). Applied after resolution
+	// so a DB error path still gets the better shell.
+	for i, t := range out {
+		if t.Name() == "Bash" {
+			out[i] = NewProjectBash(t)
+		}
+	}
 	if agentKey == "reporter" && isFindingCaseReview(ctx) {
 		out = historicalFindingCaseTools(out)
 	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	out, def.CaseGuidance = findingCaseWorkflow(agentKey, out)
 	out, def.IntelligenceGuidance = intelligenceWorkflow(ctx, out)
+	def.NdayGuidance = ndayGuidanceFor(out)
 	if agentKey == "reporter" && isFindingCaseReview(ctx) {
 		def.FindingGuidance = ""
 		def.CaseGuidance += historicalFindingReviewGuidance

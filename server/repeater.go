@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/httpidentity"
+	"github.com/Quneice/CTF-PEA/internal/httpidentity"
 )
 
 const (
@@ -25,7 +25,7 @@ const (
 	repeaterDefaultTimeout = 30_000
 	repeaterMinTimeout     = 1_000
 	repeaterMaxTimeout     = 120_000
-	repeaterAllowLocalEnv  = "ARTEX_REPEATER_ALLOW_LOCAL"
+	repeaterAllowLocalEnv  = "CTF_PENTEST_REPEATER_ALLOW_LOCAL"
 )
 
 var repeaterHopByHop = map[string]struct{}{
@@ -117,51 +117,50 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	timeoutMs := in.TimeoutMs
-	if timeoutMs <= 0 {
-		timeoutMs = repeaterDefaultTimeout
+	writeJSON(w, http.StatusOK, s.sendStructured(r.Context(), in))
+}
+
+// sendStructured 执行一次结构化请求:重放器单发与 fuzzer 引擎共用。
+// 入口校验(方法白名单等)由调用方完成;这里对最终 URL 再次执行
+// repeaterCheckURL——fuzzer 的占位符替换可能改写目标,必须逐次防护。
+// 单发模式每次新建 client(用完释放);fuzzer 会话应改用会话级共享
+// client + sendWithClient,避免上万条连接耗尽端口。
+func (s *Server) sendStructured(ctx context.Context, in repeaterSendRequest) repeaterSendResponse {
+	rawURL := strings.TrimSpace(in.URL)
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.Hostname() == "" ||
+		!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return repeaterSendResponse{URL: rawURL, Error: "仅支持绝对 http/https URL"}
 	}
-	if timeoutMs < repeaterMinTimeout {
-		timeoutMs = repeaterMinTimeout
+	if err := repeaterCheckURL(u); err != nil {
+		return repeaterSendResponse{URL: u.String(), Error: err.Error()}
 	}
-	if timeoutMs > repeaterMaxTimeout {
-		timeoutMs = repeaterMaxTimeout
+	client := s.repeaterClient(clampRepeaterTimeout(in.TimeoutMs), in, u)
+	// Each single send owns its transport. Registered before Body.Close so idle
+	// connections are released after the response body, including on errors.
+	defer client.CloseIdleConnections()
+	return s.sendWithClient(ctx, client, in)
+}
+
+func clampRepeaterTimeout(in int) int {
+	if in <= 0 {
+		return repeaterDefaultTimeout
 	}
+	if in < repeaterMinTimeout {
+		return repeaterMinTimeout
+	}
+	if in > repeaterMaxTimeout {
+		return repeaterMaxTimeout
+	}
+	return in
+}
+
+// repeaterClient 构造带防护策略的 client(transport/重定向/超时)。
+func (s *Server) repeaterClient(timeoutMs int, in repeaterSendRequest, u *url.URL) *http.Client {
 	useRecordingProxy := true
 	if in.UseRecordingProxy != nil {
 		useRecordingProxy = *in.UseRecordingProxy
 	}
-
-	var body io.Reader
-	if in.Body != "" && method != http.MethodHead {
-		body = strings.NewReader(in.Body)
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "构造请求失败")
-		return
-	}
-	httpidentity.Apply(req)
-	for key, value := range in.Headers {
-		name := strings.TrimSpace(key)
-		if name == "" {
-			continue
-		}
-		if _, blocked := repeaterHopByHop[http.CanonicalHeaderKey(name)]; blocked {
-			continue
-		}
-		if strings.EqualFold(name, "Host") {
-			// Host is a special Request field, but retaining it in Header too makes
-			// the editor semantics explicit; net/http uses req.Host on the wire.
-			req.Host = strings.TrimSpace(value)
-			req.Header.Set("Host", strings.TrimSpace(value))
-			continue
-		}
-		req.Header.Set(name, value)
-	}
-
 	transport := s.repeaterTransport(useRecordingProxy, in.InsecureSkipVerify)
 	if in.HTTPVersion != "" {
 		tr := transport.(*http.Transport)
@@ -182,8 +181,7 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 		tr.Protocols.SetHTTP2(in.HTTPVersion == "HTTP/2.0")
 		tr.Protocols.SetUnencryptedHTTP2(in.HTTPVersion == "HTTP/2.0" && strings.EqualFold(u.Scheme, "http"))
 	}
-
-	client := &http.Client{
+	return &http.Client{
 		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
 		Transport: transport,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
@@ -199,18 +197,65 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 	}
-	// Each send owns its transport. Registered before Body.Close so idle
-	// connections are released after the response body, including on errors.
-	defer client.CloseIdleConnections()
+}
+
+// sendWithClient 用既有 client 执行一次结构化请求;URL 防护在此逐次执行
+// (fuzzer 每个组合的 URL 都不同,防护不能只放在 client 构造处)。
+func (s *Server) sendWithClient(ctx context.Context, client *http.Client, in repeaterSendRequest) repeaterSendResponse {
+	rawURL := strings.TrimSpace(in.URL)
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.Hostname() == "" ||
+		!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return repeaterSendResponse{URL: rawURL, Error: "仅支持绝对 http/https URL"}
+	}
+	if err := repeaterCheckURL(u); err != nil {
+		return repeaterSendResponse{URL: u.String(), Error: err.Error()}
+	}
+	method := http.MethodGet
+	if in.Method != nil {
+		method = strings.ToUpper(strings.TrimSpace(*in.Method))
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	timeoutMs := clampRepeaterTimeout(in.TimeoutMs)
+
+	var body io.Reader
+	if in.Body != "" && method != http.MethodHead {
+		body = strings.NewReader(in.Body)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return repeaterSendResponse{URL: u.String(), Error: "构造请求失败: " + err.Error()}
+	}
+	httpidentity.Apply(req)
+	for key, value := range in.Headers {
+		name := strings.TrimSpace(key)
+		if name == "" {
+			continue
+		}
+		if _, blocked := repeaterHopByHop[http.CanonicalHeaderKey(name)]; blocked {
+			continue
+		}
+		if strings.EqualFold(name, "Host") {
+			// Host is a special Request field, but retaining it in Header too makes
+			// the editor semantics explicit; net/http uses req.Host on the wire.
+			req.Host = strings.TrimSpace(value)
+			req.Header.Set("Host", strings.TrimSpace(value))
+			continue
+		}
+		req.Header.Set(name, value)
+	}
 
 	started := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		writeJSON(w, http.StatusOK, repeaterSendResponse{
+		return repeaterSendResponse{
 			Headers: map[string][]string{}, URL: u.String(),
 			ElapsedMs: time.Since(started).Milliseconds(), Error: repeaterRedactError(err),
-		})
-		return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -233,7 +278,7 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.ElapsedMs = time.Since(started).Milliseconds()
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // repeaterBodyText keeps the response preview as text for the MVP. Invalid

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	pgdb "github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
+	pgdb "github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/traffic"
 )
 
 func TestSeedAssociatesTargetAssetWithTask(t *testing.T) {
@@ -184,10 +184,8 @@ func TestManagerDeleteTaskRestoresFilesAndTrafficWhenPostgresDeleteFails(t *test
 	}
 	taskID := mustTaskID(t, task.ID)
 	triggerName := fmt.Sprintf("test_fail_task_delete_%d", taskID)
-	functionName := triggerName + "_fn"
 	cleanupDB := func() {
 		_, _ = m.pg.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON tasks`, triggerName))
-		_, _ = m.pg.Exec(fmt.Sprintf(`DROP FUNCTION IF EXISTS %s()`, functionName))
 		_, _ = m.DeleteTask(task.ID, DeleteTaskOptions{DeleteAssets: true, DeleteTraffic: true, DeleteFiles: true})
 	}
 	t.Cleanup(cleanupDB)
@@ -218,12 +216,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "1-0001", 1, host, "GET", "/", "https://"+host+"
 		t.Fatal(err)
 	}
 
-	if _, err := m.pg.Exec(fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $body$
-BEGIN RAISE EXCEPTION 'forced task delete failure'; END $body$`, functionName)); err != nil {
-		t.Fatal(err)
-	}
+	// SQLite 版:BEFORE DELETE 触发器 RAISE(ABORT) 直接制造删除失败。
 	if _, err := m.pg.Exec(fmt.Sprintf(`CREATE TRIGGER %s BEFORE DELETE ON tasks
-FOR EACH ROW WHEN (OLD.id = %d) EXECUTE FUNCTION %s()`, triggerName, taskID, functionName)); err != nil {
+FOR EACH ROW WHEN (OLD.id = %d) BEGIN SELECT RAISE(ABORT, 'forced task delete failure'); END`, triggerName, taskID)); err != nil {
 		t.Fatal(err)
 	}
 

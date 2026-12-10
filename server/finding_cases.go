@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
 type findingCaseRequest struct {
@@ -344,7 +344,7 @@ func (s *Server) performFindingCaseTool(ctx context.Context, name string, a find
 			dto.CaseID = i64s(cid)
 		}
 		if conv := intercept.ConvIDFromContext(ctx); conv > 0 {
-			if _, err := s.m.pg.Exec(`UPDATE finding_case_review_runs SET reviewed_ids=CASE WHEN reviewed_ids @> jsonb_build_array($2::bigint) THEN reviewed_ids ELSE reviewed_ids || jsonb_build_array($2::bigint) END WHERE conversation_id=$1 AND finding_ids @> jsonb_build_array($2::bigint)`, conv, f.ID); err != nil {
+			if _, err := s.m.pg.Exec(`UPDATE finding_case_review_runs SET reviewed_ids=CASE WHEN EXISTS(SELECT 1 FROM json_each(reviewed_ids) ja WHERE ja.value=CAST(?2 AS INTEGER)) THEN reviewed_ids ELSE json_insert(reviewed_ids,'$[#]',CAST(?2 AS INTEGER)) END WHERE conversation_id=?1 AND EXISTS(SELECT 1 FROM json_each(finding_ids) jf WHERE jf.value=CAST(?2 AS INTEGER))`, conv, f.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -536,7 +536,7 @@ func (s *Server) checkCaseReviewScope(ctx context.Context, name string, a findin
 		return nil
 	}
 	var raw, conclusion json.RawMessage
-	err := s.m.pg.QueryRow(`SELECT finding_ids,conclusion FROM finding_case_review_runs WHERE conversation_id=$1`, conv).Scan(&raw, &conclusion)
+	err := s.m.pg.QueryRow(`SELECT CAST(finding_ids AS BLOB) AS finding_ids, CAST(conclusion AS BLOB) AS conclusion FROM finding_case_review_runs WHERE conversation_id=?1`, conv).Scan(&raw, &conclusion)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil

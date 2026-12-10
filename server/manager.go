@@ -16,13 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	pgdb "github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/enrich"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/agent"
+	pgdb "github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/enrich"
+	"github.com/Quneice/CTF-PEA/guard"
+	"github.com/Quneice/CTF-PEA/intercept"
+	"github.com/Quneice/CTF-PEA/traffic"
 )
 
 // Task is one engagement: a description + goal + its own exploration store,
@@ -277,6 +277,10 @@ type Manager struct {
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
+
+	// OnTaskTerminal 在任务首次写入终态（won=true）时被异步调用；由 Server
+	// 装配（自动生成渗透测试报告）。won=false 的重复终态写入不触发。
+	OnTaskTerminal func(taskID int64, status string)
 
 	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
@@ -1511,45 +1515,45 @@ func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status stri
 	var activeRunSeconds int64
 	var committedMode string
 	err = m.pg.QueryRow(`UPDATE tasks
-	SET status=$2,
+	SET status=?2,
 	    completed_at=CASE
-	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
+	        WHEN ?2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
 	        ELSE NULL
 	    END,
 	    paused=false, pause_reason='',
-	    schedule_paused=CASE WHEN $8 THEN schedule_paused ELSE false END,
-	    schedule_manual_until=CASE WHEN $8 THEN schedule_manual_until ELSE COALESCE($7::timestamptz, schedule_manual_until) END,
-	    queued=$3,
+	    schedule_paused=CASE WHEN ?8 THEN schedule_paused ELSE false END,
+	    schedule_manual_until=CASE WHEN ?8 THEN schedule_manual_until ELSE COALESCE(?7, schedule_manual_until) END,
+	    queued=?3,
 	    queued_at=CASE
-	        WHEN NOT $3 THEN NULL
-	        WHEN $5 AND queued THEN COALESCE(queued_at, now())
+	        WHEN NOT ?3 THEN NULL
+	        WHEN ?5 AND queued THEN COALESCE(queued_at, now())
 	        ELSE now()
 	    END,
 	    queue_mode=CASE
-	        WHEN NOT $3 THEN ''
-	        WHEN ($5 AND queued AND queue_mode='bootstrap') OR $4='bootstrap' THEN 'bootstrap'
+	        WHEN NOT ?3 THEN ''
+	        WHEN (?5 AND queued AND queue_mode='bootstrap') OR ?4='bootstrap' THEN 'bootstrap'
 	        ELSE 'resume'
 	    END,
 	    no_result_base_seconds=CASE
-	        WHEN $6='timeout' AND stop_reason='no_result' AND $2 NOT IN ('done','failed','timeout') THEN active_run_seconds
+	        WHEN ?6='timeout' AND stop_reason='no_result' AND ?2 NOT IN ('done','failed','timeout') THEN active_run_seconds
 	        ELSE no_result_base_seconds
 	    END,
 	    no_result_checked_at=CASE
-	        WHEN $6='timeout' AND stop_reason='no_result' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+	        WHEN ?6='timeout' AND stop_reason='no_result' AND ?2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE no_result_checked_at
 	    END,
-	    stop_reason=CASE WHEN $6 IN ('done','failed','timeout') AND $2 NOT IN ('done','failed','timeout') THEN '' ELSE stop_reason END,
+	    stop_reason=CASE WHEN ?6 IN ('done','failed','timeout') AND ?2 NOT IN ('done','failed','timeout') THEN '' ELSE stop_reason END,
 	    first_run_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+	        WHEN ?6='timeout' AND ?2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE first_run_at
 	    END,
 	    deadline_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+	        WHEN ?6='timeout' AND ?2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE deadline_at
 	    END
-	    ,active_run_seconds=active_run_seconds + CASE WHEN ($3 OR $2 IN ('done','failed','timeout')) AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END
-	    ,run_segment_started_at=CASE WHEN $3 OR $2 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
+	    ,active_run_seconds=active_run_seconds + CASE WHEN (?3 OR ?2 IN ('done','failed','timeout')) AND run_segment_started_at IS NOT NULL THEN MAX(0, CAST(strftime('%s','now') AS INTEGER) - CAST(strftime('%s',run_segment_started_at) AS INTEGER)) ELSE 0 END
+	    ,run_segment_started_at=CASE WHEN ?3 OR ?2 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
+	WHERE id=?1 AND deleted_at IS NULL AND status=?6
 	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at, active_run_seconds, run_segment_started_at, no_result_base_seconds, no_result_checked_at, stop_reason`, n, status, queued, mode, preservePosition, expectedStatus, manualUntil, preserveSchedule).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt, &activeRunSeconds, &segmentStartedAt, &noResultBaseSeconds, &noResultCheckedAt, &stopReason)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1628,10 +1632,10 @@ func (m *Manager) ApplyTaskPauseOriginReason(id, reason string, scheduled bool) 
 	var activeRunSeconds int64
 	var segmentStartedAt sql.NullTime
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, pause_reason=$3, queued=false, queued_at=NULL, schedule_paused=$2, schedule_manual_until=NULL,
-		    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+		SET paused=true, pause_reason=?3, queued=false, queued_at=NULL, schedule_paused=?2, schedule_manual_until=NULL,
+		    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN MAX(0, CAST(strftime('%s','now') AS INTEGER) - CAST(strftime('%s',run_segment_started_at) AS INTEGER)) ELSE 0 END,
 		    run_segment_started_at=NULL
-		WHERE id=$1 AND deleted_at IS NULL AND paused=false
+		WHERE id=?1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
 		RETURNING COALESCE(queue_mode,''), active_run_seconds, run_segment_started_at`, n, scheduled, reason).Scan(&mode, &activeRunSeconds, &segmentStartedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1691,8 +1695,8 @@ func (m *Manager) ApplyProxyPauseWithCallback(id string, callback func()) (trans
 	var active int64
 	var started sql.NullTime
 	err = m.pg.QueryRow(`UPDATE tasks SET paused=true, pause_reason='paused_by_proxy', queued=false, queued_at=NULL,
- active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
- run_segment_started_at=NULL WHERE id=$1 AND deleted_at IS NULL AND paused=false AND status NOT IN ('done','failed','timeout')
+ active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN MAX(0, CAST(strftime('%s','now') AS INTEGER) - CAST(strftime('%s',run_segment_started_at) AS INTEGER)) ELSE 0 END,
+ run_segment_started_at=NULL WHERE id=?1 AND deleted_at IS NULL AND paused=false AND status NOT IN ('done','failed','timeout')
  RETURNING COALESCE(queue_mode,''), active_run_seconds, run_segment_started_at`, n).Scan(&mode, &active, &started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -1722,7 +1726,7 @@ func (m *Manager) ApplyProxyPauseWithCallback(id string, callback func()) (trans
 
 // ClearPauseReason removes auto-resume eligibility without changing lifecycle.
 func (m *Manager) ClearPauseReason(id string) error {
-	if _, err := m.pg.Exec(`UPDATE tasks SET pause_reason='' WHERE id=$1 AND pause_reason='paused_by_proxy'`, id); err != nil {
+	if _, err := m.pg.Exec(`UPDATE tasks SET pause_reason='' WHERE id=?1 AND pause_reason='paused_by_proxy'`, id); err != nil {
 		return err
 	}
 	m.mu.RLock()
@@ -1748,7 +1752,7 @@ func (m *Manager) ConvertProxyPauseToSchedule(id string) error {
 	if err != nil {
 		return err
 	}
-	res, err := m.pg.Exec(`UPDATE tasks SET pause_reason='paused_by_schedule', schedule_paused=true WHERE id=$1 AND paused=true AND pause_reason='paused_by_proxy' AND status NOT IN ('done','failed','timeout')`, n)
+	res, err := m.pg.Exec(`UPDATE tasks SET pause_reason='paused_by_schedule', schedule_paused=true WHERE id=?1 AND paused=true AND pause_reason='paused_by_proxy' AND status NOT IN ('done','failed','timeout')`, n)
 	if err != nil {
 		return err
 	}
@@ -1786,13 +1790,13 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 	err = m.pg.QueryRow(`UPDATE tasks
 		SET queued=true,
 		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
-		    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+		    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN MAX(0, CAST(strftime('%s','now') AS INTEGER) - CAST(strftime('%s',run_segment_started_at) AS INTEGER)) ELSE 0 END,
 		    run_segment_started_at=NULL,
 		    queue_mode=CASE
-		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
+		        WHEN queue_mode='bootstrap' OR ?2='bootstrap' THEN 'bootstrap'
 		        ELSE 'resume'
 		    END
-		WHERE id=$1 AND deleted_at IS NULL
+		WHERE id=?1 AND deleted_at IS NULL
 		RETURNING queued_at, queue_mode, active_run_seconds, run_segment_started_at`, n, mode).Scan(&queuedAt, &committedMode, &activeRunSeconds, &segmentStartedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for enqueue", id)
@@ -1982,6 +1986,11 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	active, started, won, err := m.pg.SetTerminalStatusGuardedReasonRuntime(n, status, reason)
 	if err != nil || !won {
 		return won, err
+	}
+	// 终态首写成功：异步通知装配方（自动生成渗透测试报告等）。回调自身
+	// goroutine 执行，不阻塞终态提交与内存镜像。
+	if m.OnTaskTerminal != nil {
+		go m.OnTaskTerminal(n, status)
 	}
 	// Mirror the committed terminal transition before any optional hydration.
 	// This keeps the in-memory clock stopped even if GetTask later fails.

@@ -1,0 +1,13 @@
+{
+  "error": false,
+  "errmsg": "",
+  "size": 12034,
+  "page": 1,
+  "mode": "extended",
+  "query": "domain=\"example.io\"",
+  "fields": "host,ip,port,protocol,domain,link,title,server,icp,os,country_name,city,asn,org,banner,cert,favicon,lastupdatetime",
+  "results": [
+    ["www.example.io", "203.0.113.10", "443", "https", "example.io", "https://www.example.io/", "Example Site — Home", "nginx", "京ICP备2026001号", "Linux", "中国", "杭州", "AS4134", "CHINANET-ZJ", "HTTP/1.1 200 OK\r\nServer: nginx", "CN=www.example.io,Issuer=R3", "1234567890", "2026-11-30 09:00:00"],
+    ["api.example.io", "203.0.113.11", "8443", "https", "example.io", "https://api.example.io:8443/", "API Gateway", "Envoy", "", "", "美国", "洛杉矶", "AS16509", "AMAZON-02", "", "", "", "2026-11-28 11:20:00"]
+  ]
+}

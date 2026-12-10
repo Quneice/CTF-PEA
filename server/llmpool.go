@@ -2,12 +2,14 @@ package server
 
 import (
 	"log"
+	"net/http"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/llmpool"
+	"github.com/Quneice/CTF-PEA/llmrec"
 )
 
 // LLM 轮询(故障转移)的服务端接线。设计见 docs/LLM轮询设计.md：
@@ -236,4 +238,14 @@ func poolLess(a, b LLMPoolMemberStatus) bool {
 		return a.Active
 	}
 	return a.Priority > b.Priority
+}
+
+// pgLLMInflight lists the LLM calls running RIGHT NOW, as tracked by the llmrec
+// in-flight registry (registered when a stream starts being consumed, removed
+// when it finishes — success, error, or cancellation). This is the live view the
+// pool status above can't give: which model an agent is talking to at this
+// instant, and whether it is still connecting or already streaming. Elapsed time
+// is derived client-side from started_at, so the payload never goes stale.
+func (s *Server) pgLLMInflight(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"calls": llmrec.DefaultInflight().Snapshot()})
 }

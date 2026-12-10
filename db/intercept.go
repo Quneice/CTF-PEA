@@ -76,7 +76,7 @@ func (d *DB) ListInterceptRules() ([]InterceptRule, error) {
 func (d *DB) CreateInterceptRule(name, matchTarget, matchType, pattern, action, message string, priority int, enabled bool, timeoutEnabled bool, timeoutSeconds int, timeoutAction string) (InterceptRule, error) {
 	row := d.QueryRow(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
 RETURNING `+interceptRuleCols,
 		name, enabled, priority, matchTarget, matchType, pattern, action, message, timeoutEnabled, timeoutSeconds, timeoutAction)
 	return scanInterceptRule(row)
@@ -86,10 +86,10 @@ RETURNING `+interceptRuleCols,
 func (d *DB) UpdateInterceptRule(id int64, name, matchTarget, matchType, pattern, action, message string, priority int, enabled bool, timeoutEnabled bool, timeoutSeconds int, timeoutAction string) (InterceptRule, error) {
 	row := d.QueryRow(`
 UPDATE intercept_rules
-   SET name=$2, enabled=$3, priority=$4, match_target=$5,
-       match_type=$6, pattern=$7, action=$8, message=$9,
-       timeout_enabled=$10, timeout_seconds=$11, timeout_action=$12
-WHERE id=$1
+   SET name=?2, enabled=?3, priority=?4, match_target=?5,
+       match_type=?6, pattern=?7, action=?8, message=?9,
+       timeout_enabled=?10, timeout_seconds=?11, timeout_action=?12
+WHERE id=?1
 RETURNING `+interceptRuleCols,
 		id, name, enabled, priority, matchTarget, matchType, pattern, action, message, timeoutEnabled, timeoutSeconds, timeoutAction)
 	return scanInterceptRule(row)
@@ -97,13 +97,13 @@ RETURNING `+interceptRuleCols,
 
 // DeleteInterceptRule removes a rule.
 func (d *DB) DeleteInterceptRule(id int64) error {
-	_, err := d.Exec(`DELETE FROM intercept_rules WHERE id=$1`, id)
+	_, err := d.Exec(`DELETE FROM intercept_rules WHERE id=?1`, id)
 	return err
 }
 
 // ToggleInterceptRule flips the enabled state of a rule.
 func (d *DB) ToggleInterceptRule(id int64, enabled bool) error {
-	_, err := d.Exec(`UPDATE intercept_rules SET enabled=$2 WHERE id=$1`, id, enabled)
+	_, err := d.Exec(`UPDATE intercept_rules SET enabled=?2 WHERE id=?1`, id, enabled)
 	return err
 }
 
@@ -131,14 +131,14 @@ func (d *DB) CreateInterceptPending(ruleID, convID int64, taskID, agentName, too
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id`,
 		ruleIDPtr, convIDPtr, taskIDPtr, agentName, toolName, raw, reason, interceptSource(ruleID, reason), firstAudit(audits)).Scan(&id)
 	return id, err
 }
 
 // DecideInterceptPending updates a pending record's status (allowed/denied/timeout).
 func (d *DB) DecideInterceptPending(id int64, status string) error {
-	_, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW() WHERE id=$1`, id, status)
+	_, err := d.Exec(`UPDATE intercept_pending SET status=?2, decided_at=NOW() WHERE id=?1`, id, status)
 	return err
 }
 
@@ -167,7 +167,7 @@ func (d *DB) CreateDecidedIntercept(ruleID, convID int64, taskID, agentName, too
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, decision_source, audit)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10) RETURNING id`,
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NOW(), ?9, ?10) RETURNING id`,
 		ruleIDPtr, convIDPtr, taskIDPtr, agentName, toolName, raw, status, reason, interceptSource(ruleID, reason), firstAudit(audits)).Scan(&id)
 	return id, err
 }
@@ -201,7 +201,7 @@ func (d *DB) ListPendingIntercepts() ([]InterceptPending, error) {
 func (d *DB) GetInterceptPending(id int64) (*InterceptPending, error) {
 	var p InterceptPending
 	err := scanInterceptPending(
-		d.QueryRow(`SELECT `+interceptPendingCols+` FROM intercept_pending WHERE id=$1`, id),
+		d.QueryRow(`SELECT `+interceptPendingCols+` FROM intercept_pending WHERE id=?1`, id),
 		&p,
 	)
 	if err == sql.ErrNoRows {
@@ -235,7 +235,7 @@ const approvalDecisionSource = `CASE
  END`
 
 const approvalRowColumns = `ip.id, ip.rule_id, ip.conversation_id, ip.task_id, ip.agent_name,
-       ip.tool_name, ip.tool_input, ip.status, ip.reason, ip.decided_at, ip.created_at, ` + approvalDecisionSource + `,
+       ip.tool_name, CAST(ip.tool_input AS BLOB) AS tool_input, ip.status, ip.reason, ip.decided_at, ip.created_at, ` + approvalDecisionSource + `,
        COALESCE(c.title,'') AS conv_title,
        COALESCE(c.agent_key,'') AS conv_agent_key,
        COALESCE(ir.name,'') AS rule_name`
@@ -243,11 +243,11 @@ const approvalRowColumns = `ip.id, ip.rule_id, ip.conversation_id, ip.task_id, i
 const approvalRowJoins = `
 FROM intercept_pending ip
 LEFT JOIN conversations c ON c.id = ip.conversation_id
-LEFT JOIN tasks t ON t.id::text = ip.task_id
+LEFT JOIN tasks t ON CAST(t.id AS TEXT) = ip.task_id
 LEFT JOIN intercept_rules ir ON ir.id = ip.rule_id`
 
 const approvalRowSelect = `SELECT ` + approvalRowColumns + approvalRowJoins
-const approvalRowSelectWithAudit = `SELECT ` + approvalRowColumns + `, ip.audit` + approvalRowJoins
+const approvalRowSelectWithAudit = `SELECT ` + approvalRowColumns + `, CAST(ip.audit AS BLOB) AS audit` + approvalRowJoins
 
 func interceptSource(ruleID int64, reason string) string {
 	if ruleID != 0 {
@@ -267,13 +267,14 @@ func firstAudit(audits []*InterceptAudit) any {
 	if err != nil {
 		return nil
 	}
-	return raw
+	// 绑定为 TEXT(SQLite json 函数不接受 BLOB 形态的 JSON 文本)。
+	return string(raw)
 }
 
 // ListAllIntercepts returns up to limit intercept_pending rows (newest first)
 // joined with conversation and rule info.
 func (d *DB) ListAllIntercepts(limit int) ([]InterceptApprovalRow, error) {
-	rows, err := d.Query(approvalRowSelect+` ORDER BY ip.created_at DESC LIMIT $1`, limit)
+	rows, err := d.Query(approvalRowSelect+` ORDER BY ip.created_at DESC LIMIT ?1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +307,7 @@ func (d *DB) ListAllInterceptsPage(page, size int, filter InterceptApprovalFilte
 
 // ListTaskIntercepts returns all intercept_pending rows for a specific task (newest first).
 func (d *DB) ListTaskIntercepts(taskID string) ([]InterceptApprovalRow, error) {
-	rows, err := d.Query(approvalRowSelect+` WHERE ip.task_id=$1 ORDER BY ip.created_at DESC`, taskID)
+	rows, err := d.Query(approvalRowSelect+` WHERE ip.task_id=?1 ORDER BY ip.created_at DESC`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +345,7 @@ func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptA
 	add := func(column, value string) {
 		if value != "" {
 			args = append(args, value)
-			conditions = append(conditions, column+"=$"+fmt.Sprint(len(args)))
+			conditions = append(conditions, column+"=?"+fmt.Sprint(len(args)))
 		}
 	}
 	add("ip.task_id", taskID)
@@ -352,11 +353,11 @@ func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptA
 	add(approvalDecisionSource, filter.DecisionSource)
 	if filter.CreatedFrom != "" {
 		args = append(args, filter.CreatedFrom)
-		conditions = append(conditions, "ip.created_at >= $"+fmt.Sprint(len(args))+"::date")
+		conditions = append(conditions, "sqlite_epoch(ip.created_at) >= sqlite_epoch(date(?"+fmt.Sprint(len(args))+"))")
 	}
 	if filter.CreatedTo != "" {
 		args = append(args, filter.CreatedTo)
-		conditions = append(conditions, "ip.created_at < ($"+fmt.Sprint(len(args))+"::date + INTERVAL '1 day')")
+		conditions = append(conditions, "sqlite_epoch(ip.created_at) < sqlite_epoch(date(?"+fmt.Sprint(len(args))+", '+1 day'))")
 	}
 	search := strings.TrimSpace(filter.Search)
 	if strings.HasPrefix(search, "#") {
@@ -369,22 +370,22 @@ func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptA
 		// Treat SQL LIKE metacharacters literally, including URL percent escapes.
 		pattern := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search)
 		args = append(args, "%"+pattern+"%")
-		like := "$" + fmt.Sprint(len(args))
+		like := "?"+fmt.Sprint(len(args))
 		conditions = append(conditions, `(
-      ip.id::text ILIKE `+like+`
-      OR ip.conversation_id::text ILIKE `+like+`
-      OR COALESCE(ip.task_id, '') ILIKE `+like+`
-      OR COALESCE(ip.agent_name, '') ILIKE `+like+`
-      OR COALESCE(ip.tool_name, '') ILIKE `+like+`
-      OR COALESCE(ip.tool_input::text, '') ILIKE `+like+`
-      OR COALESCE(ip.reason, '') ILIKE `+like+`
-      OR COALESCE(ip.audit::text, '') ILIKE `+like+`
-      OR COALESCE(c.title, '') ILIKE `+like+`
-      OR COALESCE(c.agent_key, '') ILIKE `+like+`
-      OR COALESCE(t.name, '') ILIKE `+like+`
-      OR COALESCE(t.description, '') ILIKE `+like+`
-      OR COALESCE(t.goal, '') ILIKE `+like+`
-      OR COALESCE(ir.name, '') ILIKE `+like+`
+      CAST(ip.id AS TEXT) LIKE `+like+` ESCAPE '\'
+      OR CAST(ip.conversation_id AS TEXT) LIKE `+like+` ESCAPE '\'
+      OR COALESCE(ip.task_id, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(ip.agent_name, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(ip.tool_name, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(CAST(ip.tool_input AS TEXT), '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(ip.reason, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(CAST(ip.audit AS TEXT), '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(c.title, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(c.agent_key, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(t.name, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(t.description, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(t.goal, '') LIKE `+like+` ESCAPE '\'
+      OR COALESCE(ir.name, '') LIKE `+like+` ESCAPE '\'
     )`)
 	}
 	where := ""
@@ -403,8 +404,8 @@ func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptA
 	limitArg := len(args) + 1
 	offsetArg := limitArg + 1
 	dataQ := approvalRowSelect + where +
-		" ORDER BY ip.created_at DESC, ip.id DESC LIMIT $" + fmt.Sprint(limitArg) +
-		" OFFSET $" + fmt.Sprint(offsetArg)
+		" ORDER BY ip.created_at DESC, ip.id DESC LIMIT ?" + fmt.Sprint(limitArg) +
+		" OFFSET ?" + fmt.Sprint(offsetArg)
 	args = append(args, size, offset)
 	rows, err := d.Query(dataQ, args...)
 	if err != nil {

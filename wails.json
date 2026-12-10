@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "CTF-PENTEST",
+  "outputfilename": "CTF-PENTEST",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "Quneice"
+  },
+  "info": {
+    "companyName": "Quneice",
+    "productName": "CTF-PENTEST",
+    "productVersion": "0.3.30.3",
+    "copyright": "Copyright © 2026 Quneice",
+    "comments": "CTF-PENTEST desktop"
+  }
+}

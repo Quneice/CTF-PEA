@@ -1,0 +1,3 @@
+host,ip,port,protocol,domain,link,title,server,icp,os,country_name,city,asn,org,banner,cert,favicon,lastupdatetime
+www.csvimport.io,203.0.113.50,443,https,csvimport.io,https://www.csvimport.io/,CSV Site,nginx,京ICP备2号,Linux,中国,上海,AS4134,CHINANET,HTTP/1.1 200,CN=csv,C1,2026-11-30 10:00:00
+api.csvimport.io,203.0.113.51,8080,http,csvimport.io,http://api.csvimport.io:8080/,API,Tomcat,,Windows,中国,深圳,AS45090,TT,HTTP/1.1 404,,C2,2026-11-29 10:00:00

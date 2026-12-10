@@ -1,0 +1,297 @@
+package server
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/norma/skill"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+)
+
+func newPhaseSeedServer(t *testing.T) (*Server, *db.DB, string) {
+	t.Helper()
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "phase-seed.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	skillDir := t.TempDir()
+	s := &Server{m: &Manager{pg: d}, skillDir: skillDir}
+	return s, d, skillDir
+}
+
+func TestSeedPhaseAgentToolBindingsIdempotent(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if err := d.SeedTool("record_fact", "", json.RawMessage(`{}`), json.RawMessage(`["worker"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SeedTool("report_finding", "", json.RawMessage(`{}`), json.RawMessage(`["worker"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentToolBindings(); err != nil {
+		t.Fatalf("first seed: %v", err)
+	}
+	if err := s.seedPhaseAgentToolBindings(); err != nil {
+		t.Fatalf("second seed: %v", err)
+	}
+	var raw []byte
+	if err := d.QueryRow(`SELECT agents FROM tools WHERE key='record_fact'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var agents []string
+	if err := json.Unmarshal(raw, &agents); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, a := range agents {
+		if a == "recon" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("recon appears %d times in %v", count, agents)
+	}
+}
+
+func TestSeedPhaseAgentSkillsIdempotent(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if err := s.seedPhaseAgentSkills(); err != nil {
+		t.Fatalf("first seed: %v", err)
+	}
+	var first int
+	if err := d.QueryRow(`SELECT count(*) FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id WHERE a.key='recon'`).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if first == 0 {
+		t.Fatal("no skills seeded for recon")
+	}
+	if err := s.seedPhaseAgentSkills(); err != nil {
+		t.Fatalf("second seed: %v", err)
+	}
+	var second int
+	if err := d.QueryRow(`SELECT count(*) FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id WHERE a.key='recon'`).Scan(&second); err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Fatalf("skill rows changed: %d -> %d", first, second)
+	}
+	var visible int
+	if err := d.QueryRow(`SELECT count(*) FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id WHERE a.key='recon' AND v.skill_name='recon-and-methodology'`).Scan(&visible); err != nil {
+		t.Fatal(err)
+	}
+	if visible != 1 {
+		t.Fatal("recon-and-methodology not visible to recon")
+	}
+	for _, skill := range []string{"phase-recon-kb", "scopesentry", "ctf-web"} {
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id WHERE a.key='recon' AND v.skill_name=?1`, skill).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("%s not visible to recon", skill)
+		}
+	}
+}
+
+func TestSeedCleanupSkillOnlyIfMissing(t *testing.T) {
+	s, d, dir := newPhaseSeedServer(t)
+	if err := s.seedCleanupSkill(); err != nil {
+		t.Fatalf("first seed: %v", err)
+	}
+	path := filepath.Join(dir, "pentest-cleanup", "SKILL.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("cleanup skill not written: %v", err)
+	}
+	if !strings.Contains(string(data), "name: pentest-cleanup") {
+		t.Fatalf("unexpected skill content: %s", data)
+	}
+	const custom = "---\nname: pentest-cleanup\ndescription: custom\n---\nkeep me"
+	if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Reset the one-shot flag so the seed runs again; existing content must survive.
+	if err := d.SetSetting("phase_agents_cleanup_skill_v1", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedCleanupSkill(); err != nil {
+		t.Fatalf("second seed: %v", err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != custom {
+		t.Fatalf("existing skill was overwritten:\n%s", data)
+	}
+}
+
+func TestSeedPhaseAgentMCPGroups(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	mainID, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recon, err := d.GetAgentByKey("recon")
+	if err != nil || recon == nil {
+		t.Fatalf("recon agent: %v", err)
+	}
+	// Simulate the old shared-server + per-tool visibility.
+	if err := d.ToggleVisibility(recon.ID, "mcp", mainID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AddAgentMCPToolVisibility(recon.ID, mainID, "pentest_dir_enum"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatalf("seed groups: %v", err)
+	}
+	rows, err := d.ListMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group *db.MCPServer
+	groups := 0
+	for _, m := range rows {
+		if len(m.Name) > len(pentestToolsMCPName) && m.Name[:len(pentestToolsMCPName)] == pentestToolsMCPName {
+			if m.Name == pentestToolsMCPName+" · 信息收集" {
+				group = m
+			}
+			if m.ID != mainID {
+				groups++
+			}
+		}
+	}
+	if group == nil || len(group.ToolFilter) == 0 {
+		t.Fatalf("recon group not created: %+v", group)
+	}
+	if groups != 6 {
+		t.Fatalf("phase groups = %d, want 6", groups)
+	}
+	visible, err := d.AgentVisible(recon.ID, "mcp")
+	if err != nil || len(visible) != 1 || visible[0] != group.ID {
+		t.Fatalf("recon visibility = %v/%v, want group %d", visible, err, group.ID)
+	}
+	if _, has, err := d.AgentVisibleMCPTools(recon.ID, mainID); err != nil || has {
+		t.Fatalf("old main-server tool rows survived: has=%v err=%v", has, err)
+	}
+}
+
+func TestSeedPhaseAgentMCPGroupsSyncsEndpoint(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	mainID, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://old", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the sidecar restarting on a new port.
+	var main *db.MCPServer
+	rows, _ := d.ListMCP()
+	for _, m := range rows {
+		if m.ID == mainID {
+			main = m
+		}
+	}
+	main.URL = "http://new"
+	if _, err := d.SaveMCP(main); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = d.ListMCP()
+	for _, m := range rows {
+		if m.Name == pentestToolsMCPName+" · 信息收集" {
+			if m.URL != "http://new" {
+				t.Fatalf("group URL = %q, want http://new", m.URL)
+			}
+			if len(m.ToolFilter) == 0 {
+				t.Fatal("group tool filter lost during endpoint sync")
+			}
+			return
+		}
+	}
+	t.Fatal("recon group missing")
+}
+
+func TestSeedPhaseKnowledgeBasesOnlyIfMissing(t *testing.T) {
+	s, d, dir := newPhaseSeedServer(t)
+	if err := s.seedPhaseKnowledgeBases(); err != nil {
+		t.Fatalf("first seed: %v", err)
+	}
+	path := filepath.Join(dir, "phase-recon-kb", "SKILL.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("recon KB not written: %v", err)
+	}
+	text := string(data)
+	for _, want := range []string{"name: phase-recon-kb", "recon-and-methodology", "ctf-web"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("KB missing %q:\n%s", want, text)
+		}
+	}
+	reg, err := skill.LoadDir(dir)
+	if err != nil {
+		t.Fatalf("generated KB is not loadable: %v", err)
+	}
+	if _, ok := reg.Get("phase-recon-kb"); !ok {
+		t.Fatal("phase-recon-kb not found by skill.LoadDir")
+	}
+	const custom = "---\nname: phase-recon-kb\ndescription: custom\n---\nkeep me"
+	if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSetting("phase_agents_skill_kb_v1", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseKnowledgeBases(); err != nil {
+		t.Fatalf("second seed: %v", err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != custom {
+		t.Fatalf("existing KB was overwritten:\n%s", data)
+	}
+}
+
+func TestPhaseSkillCatalogCoversBundledSkills(t *testing.T) {
+	root := filepath.Join("..", "desktop", "skills")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("read bundled skills: %v", err)
+	}
+	covered := map[string]bool{}
+	for _, names := range agent.PhaseSkillCatalog {
+		for _, name := range names {
+			covered[name] = true
+		}
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if !covered[e.Name()] {
+			t.Errorf("bundled skill %q is not classified into any phase", e.Name())
+		}
+	}
+	for phase, names := range agent.PhaseSkillCatalog {
+		for _, name := range names {
+			if agent.PhaseKBName(phase) == name && name != "" {
+				continue // generated at startup, not in the bundled tree
+			}
+			if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+				t.Errorf("%s catalog references missing skill %q", phase, name)
+			}
+		}
+	}
+}

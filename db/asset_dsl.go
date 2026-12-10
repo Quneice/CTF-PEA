@@ -43,6 +43,23 @@ var knownStringFields = map[string]string{
 	"method":       "method",
 	"service_type": "service_type",
 	"record_type":  "record_type",
+	// 资产增强列(2026-12-03 设计)。status 不作别名:已被 knownNumericFields
+	// 占用指向 status_code,重绑会静默破坏存量 status=200 查询。
+	"os":           "os",
+	"country":      "country",
+	"city":         "city",
+	"asn":          "asn",
+	"org":          "org",
+	"banner":       "banner",
+	"note":         "note",
+	"asset_status": "asset_status",
+	"importance":   "importance",
+	"source_type":  "source_type",
+	// 资产模型 v2 热查询投影(detail/status/zone)。
+	"detail_kind":      "detail_kind",
+	"online_status":    "online_status",
+	"activity_level":   "activity_level",
+	"network_position": "network_position",
 }
 
 // knownArrayFields maps DSL field name → SQL column name (array).
@@ -50,22 +67,73 @@ var knownArrayFields = map[string]string{
 	"technology":   "technologies",
 	"technologies": "technologies",
 	"tech":         "technologies",
+	"tag":          "tags",
+	"tags":         "tags",
 }
 
 // knownNumericFields maps DSL field name → SQL column name (integer).
 var knownNumericFields = map[string]string{
-	"id":          "id",
-	"port":        "port",
-	"status_code": "status_code",
-	"status":      "status_code",
+	"id":           "id",
+	"port":         "port",
+	"status_code":  "status_code",
+	"status":       "status_code",
+	"segment_id":   "segment_id",
+	"via_pivot_id": "via_pivot_id",
+	// primary_category_id 是分类链接的首分类投影，列表筛选无需 join。
+	"category_id": "primary_category_id",
+}
+
+// knownFloatFields maps DSL field name → SQL column name (REAL).
+var knownFloatFields = map[string]string{
+	"activity_score": "activity_score",
+}
+
+// knownBoolFields maps DSL field name → EXISTS subquery over asset_id. A value
+// of true matches rows whose subquery exists; false requires none.
+var knownBoolFields = map[string]string{
+	"has_privilege": "SELECT 1 FROM asset_privileges x WHERE x.asset_id = assets.id AND x.status = 'active'",
+	"has_foothold":  "SELECT 1 FROM asset_footholds x WHERE x.asset_id = assets.id AND x.status = 'active'",
+}
+
+// knownExistsStringFields maps DSL field name → an EXISTS template whose %s
+// is replaced by a bound string value. Used for ops tables that are not
+// projection columns.
+var knownExistsStringFields = map[string]string{
+	"access_path_status": `EXISTS (SELECT 1 FROM asset_access_paths x
+		WHERE (x.entry_asset_id = assets.id OR x.target_asset_id = assets.id)
+		  AND x.status = %s)`,
 }
 
 func isKnownField(f string) bool {
 	f = strings.ToLower(f)
+	if f == "company_id" || f == "task_id" || f == "batch" {
+		return true
+	}
+	if strings.HasPrefix(f, "extra.") {
+		return validExtraKey(f[len("extra."):])
+	}
 	_, s := knownStringFields[f]
 	_, a := knownArrayFields[f]
 	_, n := knownNumericFields[f]
-	return s || a || n || f == "company_id" || f == "task_id"
+	_, fl := knownFloatFields[f]
+	_, b := knownBoolFields[f]
+	_, e := knownExistsStringFields[f]
+	return s || a || n || fl || b || e
+}
+
+// validExtraKey 限定 extra.<key> 的键字符集([A-Za-z0-9_.]),列名经白名单
+// 校验后才进 SQL 文本,用户值始终走占位参数。
+func validExtraKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if !(c == '_' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 // ── tokeniser ────────────────────────────────────────────────────────────────
@@ -223,7 +291,7 @@ func (p *dslParser) parseAtom() (*astNode, error) {
 //
 // Syntax:
 //
-//	field=value      fuzzy match (ILIKE '%value%')
+//	field=value      fuzzy match (LIKE '%value%')
 //	field==value     exact match
 //	field!=value     exclude fuzzy
 //	port>8080        numeric comparison
@@ -256,16 +324,17 @@ func ParseDSL(s string) (*astNode, error) {
 var fullTextCols = []string{
 	"domain", "root_domain", "ip", "url", "page_title",
 	"icp", "service_name", "app_name", "app_description",
+	"banner",
 }
 
 type whereBuilder struct {
 	args []any
-	base int // placeholders are numbered base+1, base+2, …; 0 = the usual $1, $2, …
+	base int // placeholders are numbered base+1, base+2, …; 0 = the usual ?1, ?2, …
 }
 
 func (b *whereBuilder) next(v any) string {
 	b.args = append(b.args, v)
-	return fmt.Sprintf("$%d", b.base+len(b.args))
+	return fmt.Sprintf("?%d", b.base+len(b.args))
 }
 
 func (b *whereBuilder) build(node *astNode) (string, error) {
@@ -304,22 +373,22 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		p := b.next("%" + e.Value + "%")
 		var parts []string
 		for _, col := range fullTextCols {
-			parts = append(parts, col+" ILIKE "+p)
+			parts = append(parts, col+" LIKE "+p)
 		}
 		parts = append(parts,
-			"EXISTS (SELECT 1 FROM unnest(technologies) t(v) WHERE v ILIKE "+p+")",
-			"EXISTS (SELECT 1 FROM unnest(bound_domains) t(v) WHERE v ILIKE "+p+")",
+			"EXISTS (SELECT 1 FROM json_each(technologies) je WHERE CAST(je.value AS TEXT) LIKE "+p+")",
+			"EXISTS (SELECT 1 FROM json_each(bound_domains) je WHERE CAST(je.value AS TEXT) LIKE "+p+")",
 		)
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	}
 
-	// task_id: $N = ANY(task_ids)
+	// task_id: ?EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value=N)
 	if f == "task_id" {
 		n, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {
 			return "", fmt.Errorf("task_id 需要整数值: %s", e.Value)
 		}
-		return b.next(n) + " = ANY(task_ids)", nil
+		return "EXISTS (SELECT 1 FROM json_each(task_ids) je WHERE je.value = " + b.next(n) + ")", nil
 	}
 
 	// company_id: exact integer
@@ -329,6 +398,53 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 			return "", fmt.Errorf("company_id 需要整数值: %s", e.Value)
 		}
 		return "company_id = " + b.next(n), nil
+	}
+
+	// boolean EXISTS fields (has_privilege / has_foothold)
+	if sub, ok := knownBoolFields[f]; ok {
+		want, err := strconv.ParseBool(strings.ToLower(e.Value))
+		if err != nil {
+			return "", fmt.Errorf("字段 %s 需要布尔值: %s", f, e.Value)
+		}
+		switch e.Op {
+		case "==", "=":
+		case "!=":
+			want = !want
+		default:
+			return "", fmt.Errorf("布尔字段 %s 不支持运算符 %s", f, e.Op)
+		}
+		if want {
+			return "EXISTS (" + sub + ")", nil
+		}
+		return "NOT EXISTS (" + sub + ")", nil
+	}
+
+	// string-valued EXISTS fields (access_path_status)
+	if tmpl, ok := knownExistsStringFields[f]; ok {
+		switch e.Op {
+		case "==", "=":
+			return fmt.Sprintf(tmpl, b.next(e.Value)), nil
+		case "!=":
+			return "NOT " + fmt.Sprintf(tmpl, b.next(e.Value)), nil
+		default:
+			return "", fmt.Errorf("字段 %s 不支持运算符 %s", f, e.Op)
+		}
+	}
+
+	// float fields (activity_score)
+	if col, ok := knownFloatFields[f]; ok {
+		n, err := strconv.ParseFloat(e.Value, 64)
+		if err != nil {
+			return "", fmt.Errorf("字段 %s 需要数值: %s", f, e.Value)
+		}
+		op := e.Op
+		if op == "==" {
+			op = "="
+		}
+		if op != "=" && op != "!=" && op != ">" && op != ">=" && op != "<" && op != "<=" {
+			return "", fmt.Errorf("字段 %s 不支持运算符 %s", f, e.Op)
+		}
+		return fmt.Sprintf("%s %s %s", col, op, b.next(n)), nil
 	}
 
 	// numeric fields
@@ -351,26 +467,41 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 	if col, ok := knownArrayFields[f]; ok {
 		switch e.Op {
 		case "==":
-			return b.next(e.Value) + " = ANY(" + col + ")", nil
+			// 曾是 PG 的 `= ANY(col)`——SQLite 无此函数直接报错;改 json_each 精确匹配。
+			return "EXISTS (SELECT 1 FROM json_each(" + col + ") je WHERE CAST(je.value AS TEXT) = " + b.next(e.Value) + ")", nil
 		case "!=":
-			return "NOT (" + b.next(e.Value) + " = ANY(" + col + "))", nil
+			return "NOT EXISTS (SELECT 1 FROM json_each(" + col + ") je WHERE je.value = " + b.next(e.Value) + ")", nil
 		case "=":
 			p := b.next("%" + e.Value + "%")
-			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
+			return "EXISTS (SELECT 1 FROM json_each(" + col + ") je WHERE CAST(je.value AS TEXT) LIKE " + p + ")", nil
 		default:
 			return "", fmt.Errorf("数组字段 %s 不支持运算符 %s", f, e.Op)
 		}
+	}
+
+	// batch: 批次精确匹配(created_by_batch,导入回滚的查询入口)。
+	if f == "batch" {
+		return "created_by_batch = " + b.next(e.Value), nil
+	}
+
+	// extra.<key>:任意 extra 键模糊匹配(key 字符集白名单防注入)。
+	if strings.HasPrefix(f, "extra.") {
+		key := f[len("extra."):]
+		if key == "" || !validExtraKey(key) {
+			return "", fmt.Errorf("不支持的 extra 键: %s", f)
+		}
+		return "json_extract(extra, '$." + strings.ReplaceAll(key, `"`, `\"`) + "') LIKE " + b.next("%"+e.Value+"%"), nil
 	}
 
 	// string fields
 	if col, ok := knownStringFields[f]; ok {
 		switch e.Op {
 		case "=":
-			return col + " ILIKE " + b.next("%"+e.Value+"%"), nil
+			return col + " LIKE " + b.next("%"+e.Value+"%"), nil
 		case "==":
 			return col + " = " + b.next(e.Value), nil
 		case "!=":
-			return col + " NOT ILIKE " + b.next("%"+e.Value+"%"), nil
+			return col + " NOT LIKE " + b.next("%"+e.Value+"%"), nil
 		default:
 			return "", fmt.Errorf("字符串字段 %s 不支持运算符 %s", f, e.Op)
 		}
@@ -384,8 +515,8 @@ func buildDSLWhere(node *astNode) (string, []any, error) {
 }
 
 // buildDSLWhereBase is buildDSLWhere with a placeholder offset: emitted args are
-// numbered base+1 onward, leaving $1..$base free for the caller (e.g. a scope CTE
-// that reserves $1 for the task id).
+// numbered base+1 onward, leaving ?1..$base free for the caller (e.g. a scope CTE
+// that reserves ?1 for the task id).
 func buildDSLWhereBase(node *astNode, base int) (string, []any, error) {
 	if node == nil {
 		return "1=1", nil, nil
@@ -460,8 +591,10 @@ func readToken(s string, pos int) (string, int) {
 func isIdentStart(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
+
+// isIdentChar 含 '.':支撑 extra.<key> 点分字段(如 extra.cert_issuer)。
 func isIdentChar(c byte) bool {
-	return isIdentStart(c) || (c >= '0' && c <= '9')
+	return isIdentStart(c) || (c >= '0' && c <= '9') || c == '.'
 }
 
 // ── QueryDSL ─────────────────────────────────────────────────────────────────
@@ -493,11 +626,11 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
 	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		where += fmt.Sprintf(" AND type = ?%d", len(args))
 	}
 	if taskID > 0 {
 		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+		where += fmt.Sprintf(" AND "+"EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
 	}
 	var n int
 	err = s.db.QueryRow("SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
@@ -526,15 +659,15 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		where += fmt.Sprintf(" AND type = ?%d", len(args))
 	}
 	if taskID > 0 {
 		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+		where += fmt.Sprintf(" AND "+"EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value = ?%d)", len(args))
 	}
 	args = append(args, limit, offset)
 	q := assetSelectCols + " WHERE " + where +
-		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT ?%d OFFSET ?%d", len(args)-1, len(args))
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -569,7 +702,7 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	if err != nil {
 		return nil, err
 	}
-	// $1 is reserved for taskID (scopeTargetCTE); DSL placeholders start at $2.
+	// ?1 is reserved for taskID (scopeTargetCTE); DSL placeholders start at ?2.
 	where, dslArgs, err := buildDSLWhereBase(node, 1)
 	if err != nil {
 		return nil, err
@@ -579,12 +712,12 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		where += fmt.Sprintf(" AND type = ?%d", len(args))
 	}
 	where += " AND id IN (SELECT id FROM target)"
 	args = append(args, limit, offset)
 	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols + " WHERE " + where +
-		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT ?%d OFFSET ?%d", len(args)-1, len(args))
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -610,10 +743,10 @@ func (s *AssetStore) GetByIDsInScope(taskID int64, ids []int64) ([]*Asset, error
 		return nil, nil
 	}
 	args := make([]any, 0, len(ids)+1)
-	args = append(args, taskID) // $1 reserved for scopeTargetCTE
+	args = append(args, taskID) // ?1 reserved for scopeTargetCTE
 	placeholders := make([]string, len(ids))
 	for i, id := range ids {
-		placeholders[i] = fmt.Sprintf("$%d", i+2)
+		placeholders[i] = fmt.Sprintf("?%d", i+2)
 		args = append(args, id)
 	}
 	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols +

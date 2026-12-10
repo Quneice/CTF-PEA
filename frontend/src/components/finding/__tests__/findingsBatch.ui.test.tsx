@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import FindingsTable from "../FindingsTable";
+import FindingsBatchBar from "../FindingsBatchBar";
+import FindingsFilter from "../FindingsFilter";
+import type { FindingRow } from "@/stores/useFindingsStore";
+
+afterEach(cleanup);
+
+function row(id: string, extra: Partial<FindingRow> = {}): FindingRow {
+  return {
+    id,
+    findingId: id,
+    vulnclass: "sqli",
+    name: `漏洞${id}`,
+    severity: "high",
+    status: "pending",
+    summary: "summary",
+    taskId: "1",
+    ts: "2026-12-10T08:00:00Z",
+    ...extra,
+  };
+}
+
+describe("FindingsTable selection", () => {
+  it("selects the current page and toggles one finding", () => {
+    const onToggle = vi.fn();
+    const onToggleAll = vi.fn();
+    render(
+      <FindingsTable
+        items={[row("1"), row("2")]}
+        selection={{ selectedIds: new Set(["1"]), onToggle, onToggleAll }}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("全选本页漏洞"));
+    expect(onToggleAll).toHaveBeenCalledWith(["1", "2"]);
+    fireEvent.click(screen.getByLabelText("选择漏洞 漏洞2"));
+    expect(onToggle).toHaveBeenCalledWith("2");
+  });
+});
+
+describe("FindingsBatchBar", () => {
+  it("shows the scope and emits batch status/severity actions", () => {
+    const onSelectAllFiltered = vi.fn();
+    const onBatchStatus = vi.fn();
+    const onBatchSeverity = vi.fn();
+    render(
+      <FindingsBatchBar
+        selectedCount={2}
+        total={400}
+        onSelectAllFiltered={onSelectAllFiltered}
+        onClear={() => {}}
+        onBatchStatus={onBatchStatus}
+        onBatchSeverity={onBatchSeverity}
+      />,
+    );
+    expect(screen.getByText(/已选 2/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /全选筛选结果/ }));
+    expect(onSelectAllFiltered).toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("批量修改状态"), { target: { value: "confirmed" } });
+    expect(onBatchStatus).toHaveBeenCalledWith("confirmed");
+    fireEvent.change(screen.getByLabelText("批量修改严重度"), { target: { value: "critical" } });
+    expect(onBatchSeverity).toHaveBeenCalledWith("critical");
+  });
+
+  it("disables batch selects until something is selected", () => {
+    render(
+      <FindingsBatchBar
+        selectedCount={0}
+        total={10}
+        onSelectAllFiltered={() => {}}
+        onClear={() => {}}
+        onBatchStatus={() => {}}
+        onBatchSeverity={() => {}}
+      />,
+    );
+    expect((screen.getByLabelText("批量修改状态") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("批量修改严重度") as HTMLSelectElement).disabled).toBe(true);
+  });
+});
+
+describe("FindingsFilter vulnclass", () => {
+  it("renders PoC/vulnerability class options and reports changes", () => {
+    const onVulnclass = vi.fn();
+    render(
+      <FindingsFilter
+        severity=""
+        status=""
+        vulnclass=""
+        vulnclasses={["sqli", "rce"]}
+        query=""
+        onSeverity={() => {}}
+        onStatus={() => {}}
+        onVulnclass={onVulnclass}
+        onQuery={() => {}}
+        onSearch={() => {}}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("漏洞类型"), { target: { value: "rce" } });
+    expect(onVulnclass).toHaveBeenCalledWith("rce");
+  });
+});

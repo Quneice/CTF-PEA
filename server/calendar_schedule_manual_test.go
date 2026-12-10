@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 func manualScheduleTestServer(t *testing.T) (*Server, *Scheduler) {
 	t.Helper()
-	if os.Getenv("ARTEX_PG_DSN") == "" {
-		t.Skip("requires isolated ARTEX_PG_DSN")
+	if os.Getenv("CTF_PENTEST_PG_DSN") == "" {
+		t.Skip("requires isolated CTF_PENTEST_PG_DSN")
 	}
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -64,13 +64,13 @@ func manualSchedulePlan(t *testing.T, s *Server, tasks ...*Task) *db.TaskSchedul
 func freezeManualScheduleDeadline(t *testing.T, s *Server, task *Task) {
 	t.Helper()
 	var until time.Time
-	if err := s.m.pg.QueryRow(`SELECT schedule_manual_until FROM tasks WHERE id=$1`, task.ID).Scan(&until); err != nil {
+	if err := s.m.pg.QueryRow(`SELECT schedule_manual_until FROM tasks WHERE id=?1`, task.ID).Scan(&until); err != nil {
 		t.Fatal(err)
 	}
 	if !until.After(time.Now()) {
 		t.Fatalf("manual deadline already expired: %v", until)
 	}
-	if _, err := s.m.pg.Exec(`UPDATE tasks SET schedule_manual_until=$2 WHERE id=$1`, task.ID, calendarTestTime("2026-10-19T23:00:00+08:00")); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET schedule_manual_until=?2 WHERE id=?1`, task.ID, calendarTestTime("2026-10-19T23:00:00+08:00")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -171,14 +171,14 @@ func TestCalendarManualResumeFailureDoesNotOverride(t *testing.T) {
 	task := manualScheduleTask(t, s)
 	manualSchedulePlan(t, s, task)
 	sc.fireTaskSchedulesAt(calendarTestTime("2026-10-19T17:00:00+08:00"))
-	if _, err := s.m.pg.Exec(`UPDATE tasks SET status='done' WHERE id=$1`, task.ID); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET status='done' WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.applyTaskControl(task, "resume"); err == nil {
 		t.Fatal("stale resume must fail")
 	}
 	var manual bool
-	if err := s.m.pg.QueryRow(`SELECT schedule_manual_until IS NOT NULL FROM tasks WHERE id=$1`, task.ID).Scan(&manual); err != nil {
+	if err := s.m.pg.QueryRow(`SELECT schedule_manual_until IS NOT NULL FROM tasks WHERE id=?1`, task.ID).Scan(&manual); err != nil {
 		t.Fatal(err)
 	}
 	if manual {

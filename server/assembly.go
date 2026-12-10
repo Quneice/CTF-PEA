@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/traffic"
 )
 
 // wireAgentAugment connects the PG agent_visibility table into the agent runtime:
@@ -34,6 +34,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		// --- skills: load visible skills into reg (used for the Skill meta-tool
 		// and to know which MCP servers are skill-gated). ---
 		var reg *skill.Registry
+		var visibleSkills []string
 		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 			nameSet := make(map[string]bool, len(names))
 			for _, n := range names {
@@ -45,10 +46,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					// match by directory name (Base of Dir), not by skill display Name
 					if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
 						reg.Add(s)
+						visibleSkills = append(visibleSkills, s.Name)
 					}
 				}
 				if len(reg.List()) == 0 {
 					reg = nil
+					visibleSkills = nil
 				}
 			}
 		}
@@ -79,7 +82,15 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				if !m.Enabled {
 					continue
 				}
-				directVisible := want[m.ID]
+				// Tool-level visibility: rows with a non-empty mcp_tool_name narrow
+				// the server to those tools. No such rows = the old server-level
+				// behavior (all tools). Tool rows also imply direct visibility.
+				allowedTools, hasToolRows, _ := pg.AgentVisibleMCPTools(a.ID, m.ID)
+				allowed := make(map[string]bool, len(allowedTools))
+				for _, n := range allowedTools {
+					allowed[n] = true
+				}
+				directVisible := want[m.ID] || hasToolRows
 				skillGated := gated[m.Name]
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
@@ -95,12 +106,21 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
 					continue
 				}
+				// Server-level tool filter: a grouped MCP entry only exposes its
+				// own subset even though every group talks to the same endpoint.
+				ts = filterMCPTools(m.Name, ts, m.ToolFilter)
 				for _, t := range ts {
 					// Playwright exposes the screenshot capability as a separate tool. Keep
 					// it opt-in so a normal browser MCP session does not unexpectedly send
 					// image payloads to the model or consume extra tokens.
 					if m.Name == browserMCPName && isBrowserScreenshotTool(t.Name()) &&
 						(agentKey != "reporter" || !pg.GetBool(settingBrowserScreenshot, false)) {
+						continue
+					}
+					// MCP tool names are exposed as mcp__<server>__<tool>; the
+					// visibility rows store the server's raw tool name.
+					rawName := strings.TrimPrefix(t.Name(), "mcp__"+m.Name+"__")
+					if hasToolRows && !allowed[rawName] && !allowed[t.Name()] {
 						continue
 					}
 					extra = append(extra, t)
@@ -178,10 +198,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			}
 		}
 		def := agent.DeferredInfo{
-			Deferred:    allNames,
-			GlobalNames: globalNames,
-			Unlock:      unlock,
-			UnlockSkill: unlockSkill,
+			Deferred:      allNames,
+			GlobalNames:   globalNames,
+			Unlock:        unlock,
+			UnlockSkill:   unlockSkill,
+			SkillGuidance: agent.PhaseSkillPolicy(a.Key, visibleSkills),
 		}
 		return extra, def, cleanup
 	}

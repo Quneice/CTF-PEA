@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/llmrec"
 )
 
 type credentialServerProvider struct {
@@ -67,7 +67,7 @@ func TestCredentialProcessingFlowBindingAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.m.pg.Exec(`DELETE FROM assets WHERE id=$1`, assetID)
+	defer s.m.pg.Exec(`DELETE FROM assets WHERE id=?1`, assetID)
 	in := db.IntelligenceInput{Kind: "credential", Title: "structured fixture", Content: `{"username":"qa-user","password":"qa-pass-321"}`, Evidence: "http://evidence.local local fixture", Confidence: "observed", AssetIDs: []int64{assetID}}
 	item, err := s.m.pg.RecordIntelligence(t.Context(), taskID, 0, "fixture", in)
 	if err != nil {
@@ -124,7 +124,7 @@ func TestCredentialProcessingFlowBindingAndScopes(t *testing.T) {
 	if r = request("GET", fmt.Sprintf("/api/tasks/%d/intelligence/%d/traffic/credential-proof", other.ID, item.ID), ""); r.Code != 404 {
 		t.Fatal("unrelated task reads flow", r.Code)
 	}
-	if _, err = s.m.pg.Exec(`INSERT INTO task_relations(task_id,source_task_id) VALUES($1,$2)`, other.ID, taskID); err != nil {
+	if _, err = s.m.pg.Exec(`INSERT INTO task_relations(task_id,source_task_id) VALUES(?1,?2)`, other.ID, taskID); err != nil {
 		t.Fatal(err)
 	}
 	if r = request("GET", fmt.Sprintf("/api/tasks/%d/intelligence/%d/traffic/credential-proof", other.ID, item.ID), ""); r.Code != 200 {
@@ -172,7 +172,7 @@ func TestCredentialProcessingFlowBindingAndScopes(t *testing.T) {
 		t.Fatalf("model: %+v calls=%d", got.Credentials, mock.calls)
 	}
 	var count int
-	err = s.m.pg.QueryRow(`SELECT count(*) FROM llm_usage WHERE task_id=$1 AND worker=$2 AND input_tokens=88`, fmt.Sprint(taskID), db.CredentialAgentKey).Scan(&count)
+	err = s.m.pg.QueryRow(`SELECT count(*) FROM llm_usage WHERE task_id=?1 AND worker=?2 AND input_tokens=88`, fmt.Sprint(taskID), db.CredentialAgentKey).Scan(&count)
 	if err != nil || count != 1 {
 		t.Fatal("usage not attributed", count, err)
 	}

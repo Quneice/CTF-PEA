@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const MaxTaskCategoryNameRunes = 80
@@ -56,8 +55,8 @@ func normalizeTaskCategoryName(name string) (string, string, error) {
 }
 
 func taskCategoryUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	// SQLite/modernc 唯一约束冲突(替代 PG 23505)。
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
 func (d *DB) CreateTaskCategory(name string) (*TaskCategory, error) {
@@ -65,15 +64,12 @@ func (d *DB) CreateTaskCategory(name string) (*TaskCategory, error) {
 	if err != nil {
 		return nil, err
 	}
+	// SQLite 版:可写 CTE(CTE 内 INSERT..RETURNING)不支持,直接 upsert 返回。
 	category, err := scanTaskCategory(d.QueryRow(`
-WITH inserted AS (
-    INSERT INTO task_categories(name, nkey)
-    VALUES ($1,$2)
-    ON CONFLICT (nkey) DO NOTHING
-    RETURNING *
-)
-SELECT inserted.id, inserted.name, inserted.nkey, 0, inserted.created_at, inserted.updated_at
-FROM inserted`, name, nkey))
+INSERT INTO task_categories(name, nkey)
+VALUES (?1,?2)
+ON CONFLICT (nkey) DO NOTHING
+RETURNING id, name, nkey, 0, created_at, updated_at`, name, nkey))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskCategoryNameConflict
 	}
@@ -110,7 +106,7 @@ func (d *DB) GetTaskCategory(id int64) (*TaskCategory, error) {
 SELECT `+taskCategoryCols+`
 FROM task_categories category
 LEFT JOIN tasks task ON task.category_id=category.id
-WHERE category.id=$1
+WHERE category.id=?1
 GROUP BY category.id`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -126,14 +122,15 @@ func (d *DB) RenameTaskCategory(id int64, name string) (*TaskCategory, error) {
 	if err != nil {
 		return nil, err
 	}
+	// SQLite 版:可写 CTE 不支持,UPDATE + 回读两步(单事务内语义一致)。
+	if _, err := d.Exec(`UPDATE task_categories SET name=?2, nkey=?3 WHERE id=?1`, id, name, nkey); err != nil {
+		return nil, err
+	}
 	category, err := scanTaskCategory(d.QueryRow(`
-WITH updated AS (
-    UPDATE task_categories SET name=$2, nkey=$3 WHERE id=$1 RETURNING *
-)
-SELECT updated.id, updated.name, updated.nkey,
-       (SELECT count(*) FROM tasks WHERE category_id=updated.id AND deleted_at IS NULL),
-       updated.created_at, updated.updated_at
-FROM updated`, id, name, nkey))
+SELECT category.id, category.name, category.nkey,
+       (SELECT count(*) FROM tasks WHERE category_id=category.id AND deleted_at IS NULL),
+       category.created_at, category.updated_at
+FROM task_categories category WHERE category.id=?1`, id))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskCategoryNotFound
 	}
@@ -149,7 +146,7 @@ FROM updated`, id, name, nkey))
 // DeleteTaskCategory moves affected tasks to the uncategorized bucket through
 // the tasks.category_id ON DELETE SET NULL foreign key.
 func (d *DB) DeleteTaskCategory(id int64) (bool, error) {
-	result, err := d.Exec(`DELETE FROM task_categories WHERE id=$1`, id)
+	result, err := d.Exec(`DELETE FROM task_categories WHERE id=?1`, id)
 	if err != nil {
 		return false, err
 	}
@@ -160,7 +157,7 @@ func (d *DB) DeleteTaskCategory(id int64) (bool, error) {
 // SetTaskCategory updates one live task. A nil category means uncategorized.
 func (d *DB) SetTaskCategory(taskID int64, categoryID *int64) (*TaskCategory, error) {
 	if categoryID == nil {
-		result, err := d.Exec(`UPDATE tasks SET category_id=NULL WHERE id=$1 AND deleted_at IS NULL`, taskID)
+		result, err := d.Exec(`UPDATE tasks SET category_id=NULL WHERE id=?1 AND deleted_at IS NULL`, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -176,21 +173,23 @@ func (d *DB) SetTaskCategory(taskID int64, categoryID *int64) (*TaskCategory, er
 	if *categoryID <= 0 {
 		return nil, fmt.Errorf("%w: category id must be positive", ErrTaskCategoryInvalid)
 	}
+	// SQLite 版:可写 CTE 不支持,UPDATE 后回读(单事务语义一致)。
+	res, err := d.Exec(`UPDATE tasks SET category_id=?2
+WHERE id=?1 AND deleted_at IS NULL`, taskID, *categoryID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrTaskCategoryTaskNotFound
+	}
 	category, err := scanTaskCategory(d.QueryRow(`
-WITH selected AS (
-    SELECT * FROM task_categories WHERE id=$2
-), updated AS (
-    UPDATE tasks SET category_id=$2
-    WHERE id=$1 AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM selected)
-    RETURNING id
-)
-SELECT selected.id, selected.name, selected.nkey,
-       (SELECT count(*) FROM tasks WHERE category_id=selected.id AND deleted_at IS NULL),
-       selected.created_at, selected.updated_at
-FROM selected, updated`, taskID, *categoryID))
+SELECT category.id, category.name, category.nkey,
+       (SELECT count(*) FROM tasks WHERE category_id=category.id AND deleted_at IS NULL),
+       category.created_at, category.updated_at
+FROM task_categories category WHERE category.id=?1`, *categoryID))
 	if err == sql.ErrNoRows {
 		var taskExists bool
-		if checkErr := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); checkErr != nil {
+		if checkErr := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); checkErr != nil {
 			return nil, checkErr
 		}
 		if !taskExists {
@@ -234,7 +233,7 @@ func (d *DB) SetTasksCategory(taskIDs []int64, categoryID *int64) ([]int64, *Tas
 	// turning the UPDATE below into a foreign key violation.
 	if categoryID != nil {
 		var exists bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_categories WHERE id=$1)`, *categoryID).Scan(&exists); err != nil {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_categories WHERE id=?1)`, *categoryID).Scan(&exists); err != nil {
 			return nil, nil, err
 		}
 		if !exists {
@@ -242,9 +241,9 @@ func (d *DB) SetTasksCategory(taskIDs []int64, categoryID *int64) ([]int64, *Tas
 		}
 	}
 	rows, err := tx.Query(`
-UPDATE tasks SET category_id=$2
-WHERE id=ANY($1::bigint[]) AND deleted_at IS NULL
-RETURNING id`, taskIDs, categoryID)
+UPDATE tasks SET category_id=?2
+WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND deleted_at IS NULL
+RETURNING id`, jsonIDs(taskIDs), categoryID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -268,7 +267,7 @@ RETURNING id`, taskIDs, categoryID)
 SELECT `+taskCategoryCols+`
 FROM task_categories category
 LEFT JOIN tasks task ON task.category_id=category.id
-WHERE category.id=$1
+WHERE category.id=?1
 GROUP BY category.id`, *categoryID))
 		if err != nil {
 			return nil, nil, err

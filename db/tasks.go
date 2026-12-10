@@ -33,8 +33,12 @@ type Task struct {
 	// Task-level ordered LLM chain. LLMProfileID remains the compatibility alias
 	// for ActiveLLMProfileID while older API clients still send one profile id.
 	LLMProfileIDs      []int64    `json:"llm_profile_ids,omitempty"`
-	ActiveLLMProfileID *int64     `json:"active_llm_profile_id,omitempty"`
-	LLMChainRevision   int64      `json:"-"`
+	// LLMProfileReadyIDs is the subset of LLMProfileIDs that is still eligible
+	// (status='ready'). Runtime fallback must never select a quota-exhausted
+	// profile; the full list is kept for display/editing.
+	LLMProfileReadyIDs []int64 `json:"-"`
+	ActiveLLMProfileID *int64  `json:"active_llm_profile_id,omitempty"`
+	LLMChainRevision   int64   `json:"-"`
 	LLMFailoverState   string     `json:"llm_failover_state,omitempty"`
 	LLMFailoverReason  string     `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs      []int64    `json:"source_task_ids,omitempty"`
@@ -228,7 +232,7 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 	}
 	defer tx.Rollback()
 	var expID int64
-	if err := tx.QueryRow(`INSERT INTO explorations(description, goal) VALUES ($1,$2) RETURNING id`, description, goal).Scan(&expID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO explorations(description, goal) VALUES (?1,?2) RETURNING id`, description, goal).Scan(&expID); err != nil {
 		return nil, err
 	}
 	// origin fact: the exploration graph's root, a KindFact node (state='origin')
@@ -243,7 +247,7 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 	})
 	if _, err := tx.Exec(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
-VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); err != nil {
+VALUES (?1, 'fact', ?2, 0, 'origin', 'system')`, expID, string(originPayload)); err != nil {
 		return nil, err
 	}
 	if opts.TimeoutSeconds < 0 {
@@ -264,7 +268,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		if *opts.CategoryID <= 0 {
 			return nil, fmt.Errorf("%w: category id must be positive", ErrTaskCategoryInvalid)
 		}
-		if err := tx.QueryRow(`SELECT name FROM task_categories WHERE id=$1`, *opts.CategoryID).Scan(&categoryName); err != nil {
+		if err := tx.QueryRow(`SELECT name FROM task_categories WHERE id=?1`, *opts.CategoryID).Scan(&categoryName); err != nil {
 			if err == sql.ErrNoRows {
 				return nil, ErrTaskCategoryNotFound
 			}
@@ -289,7 +293,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	}
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, remark, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, worker_count, share_global_assets, no_result_seconds, no_result_min_findings, no_result_min_severity)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8,?9,?10,?11,?12,?13,?14,?15)
 RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.WorkerCount, opts.ShareGlobalAssets, opts.NoResultSeconds, opts.NoResultMinFindings, opts.NoResultMinSeverity).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
@@ -320,7 +324,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.Category
 			return nil, err
 		}
 		if !in.StartImmediately {
-			if _, err = tx.Exec(`UPDATE tasks SET paused=true,pause_reason='paused_by_schedule',schedule_paused=true,queue_mode='bootstrap' WHERE id=$1`, t.ID); err != nil {
+			if _, err = tx.Exec(`UPDATE tasks SET paused=true,pause_reason='paused_by_schedule',schedule_paused=true,queue_mode='bootstrap' WHERE id=?1`, t.ID); err != nil {
 				return nil, err
 			}
 			t.Paused = true
@@ -340,21 +344,18 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
 		return err
 	}
 	var inserted int
-	err := tx.QueryRow(`
-WITH requested(company_id, position) AS (
-    SELECT company_id, position
-    FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(company_id, position)
-), inserted AS (
-    INSERT INTO task_scope(task_id, kind, company_id, source, reason)
-    SELECT $1, 'company', companies.id, 'manual', '任务创建时关联企业'
-    FROM requested
-    JOIN companies ON companies.id=requested.company_id
-    ORDER BY requested.position
-    RETURNING company_id
-)
-SELECT count(*) FROM inserted`, taskID, companyIDs).Scan(&inserted)
-	if err != nil {
-		return err
+	// SQLite 版:上游用「CTE 包 INSERT..RETURNING」一次完成计数;SQLite 的 CTE
+	// 不能含 DML,改为按传入顺序逐条插入并统计(单进程事务内,语义等价)。
+	for _, cid := range companyIDs {
+		res, err := tx.Exec(`
+INSERT INTO task_scope(task_id, kind, company_id, source, reason)
+SELECT ?1, 'company', companies.id, 'manual', '任务创建时关联企业'
+FROM companies WHERE companies.id=?2`, taskID, cid)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		inserted += int(n)
 	}
 	if inserted != len(companyIDs) {
 		return fmt.Errorf("%w: one or more companies do not exist", ErrTaskCompanyNotFound)
@@ -366,23 +367,23 @@ SELECT count(*) FROM inserted`, taskID, companyIDs).Scan(&inserted)
 	if _, err := tx.Exec(`
 UPDATE assets
 SET task_ids=CASE
-    WHEN $1=ANY(task_ids) THEN task_ids
-    ELSE array_append(task_ids, $1)
+    WHEN EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1) THEN task_ids
+    ELSE json_insert(task_ids,'$[#]',?1)
 END
-WHERE company_id=ANY($2::bigint[])`, taskID, companyIDs); err != nil {
+WHERE company_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))`, taskID, jsonIDs(companyIDs)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`
 INSERT INTO task_asset_links(task_id, asset_id, source, source_summary)
-SELECT $1, asset.id, $3, '任务创建时关联企业：' || company.name
+SELECT ?1, asset.id, ?3, '任务创建时关联企业：' || company.name
 FROM assets asset
 JOIN companies company ON company.id=asset.company_id
-WHERE asset.company_id=ANY($2::bigint[])
-  AND $1=ANY(asset.task_ids)
+WHERE asset.company_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))
+  AND EXISTS(SELECT 1 FROM json_each(asset.task_ids) je WHERE je.value=?1)
 ON CONFLICT (task_id, asset_id) DO UPDATE
 SET source=EXCLUDED.source,
     source_summary=EXCLUDED.source_summary,
-    source_node_id=NULL`, taskID, companyIDs, taskCompanyAssetSource); err != nil {
+    source_node_id=NULL`, taskID, jsonIDs(companyIDs), taskCompanyAssetSource); err != nil {
 		return err
 	}
 	return nil
@@ -396,7 +397,7 @@ func insertTaskRelations(tx *sql.Tx, taskID int64, sourceIDs []int64) error {
 		}
 		seen[sourceID] = true
 		res, err := tx.Exec(`INSERT INTO task_relations(task_id, source_task_id)
-SELECT $1, id FROM tasks WHERE id=$2 AND deleted_at IS NULL`, taskID, sourceID)
+SELECT ?1, id FROM tasks WHERE id=?2 AND deleted_at IS NULL`, taskID, sourceID)
 		if err != nil {
 			return err
 		}
@@ -415,10 +416,10 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 		}
 		seen[profileID] = true
 		var format string
-		if err := tx.QueryRow(`SELECT format FROM llm_profiles WHERE id=$1`, profileID).Scan(&format); err == nil && format == "jev" {
+		if err := tx.QueryRow(`SELECT format FROM llm_profiles WHERE id=?1`, profileID).Scan(&format); err == nil && format == "jev" {
 			return ErrJevProfileJudgeOnly
 		}
-		if _, err := tx.Exec(`INSERT INTO task_llm_profiles(task_id, profile_id, position) VALUES ($1,$2,$3)`, taskID, profileID, position); err != nil {
+		if _, err := tx.Exec(`INSERT INTO task_llm_profiles(task_id, profile_id, position) VALUES (?1,?2,?3)`, taskID, profileID, position); err != nil {
 			return err
 		}
 	}
@@ -440,7 +441,7 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 
 // SetParentRef records a task's parent task id (编排 agent spawn_task 关联).
 func (d *DB) SetParentRef(id int64, parentRef string) error {
-	_, err := d.Exec(`UPDATE tasks SET parent_ref=NULLIF($2,'') WHERE id=$1`, id, parentRef)
+	_, err := d.Exec(`UPDATE tasks SET parent_ref=NULLIF(?2,'') WHERE id=?1`, id, parentRef)
 	return err
 }
 
@@ -483,15 +484,15 @@ type TaskPatch struct {
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	task, err := scanTask(d.QueryRow(`UPDATE tasks SET
-	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
-	remark = CASE WHEN $5::boolean THEN $6 ELSE remark END,
+	name = CASE WHEN ?2 THEN ?3 ELSE name END,
+	remark = CASE WHEN ?5 THEN ?6 ELSE remark END,
 	pinned_at = CASE
-		WHEN $4::boolean IS NULL THEN pinned_at
-		WHEN $4::boolean THEN COALESCE(pinned_at, now())
+		WHEN ?4 IS NULL THEN pinned_at
+		WHEN ?4 THEN COALESCE(pinned_at, now())
 		ELSE NULL
 	END,
-	share_global_assets = COALESCE($7::boolean, share_global_assets)
-WHERE id=$1 AND deleted_at IS NULL
+	share_global_assets = COALESCE(?7, share_global_assets)
+WHERE id=?1 AND deleted_at IS NULL
 RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Remark != nil, patch.Remark, patch.ShareGlobalAssets))
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -504,7 +505,7 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Rem
 
 // GetTask returns one alive task (nil if not found/deleted).
 func (d *DB) GetTask(id int64) (*Task, error) {
-	t, err := scanTask(d.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id))
+	t, err := scanTask(d.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id=?1 AND deleted_at IS NULL`, id))
 	if err != nil {
 		if err.Error() == "sql: no rows in result set" {
 			return nil, nil
@@ -531,10 +532,10 @@ func (d *DB) SetPausedRuntime(id int64, paused bool) (int64, *time.Time, error) 
 	var active int64
 	var started *time.Time
 	err := d.QueryRow(`UPDATE tasks
-SET paused=$1,
-    active_run_seconds=active_run_seconds + CASE WHEN $1 AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
-    run_segment_started_at=CASE WHEN $1 THEN NULL ELSE run_segment_started_at END
-WHERE id=$2
+SET paused=?1,
+    active_run_seconds=active_run_seconds + CASE WHEN ?1 AND run_segment_started_at IS NOT NULL THEN MAX(0, CAST(sqlite_epoch('now') AS INTEGER) - CAST(sqlite_epoch(run_segment_started_at) AS INTEGER)) ELSE 0 END,
+    run_segment_started_at=CASE WHEN ?1 THEN NULL ELSE run_segment_started_at END
+WHERE id=?2
 RETURNING active_run_seconds, run_segment_started_at`, paused, id).Scan(&active, &started)
 	if err == sql.ErrNoRows {
 		return 0, nil, nil
@@ -550,10 +551,10 @@ func (d *DB) StartTaskRunSegment(id int64) (int64, *time.Time, error) {
 	var started *time.Time
 	err := d.QueryRow(`UPDATE tasks
 SET run_segment_started_at=COALESCE(run_segment_started_at, now())
-WHERE id=$1 AND deleted_at IS NULL AND status IN ('created','running') AND NOT paused AND NOT queued
+WHERE id=?1 AND deleted_at IS NULL AND status IN ('created','running') AND NOT paused AND NOT queued
 RETURNING active_run_seconds, run_segment_started_at`, id).Scan(&active, &started)
 	if err == sql.ErrNoRows {
-		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
+		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=?1`, id).Scan(&active, &started)
 		if err == sql.ErrNoRows {
 			return 0, nil, nil
 		}
@@ -567,12 +568,12 @@ func (d *DB) FinalizeTaskRunSegment(id int64) (int64, *time.Time, error) {
 	var active int64
 	var started *time.Time
 	err := d.QueryRow(`UPDATE tasks
-SET active_run_seconds=active_run_seconds + GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint),
+SET active_run_seconds=active_run_seconds + MAX(0, CAST(sqlite_epoch('now') AS INTEGER) - CAST(sqlite_epoch(run_segment_started_at) AS INTEGER)),
     run_segment_started_at=NULL
-WHERE id=$1 AND run_segment_started_at IS NOT NULL
+WHERE id=?1 AND run_segment_started_at IS NOT NULL
 RETURNING active_run_seconds, run_segment_started_at`, id).Scan(&active, &started)
 	if err == sql.ErrNoRows {
-		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
+		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=?1`, id).Scan(&active, &started)
 		if err == sql.ErrNoRows {
 			return 0, nil, nil
 		}
@@ -589,13 +590,13 @@ func (d *DB) Enqueue(id int64, mode string) error {
 	_, err := d.Exec(`UPDATE tasks
 SET queued=true,
     queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
-    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN MAX(0, CAST(sqlite_epoch('now') AS INTEGER) - CAST(sqlite_epoch(run_segment_started_at) AS INTEGER)) ELSE 0 END,
     run_segment_started_at=NULL,
     queue_mode=CASE
-        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
+        WHEN queue_mode='bootstrap' OR ?2='bootstrap' THEN 'bootstrap'
         ELSE 'resume'
     END
-WHERE id=$1`, id, mode)
+WHERE id=?1`, id, mode)
 	return err
 }
 
@@ -605,8 +606,8 @@ func (d *DB) Dequeue(id int64, clearMode bool) error {
 	_, err := d.Exec(`UPDATE tasks
 SET queued=false,
     queued_at=NULL,
-    queue_mode=CASE WHEN $2 THEN '' ELSE queue_mode END
-WHERE id=$1`, id, clearMode)
+    queue_mode=CASE WHEN ?2 THEN '' ELSE queue_mode END
+WHERE id=?1`, id, clearMode)
 	return err
 }
 
@@ -635,13 +636,13 @@ func (d *DB) SetStatusRuntime(id int64, status string) (int64, *time.Time, error
 	var started *time.Time
 	err := d.QueryRow(`
 UPDATE tasks
-   SET status = $1,
-       stop_reason = CASE WHEN $1 IN ('done','failed') OR ($1 NOT IN ('done','failed','timeout') AND status IN ('done','failed','timeout')) THEN '' ELSE stop_reason END,
-       pause_reason = CASE WHEN $1 IN ('done','failed','timeout') THEN '' ELSE pause_reason END,
-       completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
-       active_run_seconds = active_run_seconds + CASE WHEN $1 IN ('done','failed','timeout') AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
-       run_segment_started_at = CASE WHEN $1 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
- WHERE id = $2
+   SET status = ?1,
+       stop_reason = CASE WHEN ?1 IN ('done','failed') OR (?1 NOT IN ('done','failed','timeout') AND status IN ('done','failed','timeout')) THEN '' ELSE stop_reason END,
+       pause_reason = CASE WHEN ?1 IN ('done','failed','timeout') THEN '' ELSE pause_reason END,
+       completed_at = CASE WHEN ?1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
+       active_run_seconds = active_run_seconds + CASE WHEN ?1 IN ('done','failed','timeout') AND run_segment_started_at IS NOT NULL THEN MAX(0, CAST(sqlite_epoch('now') AS INTEGER) - CAST(sqlite_epoch(run_segment_started_at) AS INTEGER)) ELSE 0 END,
+       run_segment_started_at = CASE WHEN ?1 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
+ WHERE id = ?2
  RETURNING active_run_seconds, run_segment_started_at`, status, id).Scan(&active, &started)
 	if err == sql.ErrNoRows {
 		return 0, nil, nil
@@ -672,18 +673,18 @@ func (d *DB) SetTerminalStatusGuardedReasonRuntime(id int64, status, reason stri
 
 	err = d.QueryRow(`
 UPDATE tasks
-   SET status = $1,
+   SET status = ?1,
        pause_reason = '',
-       stop_reason = $3,
+       stop_reason = ?3,
        completed_at = COALESCE(completed_at, now()),
-       active_run_seconds = active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+       active_run_seconds = active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN MAX(0, CAST(sqlite_epoch('now') AS INTEGER) - CAST(sqlite_epoch(run_segment_started_at) AS INTEGER)) ELSE 0 END,
        run_segment_started_at = NULL
- WHERE id = $2 AND status NOT IN ('done','failed','timeout')
+ WHERE id = ?2 AND status NOT IN ('done','failed','timeout')
  RETURNING active_run_seconds, run_segment_started_at`, status, id, reason).Scan(&active, &started)
 	if err == sql.ErrNoRows {
 		// Preserve the authoritative runtime fields for the losing terminal
 		// writer. The guarded transition itself is still a no-op.
-		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
+		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=?1`, id).Scan(&active, &started)
 		if err == sql.ErrNoRows {
 			return 0, nil, false, nil
 		}
@@ -715,9 +716,9 @@ UPDATE tasks
    SET first_run_at = COALESCE(first_run_at, now()),
        deadline_at  = CASE
            WHEN first_run_at IS NOT NULL THEN deadline_at            -- 已盖过章：不动
-           WHEN $2 > 0 THEN now() + make_interval(secs => $2)
+           WHEN ?2 > 0 THEN datetime('now', '+' || CAST(?2 AS TEXT) || ' seconds')
            ELSE NULL END
- WHERE id = $1
+ WHERE id = ?1
  RETURNING deadline_at`, id, timeoutSeconds).Scan(&deadline)
 	return deadline, err
 }
@@ -760,7 +761,7 @@ func (d *DB) DeleteTaskCascadePrepared(
 	}
 	defer tx.Rollback()
 	var expID int64
-	if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1 FOR UPDATE`, id).Scan(&expID); err != nil {
+	if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=?1`, id).Scan(&expID); err != nil {
 		if err == sql.ErrNoRows {
 			return result, nil // already gone
 		}
@@ -772,9 +773,7 @@ func (d *DB) DeleteTaskCascadePrepared(
 	// prevents phantoms (a distinct asset row for the same host) as well as new
 	// ownership/anchor references until the deletion transaction commits.
 	if deleteAssets || prepare != nil {
-		if _, err := tx.Exec(`LOCK TABLE assets, exploration_anchors IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-			return result, err
-		}
+		// SQLite:写事务即全库写锁,PG 的 LOCK TABLE 语义天然满足,无需语句。
 	}
 	if prepare != nil {
 		hosts, err := hostsForTaskDeletion(tx, id, expID)
@@ -795,12 +794,12 @@ func (d *DB) DeleteTaskCascadePrepared(
 		// evidence anchored by another task.
 		res, err := tx.Exec(`
 WITH candidate_assets AS (
-  SELECT id FROM assets WHERE $1 = ANY(task_ids)
+  SELECT id FROM assets WHERE EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1)
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
   JOIN exploration_nodes n ON n.id=ea.node_id
-  WHERE n.exploration_id=$2
+  WHERE n.exploration_id=?2
 ),
 deletable AS (
   SELECT a.id
@@ -808,36 +807,36 @@ deletable AS (
   JOIN candidate_assets c ON c.id=a.id
   WHERE NOT EXISTS (
     SELECT 1 FROM tasks t
-    WHERE t.id<>$1 AND t.deleted_at IS NULL AND t.id=ANY(a.task_ids)
+    WHERE t.id<>?1 AND t.deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(a.task_ids) je WHERE je.value=t.id)
   ) AND NOT EXISTS (
     SELECT 1
     FROM exploration_anchors ea
     JOIN exploration_nodes n ON n.id=ea.node_id
     JOIN tasks t ON t.exploration_id=n.exploration_id
-    WHERE ea.asset_id=a.id AND t.id<>$1 AND t.deleted_at IS NULL
+    WHERE ea.asset_id=a.id AND t.id<>?1 AND t.deleted_at IS NULL
   )
 )
-DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
+DELETE FROM assets WHERE id IN (SELECT d.id FROM deletable d)`, id, expID)
 		if err != nil {
 			return result, err
 		}
 		result.AssetsDeleted, _ = res.RowsAffected()
 
-		res, err = tx.Exec(`UPDATE assets SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, id)
+		res, err = tx.Exec(`UPDATE assets SET task_ids = (SELECT json_group_array(je.value) FROM json_each(task_ids) je WHERE je.value<>?1) WHERE EXISTS(SELECT 1 FROM json_each(task_ids) je WHERE je.value=?1)`, id)
 		if err != nil {
 			return result, err
 		}
 		result.AssetsDetached, _ = res.RowsAffected()
 	}
 	if deleteFindings {
-		res, err := tx.Exec(`DELETE FROM findings WHERE task_id = $1`, id)
+		res, err := tx.Exec(`DELETE FROM findings WHERE task_id = ?1`, id)
 		if err != nil {
 			return result, err
 		}
 		result.FindingsDeleted, _ = res.RowsAffected()
 	}
 	if deleteLLMRecords {
-		res, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(id, 10))
+		res, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=?1`, strconv.FormatInt(id, 10))
 		if err != nil {
 			return result, err
 		}
@@ -845,10 +844,10 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 	}
 	// llm_usage (the token metering ledger) is intentionally NOT deleted with the
 	// task — it is kept as historical accounting even after the task is gone.
-	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=?1`, id); err != nil {
 		return result, err
 	}
-	if _, err := tx.Exec(`DELETE FROM explorations WHERE id=$1`, expID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM explorations WHERE id=?1`, expID); err != nil {
 		return result, err
 	}
 	return result, tx.Commit()

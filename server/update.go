@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/selfupdate"
+	"github.com/Quneice/CTF-PEA/selfupdate"
 )
 
 // 页面一键更新的 HTTP 面。真正的下载/校验/换装逻辑全在 selfupdate 包里，
@@ -123,7 +123,7 @@ type updateProgress struct {
 // updateHub 持有一次升级的进度并广播给 SSE 订阅者。
 //
 // running 同时充当互斥：升级期间再次 POST /api/update/apply 直接 409，
-// 避免两个 goroutine 同时往同一个 artex.new 写。
+// 避免两个 goroutine 同时往同一个 ctf-pentest.new 写。
 type updateHub struct {
 	mu      sync.Mutex
 	running bool
@@ -209,6 +209,23 @@ func (h *updateHub) subscribe() (<-chan updateProgress, func()) {
 // 的情况很常见（服务器在内网、或代理只配在浏览器上），那时点更新必然失败，
 // 不如在检查这一步就如实报错。
 func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
+	// 桌面版:自更新已禁用,不再回源 GitHub 检查(避免覆盖二开版本)。
+	out := map[string]any{
+		"current":     BuildVersion,
+		"mode":        "desktop",
+		"os":          runtime.GOOS,
+		"arch":        runtime.GOARCH,
+		"has_backup":  selfupdate.HasBackup(),
+		"repo":        selfupdate.Repo,
+		"boot_notice": "自更新已在桌面版禁用",
+		"rolled_back": false,
+		"error":       "自更新已在桌面版禁用",
+		"desktop":     true,
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) updateCheckUpstream(w http.ResponseWriter, r *http.Request) {
 	current := BuildVersion
 	mode := "binary"
 	if selfupdate.InDocker() {
@@ -274,6 +291,12 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 // 立刻返回 202，实际工作在后台 goroutine 上跑：整包下载可能要几分钟，
 // 挂在请求上会被反代超时掐断。进度走 /api/update/stream。
 func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
+	// 桌面版:自更新禁用(在线更新会覆盖二开版本;桌面版经安装包升级)。
+	writeErr(w, http.StatusForbidden, "自更新已在桌面版禁用")
+	return
+}
+
+func (s *Server) updateApplyUpstream(w http.ResponseWriter, r *http.Request) {
 	current := BuildVersion
 
 	// 走缓存：确保装上的就是用户在界面上看到并确认的那个版本。
@@ -323,8 +346,14 @@ func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"ok": true, "target": rel.TagName})
 }
 
-// updateRollback 主动退回上一版本（换装前备份的 artex.old）。
+// updateRollback 主动退回上一版本（换装前备份的 ctf-pentest.old）。
 func (s *Server) updateRollback(w http.ResponseWriter, r *http.Request) {
+	// 桌面版:无自更新即无回滚对象。
+	writeErr(w, http.StatusForbidden, "自更新已在桌面版禁用")
+	return
+}
+
+func (s *Server) updateRollbackUpstream(w http.ResponseWriter, r *http.Request) {
 	if _, running := updHub.snapshot(); running {
 		writeErr(w, 409, "更新正在进行中，无法回滚")
 		return

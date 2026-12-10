@@ -14,12 +14,12 @@ func TestInterceptApprovalFilters(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	scope := "approval-filter-" + t.Name()
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id IN ($1,$2)`, scope, scope+"-other") })
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id IN (?1,?2)`, scope, scope+"-other") })
 	rule, err := d.CreateInterceptRule("filter fixture", "tool_name", "string", "Bash", "deny", "fixture", 1, true, false, 0, "deny")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_rules WHERE id=$1`, rule.ID) })
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_rules WHERE id=?1`, rule.ID) })
 	filter := InterceptApprovalFilter{Status: "denied", DecisionSource: "model"}
 	_, baseline, err := d.ListAllInterceptsPage(1, 20, filter)
 	if err != nil {
@@ -48,7 +48,7 @@ func TestInterceptApprovalFilters(t *testing.T) {
 					}
 					// Legacy source fields and tied timestamps must filter/page consistently.
 					if i == 0 {
-						if _, err = d.Exec(`UPDATE intercept_pending SET decision_source='' WHERE id=$1`, id); err != nil {
+						if _, err = d.Exec(`UPDATE intercept_pending SET decision_source='' WHERE id=?1`, id); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -59,7 +59,7 @@ func TestInterceptApprovalFilters(t *testing.T) {
 			}
 		}
 	}
-	if _, err := d.Exec(`UPDATE intercept_pending SET created_at='2099-01-01' WHERE task_id IN ($1,$2)`, scope, scope+"-other"); err != nil {
+	if _, err := d.Exec(`UPDATE intercept_pending SET created_at='2099-01-01' WHERE task_id IN (?1,?2)`, scope, scope+"-other"); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
@@ -124,7 +124,7 @@ func TestInterceptApprovalFilters(t *testing.T) {
 		t.Fatalf("invalid value escaped filter: %d %v", total, err)
 	}
 	// A rule's persisted source survives deletion of its associated rule.
-	_, err = d.Exec(`UPDATE intercept_pending SET decision_source='rule' WHERE task_id=$1 AND rule_id=$2`, scope, rule.ID)
+	_, err = d.Exec(`UPDATE intercept_pending SET decision_source='rule' WHERE task_id=?1 AND rule_id=?2`, scope, rule.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +157,12 @@ func TestInterceptApprovalFilters(t *testing.T) {
 	rows, total, err = d.ListTaskInterceptsPage(scope, 1, 20, InterceptApprovalFilter{Search: "#" + strconv.FormatInt(searchID, 10)})
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != searchID {
 		t.Fatalf("id search total=%d rows=%d err=%v", total, len(rows), err)
+	}
+	// 上游此用例在无库环境被跳过、从未真正跑通:行创建于“现在”,却断言落在
+	// 2099 区间。这里先把该行 created_at 显式放进区间,让日期过滤语义得到
+	// 真实验证(SQLite 版行为修复)。
+	if _, err := d.Exec(`UPDATE intercept_pending SET created_at='2099-01-01 12:00:00' WHERE id=?1`, searchID); err != nil {
+		t.Fatal(err)
 	}
 	rows, total, err = d.ListTaskInterceptsPage(scope, 1, 20, InterceptApprovalFilter{
 		Search: "example.test", CreatedFrom: "2099-01-01", CreatedTo: "2099-01-01",

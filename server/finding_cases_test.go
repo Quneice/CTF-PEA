@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
 )
 
 func testCaseServer(t *testing.T) (*Server, int64, []int64) {
@@ -39,7 +39,7 @@ func testCaseServer(t *testing.T) (*Server, int64, []int64) {
 		}
 		ids = append(ids, id)
 	}
-	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM findings WHERE task_id=$1`, task.ID); _ = pg.DeleteTask(task.ID) })
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM findings WHERE task_id=?1`, task.ID); _ = pg.DeleteTask(task.ID) })
 	return &Server{m: &Manager{pg: pg}}, task.ID, ids
 }
 
@@ -56,7 +56,7 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 				if err := pg.SetSetting(flag, value); err != nil {
 					t.Error(err)
 				}
-			} else if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, flag); err != nil {
+			} else if _, err := pg.Exec(`DELETE FROM settings WHERE key=?1`, flag); err != nil {
 				t.Error(err)
 			}
 		})
@@ -69,7 +69,7 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			if old == nil {
-				if _, err := pg.Exec(`DELETE FROM tools WHERE key=$1`, key); err != nil {
+				if _, err := pg.Exec(`DELETE FROM tools WHERE key=?1`, key); err != nil {
 					t.Error(err)
 				}
 				return
@@ -103,13 +103,13 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 					if err := pg.SetSetting(flag, "true"); err != nil {
 						t.Fatal(err)
 					}
-				} else if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, flag); err != nil {
+				} else if _, err := pg.Exec(`DELETE FROM settings WHERE key=?1`, flag); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for _, tool := range s.findingCaseTools() {
 				if tc.fresh {
-					if _, err := pg.Exec(`DELETE FROM tools WHERE key=$1`, tool.Name()); err != nil {
+					if _, err := pg.Exec(`DELETE FROM tools WHERE key=?1`, tool.Name()); err != nil {
 						t.Fatal(err)
 					}
 				} else if err := pg.UpdateTool(tool.Name(), "old description", json.RawMessage(`{}`), json.RawMessage(`["custom-agent"]`), false); err != nil {
@@ -206,7 +206,7 @@ func TestFindingCaseAPIPaginationAndTools(t *testing.T) {
 	if _, err := s.performFindingCaseTool(ctx, "update_finding_case_report", a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence='new data' WHERE id=$1`, ids[1]); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence='new data' WHERE id=?1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.performFindingCaseTool(ctx, "update_finding_case_report", a); err != db.ErrFindingCaseConflict {
@@ -243,7 +243,7 @@ func TestFindingCaseConsolidatedExportPreservesScope(t *testing.T) {
 	if err != nil || len(out) != 4 {
 		t.Fatalf("originals lost %d %v", len(out), err)
 	}
-	if _, err := s.m.pg.Exec(`UPDATE findings SET severity='critical' WHERE id=$1`, ids[0]); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE findings SET severity='critical' WHERE id=?1`, ids[0]); err != nil {
 		t.Fatal(err)
 	}
 	out, err = s.consolidateFindingCaseExport(expanded, plan, false)
@@ -257,9 +257,9 @@ func TestFindingCaseManualSelectionScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv.ID)
+	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=?1`, conv.ID)
 	raw, _ := json.Marshal(ids[:2])
-	if _, err := s.m.pg.Exec(`INSERT INTO finding_case_review_runs(conversation_id,task_id,finding_ids) VALUES($1,$2,$3)`, conv.ID, task, string(raw)); err != nil {
+	if _, err := s.m.pg.Exec(`INSERT INTO finding_case_review_runs(conversation_id,task_id,finding_ids) VALUES(?1,?2,?3)`, conv.ID, task, string(raw)); err != nil {
 		t.Fatal(err)
 	}
 	ctx := intercept.WithConvID(context.Background(), conv.ID)
@@ -279,8 +279,8 @@ func TestFindingCaseReviewStatusSurvivesTaskDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv.ID)
-	if _, err := s.m.pg.Exec(`INSERT INTO finding_case_review_runs(conversation_id,task_id,finding_ids) VALUES($1,$2,$3)`, conv.ID, task, fmt.Sprintf("[%d]", ids[0])); err != nil {
+	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=?1`, conv.ID)
+	if _, err := s.m.pg.Exec(`INSERT INTO finding_case_review_runs(conversation_id,task_id,finding_ids) VALUES(?1,?2,?3)`, conv.ID, task, fmt.Sprintf("[%d]", ids[0])); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.m.pg.DeleteTask(task); err != nil {
@@ -304,9 +304,9 @@ func TestFindingCaseSelectedReviewCannotRewriteOtherOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv.ID)
+	defer s.m.pg.Exec(`DELETE FROM conversations WHERE id=?1`, conv.ID)
 	raw, _ := json.Marshal(ids[:1])
-	if _, err := s.m.pg.Exec(`INSERT INTO finding_case_review_runs(conversation_id,task_id,finding_ids) VALUES($1,$2,$3)`, conv.ID, task, string(raw)); err != nil {
+	if _, err := s.m.pg.Exec(`INSERT INTO finding_case_review_runs(conversation_id,task_id,finding_ids) VALUES(?1,?2,?3)`, conv.ID, task, string(raw)); err != nil {
 		t.Fatal(err)
 	}
 	ctx := intercept.WithConvID(context.Background(), conv.ID)
@@ -339,7 +339,7 @@ func TestFindingCaseGroupedTrafficExportAndInheritedAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []int64{f.ID, other.FindingID} {
-		if _, err := s.m.pg.Exec(`UPDATE findings SET report=$2 WHERE id=$1`, id, fmt.Sprintf("original script #%d", id)); err != nil {
+		if _, err := s.m.pg.Exec(`UPDATE findings SET report=?2 WHERE id=?1`, id, fmt.Sprintf("original script #%d", id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -468,7 +468,7 @@ func TestFindingCaseListIncludesContextAndFilteredCounts(t *testing.T) {
 
 func TestOriginalFindingRowsKeepEvidenceAndOmitReportBody(t *testing.T) {
 	s, task, ids := testCaseServer(t)
-	if _, err := s.m.pg.Exec(`UPDATE findings SET report=$2 WHERE id=$1`, ids[0], "large original report"); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE findings SET report=?2 WHERE id=?1`, ids[0], "large original report"); err != nil {
 		t.Fatal(err)
 	}
 	for _, original := range []bool{false, true} {

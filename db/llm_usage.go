@@ -28,8 +28,8 @@ type LLMUsage struct {
 
 const llmUsageSchema = `
 CREATE TABLE IF NOT EXISTS llm_usage (
-    id             BIGSERIAL PRIMARY KEY,
-    ts             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    id             INTEGER PRIMARY KEY,
+    ts             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     task_id        TEXT,
     exploration_id BIGINT,
     worker         TEXT,
@@ -72,7 +72,7 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 	}
 	_, err := d.Exec(`
 INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+VALUES (NULLIF(?1,''),?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,''),?6,?7,?8,?9,?10,?11)`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
 		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
 	return err
@@ -88,7 +88,7 @@ SELECT COALESCE(NULLIF(model,''),'(unknown)') AS model, COUNT(*) AS calls,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
 FROM llm_usage
-WHERE COALESCE(task_id,'') = $1
+WHERE COALESCE(task_id,'') = ?1
 GROUP BY model
 ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`, taskID)
 	if err != nil {
@@ -201,10 +201,10 @@ func (d *DB) UsageDaily(days int) ([]ProfileDayUsage, error) {
 	}
 	rows, err := d.Query(`
 SELECT COALESCE(profile_name,'') AS profile_name,
-       to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+       sqlite_day(ts) AS day,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0)
 FROM llm_usage
-WHERE ts >= now() - ($1 * interval '1 day')
+WHERE sqlite_epoch(ts) >= sqlite_epoch('now') - (CAST(?1 AS INTEGER) * 86400)
 GROUP BY profile_name, day
 ORDER BY day`, days)
 	if err != nil {
@@ -299,11 +299,11 @@ WHERE worker = 'judge'`).Scan(&u.Calls, &u.InputTokens, &u.OutputTokens,
 		return JudgeUsage{}, err
 	}
 	rows, err := d.Query(`
-SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+SELECT sqlite_day(ts) AS day,
        COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0)
 FROM llm_usage
-WHERE worker = 'judge' AND ts >= now() - ($1 * interval '1 day')
-GROUP BY day
+WHERE worker = 'judge' AND sqlite_epoch(ts) >= sqlite_epoch('now') - (CAST(?1 AS INTEGER) * 86400)
+GROUP BY sqlite_day(created_at)
 ORDER BY day`, days)
 	if err != nil {
 		return JudgeUsage{}, err

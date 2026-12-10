@@ -64,8 +64,8 @@ const notificationDeliveryCols = `d.id, d.event_id, d.channel_id, d.state, d.att
 // joinedDeliveryQuery 是投递行的统一读取形状：投递 + 事件快照 + 渠道配置。
 // 渲染一条消息三者缺一不可，分开查会写出三次往返。
 const joinedDeliveryQuery = `SELECT ` + notificationDeliveryCols + `,
-       e.snapshot, e.kind, e.finding_id,
-       c.id, c.name, c.kind, c.enabled, c.config, c.mode, c.filter, c.rate_per_min
+       CAST(e.snapshot AS BLOB) AS snapshot, e.kind, e.finding_id,
+       c.id, c.name, c.kind, c.enabled, CAST(c.config AS BLOB) AS config, c.mode, CAST(c.filter AS BLOB) AS filter, c.rate_per_min
 FROM notification_deliveries d
 JOIN notification_events e ON e.id = d.event_id
 JOIN notification_channels c ON c.id = d.channel_id`
@@ -128,11 +128,11 @@ func (d *DB) ClaimRealtimeDeliveries(ctx context.Context, channelID int64, limit
 	return d.claimDeliveries(ctx, lease, claimQuery{
 		sql: `SELECT dd.id FROM notification_deliveries dd
 JOIN notification_channels c ON c.id = dd.channel_id
-WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now()
-  AND c.enabled AND c.mode = $4
+WHERE dd.channel_id = ?1 AND dd.state IN (?2,?3) AND sqlite_epoch(dd.next_attempt_at) <= sqlite_epoch('now')
+  AND c.enabled AND c.mode = ?4
 ORDER BY dd.next_attempt_at, dd.id
-FOR UPDATE OF dd SKIP LOCKED
-LIMIT $5`,
+
+LIMIT ?5`,
 		args: []any{channelID, NotifyStatePending, NotifyStateSending, NotifyModeRealtime, limit},
 	}, nil)
 }
@@ -151,9 +151,9 @@ func (d *DB) DigestBatchDue(ctx context.Context, channelID int64, minAge time.Du
 	err := d.QueryRowContext(ctx, `SELECT EXISTS (
   SELECT 1 FROM notification_deliveries d
   JOIN notification_channels c ON c.id = d.channel_id
-  WHERE d.channel_id = $1 AND d.state IN ($2,$3) AND c.enabled
+  WHERE d.channel_id = ?1 AND d.state IN (?2,?3) AND c.enabled
   GROUP BY d.channel_id
-  HAVING min(d.created_at) <= now() - make_interval(secs => $4)
+  HAVING min(d.created_at) <= datetime('now', '-' || CAST(?4 AS TEXT) || ' seconds')
 )`, channelID, NotifyStatePending, NotifyStateSending, int64(minAge.Seconds())).Scan(&due)
 	return due, err
 }
@@ -186,10 +186,10 @@ func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, l
 	out, err := d.claimDeliveries(ctx, lease, claimQuery{
 		sql: `SELECT dd.id FROM notification_deliveries dd
 JOIN notification_channels c ON c.id = dd.channel_id
-WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now() AND c.enabled
+WHERE dd.channel_id = ?1 AND dd.state IN (?2,?3) AND sqlite_epoch(dd.next_attempt_at) <= sqlite_epoch('now') AND c.enabled
 ORDER BY dd.id
-FOR UPDATE OF dd SKIP LOCKED
-LIMIT $4`,
+
+LIMIT ?4`,
 		args: []any{channelID, NotifyStatePending, NotifyStateSending, limit},
 	}, func(tx *sql.Tx, ids []int64) error {
 		batchID := ids[0]
@@ -199,7 +199,7 @@ LIMIT $4`,
 			}
 		}
 		ph, idArgs := placeholders(2, ids)
-		_, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET batch_id = COALESCE(batch_id, $1)
+		_, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET batch_id = COALESCE(batch_id, ?1)
 WHERE id IN (`+ph+`)`, append([]any{batchID}, idArgs...)...)
 		return err
 	})
@@ -226,7 +226,7 @@ func (d *DB) claimDeliveries(ctx context.Context, lease time.Duration, cq claimQ
 	// 「租约未到期」与「未到重试时间」因此共用同一个条件表达，不需要新增列。
 	ph, idArgs := placeholders(3, ids)
 	if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries
-SET state=$1, attempts=attempts+1, next_attempt_at=now()+make_interval(secs => $2)
+SET state=?1, attempts=attempts+1, next_attempt_at=datetime('now', '+' || CAST(?2 AS TEXT) || ' seconds')
 WHERE id IN (`+ph+`)`,
 		append([]any{NotifyStateSending, lease.Seconds()}, idArgs...)...); err != nil {
 		return nil, err
@@ -285,7 +285,7 @@ func (d *DB) MarkDeliveriesSent(ctx context.Context, ids []int64) error {
 		return nil
 	}
 	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries
-SET state=$1, sent_at=now(), last_error='' WHERE id IN (`+ph+`)`, append([]any{NotifyStateSent}, args...)...)
+SET state=?1, sent_at=now(), last_error='' WHERE id IN (`+ph+`)`, append([]any{NotifyStateSent}, args...)...)
 	return err
 }
 
@@ -299,7 +299,7 @@ func (d *DB) RescheduleDeliveries(ctx context.Context, ids []int64, delay time.D
 		return nil
 	}
 	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries
-SET state=$1, next_attempt_at=now()+make_interval(secs => $2), last_error=$3
+SET state=?1, next_attempt_at=datetime('now', '+' || CAST(?2 AS TEXT) || ' seconds'), last_error=?3
 WHERE id IN (`+ph+`)`,
 		append([]any{NotifyStatePending, delay.Seconds(), truncateNotifyError(errMsg)}, args...)...)
 	return err
@@ -320,7 +320,7 @@ func (d *DB) DeferDeliveries(ctx context.Context, ids []int64, reason string) er
 		return nil
 	}
 	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries
-SET state=$1, attempts=GREATEST(attempts-1, 0), next_attempt_at=now(), last_error=$2
+SET state=?1, attempts=max(attempts-1, 0), next_attempt_at=now(), last_error=?2
 WHERE id IN (`+ph+`)`,
 		append([]any{NotifyStatePending, truncateNotifyError(reason)}, args...)...)
 	return err
@@ -328,12 +328,12 @@ WHERE id IN (`+ph+`)`,
 
 // FailDeliveries 把一批投递标记为最终失败，等待人工在投递历史里重发。
 func (d *DB) FailDeliveries(ctx context.Context, ids []int64, errMsg string) error {
-	// 占位符从 $3 开始：$1 是 state、$2 是 last_error。
+	// 占位符从 ?3 开始：?1 是 state、?2 是 last_error。
 	ph, args := placeholders(3, ids)
 	if len(args) == 0 {
 		return nil
 	}
-	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1, last_error=$2 WHERE id IN (`+ph+`)`,
+	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries SET state=?1, last_error=?2 WHERE id IN (`+ph+`)`,
 		append([]any{NotifyStateFailed, truncateNotifyError(errMsg)}, args...)...)
 	return err
 }
@@ -343,8 +343,8 @@ func (d *DB) FailDeliveries(ctx context.Context, ids []int64, errMsg string) err
 // 再拿旧计数限制它没有道理。
 func (d *DB) RetryNotificationDelivery(ctx context.Context, id int64) error {
 	res, err := d.ExecContext(ctx, `UPDATE notification_deliveries
-SET state=$2, attempts=0, next_attempt_at=now(), last_error=''
-WHERE id=$1 AND state IN ($3,$4)`, id, NotifyStatePending, NotifyStateFailed, NotifyStateSkipped)
+SET state=?2, attempts=0, next_attempt_at=now(), last_error=''
+WHERE id=?1 AND state IN (?3,?4)`, id, NotifyStatePending, NotifyStateFailed, NotifyStateSkipped)
 	if err != nil {
 		return err
 	}
@@ -366,15 +366,15 @@ func (f NotificationDeliveryFilter) where() (string, []any) {
 	var args []any
 	if f.ChannelID > 0 {
 		args = append(args, f.ChannelID)
-		conds = append(conds, fmt.Sprintf("d.channel_id=$%d", len(args)))
+		conds = append(conds, fmt.Sprintf("d.channel_id=?%d", len(args)))
 	}
 	if f.State != "" {
 		args = append(args, f.State)
-		conds = append(conds, fmt.Sprintf("d.state=$%d", len(args)))
+		conds = append(conds, fmt.Sprintf("d.state=?%d", len(args)))
 	}
 	if f.EventKind != "" {
 		args = append(args, f.EventKind)
-		conds = append(conds, fmt.Sprintf("e.kind=$%d", len(args)))
+		conds = append(conds, fmt.Sprintf("e.kind=?%d", len(args)))
 	}
 	if len(conds) == 0 {
 		return "", nil
@@ -398,7 +398,7 @@ JOIN notification_events e ON e.id = d.event_id`+where, args...).Scan(&total); e
 		return nil, 0, err
 	}
 
-	q := fmt.Sprintf("%s%s ORDER BY d.id DESC LIMIT $%d OFFSET $%d",
+	q := fmt.Sprintf("%s%s ORDER BY d.id DESC LIMIT ?%d OFFSET ?%d",
 		joinedDeliveryQuery, where, len(args)+1, len(args)+2)
 	rows, err := d.QueryContext(ctx, q, append(args, pageSize, (page-1)*pageSize)...)
 	if err != nil {
@@ -434,12 +434,12 @@ func truncateNotifyError(msg string) string {
 func isUTF8Start(b byte) bool { return b&0xC0 != 0x80 }
 
 // placeholders 生成从 start 开始的 $n 占位串及对应参数，供 IN (...) 使用。
-// 例如 start=3, ids=[7,8] → "$3,$4", [7,8]。
+// 例如 start=3, ids=[7,8] → "?3,?4", [7,8]。
 func placeholders(start int, ids []int64) (string, []any) {
 	ph := make([]string, 0, len(ids))
 	args := make([]any, 0, len(ids))
 	for i, id := range ids {
-		ph = append(ph, fmt.Sprintf("$%d", start+i))
+		ph = append(ph, fmt.Sprintf("?%d", start+i))
 		args = append(args, id)
 	}
 	return strings.Join(ph, ","), args

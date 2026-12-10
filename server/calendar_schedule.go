@@ -7,8 +7,8 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 type scheduleWindow struct {
@@ -219,7 +219,7 @@ func (s *Server) proxyResumeInsideSchedule(taskID string, now time.Time) (bool, 
 		return true, nil
 	}
 	var manualUntil time.Time
-	if err := s.m.pg.QueryRow(`SELECT COALESCE(schedule_manual_until, 'epoch'::timestamptz) FROM tasks WHERE id=$1`, id).Scan(&manualUntil); err == nil && manualUntil.After(now) {
+	if err := s.m.pg.QueryRow(`SELECT COALESCE(schedule_manual_until, 'epoch'::timestamptz) FROM tasks WHERE id=?1`, id).Scan(&manualUntil); err == nil && manualUntil.After(now) {
 		open = true
 	}
 	return open, nil
@@ -250,7 +250,7 @@ func (sc *Scheduler) fireTaskSchedulesAt(now time.Time) {
 	// Persisted task-level manual starts survive ticks, FIFO promotion and
 	// restarts. Their deadline is the next calendar end, even if no scheduler
 	// tick ran inside that window.
-	rows, err := sc.pg.Query(`SELECT id FROM tasks WHERE schedule_manual_until > $1 AND deleted_at IS NULL`, now)
+	rows, err := sc.pg.Query(`SELECT id FROM tasks WHERE schedule_manual_until > ?1 AND deleted_at IS NULL`, now)
 	if err != nil {
 		return
 	}
@@ -307,7 +307,7 @@ func (sc *Scheduler) fireTaskSchedulesAt(now time.Time) {
 			// Explicit user pauses are never automatically lifted.
 			if action == "resume" {
 				var managed bool
-				if err := sc.pg.QueryRow(`SELECT schedule_paused FROM tasks WHERE id=$1`, id).Scan(&managed); err != nil || !managed {
+				if err := sc.pg.QueryRow(`SELECT schedule_paused FROM tasks WHERE id=?1`, id).Scan(&managed); err != nil || !managed {
 					continue
 				}
 			}

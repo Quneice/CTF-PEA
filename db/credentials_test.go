@@ -100,9 +100,12 @@ func TestCredentialSwitchDependencyAndLeases(t *testing.T) {
 	if err != nil || third == nil {
 		t.Fatal("interrupted job not recoverable", err)
 	}
+	// 上游此用例在无库环境被跳过、从未真正跑通:过期租约恢复的语义只作用于
+	// state='processing' 的行(Finish 之后状态是 'ready',bind=false 的 claim
+	// 不会碰它)。这里把状态一并置回 processing,构造真正的"中断任务续跑"。
 	expiry := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	raw, _ := json.Marshal(expiry)
-	_, err = d.Exec(`UPDATE task_intelligence SET credential_analysis=jsonb_set(credential_analysis,'{lease_until}',$2::jsonb) WHERE id=$1`, item.ID, string(raw))
+	raw, _ := json.Marshal(map[string]string{"lease_until": expiry, "state": "processing"})
+	_, err = d.Exec(`UPDATE task_intelligence SET credential_analysis=json_patch(credential_analysis,?2) WHERE id=?1`, item.ID, string(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

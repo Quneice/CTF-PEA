@@ -1,30 +1,77 @@
-// Package db is the PostgreSQL data source for ARTEX (取代旧 graph 单文件 SQLite)。
-// 它打开连接、应用 schema、并 seed 内置 agent 与变量目录。
+// Package db is the CTF-PENTEST data source. 桌面版使用 modernc.org/sqlite(纯 Go,
+// 无 CGO)替代上游 PostgreSQL:schema 为终态形态的 SQLite DDL(见 schema.sql),
+// 函数签名与上游保持一致,调用方(server/agent)不改。
 package db
 
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	_ "embed"
-	"errors"
 	"fmt"
-	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/config"
-	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
+	"github.com/Quneice/CTF-PEA/config"
+	sqlite "modernc.org/sqlite" // database/sql driver ("sqlite") + 标量函数注册 API
 )
 
 //go:embed schema.sql
 var schemaSQL string
 
-const schemaMigrationLockKey int64 = 7337741001
+// init 注册 SQLite 缺失的标量函数:
+//   - now():上游 SQL 大量使用;返回与 CURRENT_TIMESTAMP 相同的
+//     'YYYY-MM-DD HH:MM:SS'(UTC)格式,保证两种来源写入的时间戳格式一致
+//   - regexp_like(s, pattern):PG 正则操作符 `~` 的替代(Go RE2 语义,
+//     对 ASCII 简单模式与 PG 兼容)
+//
+// 必须发生在任何连接建立之前(init 早于 Open)。
+func init() {
+	if err := registerNow(); err != nil {
+		panic(fmt.Sprintf("db: 注册 now() 标量函数失败: %v", err))
+	}
+	if err := sqlite.RegisterDeterministicScalarFunction("regexp_like", 2,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			s, _ := args[0].(string)
+			p, _ := args[1].(string)
+			if s == "" && p == "" {
+				return true, nil
+			}
+			re, err := regexp.Compile(p)
+			if err != nil {
+				return nil, err
+			}
+			return re.MatchString(s), nil
+		}); err != nil {
+		panic(fmt.Sprintf("db: 注册 regexp_like 失败: %v", err))
+	}
 
-// maxOpenConns 是连接池上限，见 Open 里的说明。取值远低于 PostgreSQL 默认的
-// max_connections=100，同时远高于应用自身的嵌套取连接深度（启动期的 schema
-// advisory lock 会在持有一条连接的同时让 seedBuiltins 另取连接），不会自锁。
+	// regexp_replace(s, pattern, repl[, flags]):PG 全局替换('g' 语义;
+	// Go ReplaceAllString 本就是全局的,flags 忽略)。
+	if err := sqlite.RegisterDeterministicScalarFunction("regexp_replace", -1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			if len(args) < 3 {
+				return nil, fmt.Errorf("regexp_replace: 需要 3-4 个参数,得到 %d", len(args))
+			}
+			s, _ := args[0].(string)
+			p, _ := args[1].(string)
+			r, _ := args[2].(string)
+			re, err := regexp.Compile(p)
+			if err != nil {
+				return nil, err
+			}
+			return re.ReplaceAllString(s, r), nil
+		}); err != nil {
+		panic(fmt.Sprintf("db: 注册 regexp_replace 失败: %v", err))
+	}
+}
+
+// maxOpenConns 连接池上限。SQLite WAL 模式允许并发读 + 单写者(写竞争由
+// busy_timeout 排队),32 个连接足够桌面版使用。
 const maxOpenConns = 32
 
 var schemaDeadlockRetryDelays = [...]time.Duration{
@@ -38,15 +85,20 @@ type schemaExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func isPostgresDeadlock(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
+// isTransientLockError 上报 SQLITE_BUSY/SQLITE_LOCKED(多连接写竞争尚未被
+// busy_timeout 消化时的瞬态错误)。PG 时代的 40P01 deadlock 在 SQLite 无对应物。
+func isTransientLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "SQLITE_BUSY") || strings.Contains(s, "SQLITE_LOCKED")
 }
 
 func applySchemaWithRetry(ctx context.Context, execer schemaExecer, sleep func(time.Duration)) error {
 	for attempt := 0; ; attempt++ {
 		if _, err := execer.ExecContext(ctx, schemaSQL); err != nil {
-			if !isPostgresDeadlock(err) || attempt >= len(schemaDeadlockRetryDelays) {
+			if !isTransientLockError(err) || attempt >= len(schemaDeadlockRetryDelays) {
 				return err
 			}
 			sleep(schemaDeadlockRetryDelays[attempt])
@@ -56,109 +108,143 @@ func applySchemaWithRetry(ctx context.Context, execer schemaExecer, sleep func(t
 	}
 }
 
-// withSchemaMigrationLock pins the session-level lock to one checked-out
-// connection. Running pg_advisory_lock through *sql.DB is incorrect because a
-// later schema or unlock call may use a different pooled PostgreSQL session.
+// withSchemaMigrationLock SQLite 版:schema 初始化固定在单条连接上执行
+// (多语句 DDL 必须串行),等价于上游「advisory lock + 单连接」的意图。
 func withSchemaMigrationLock(ctx context.Context, sqlDB *sql.DB, action func(*sql.Conn) error) (err error) {
 	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaMigrationLockKey); err != nil {
-		return fmt.Errorf("advisory lock: %w", err)
-	}
-	defer func() {
-		if _, unlockErr := conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, schemaMigrationLockKey); unlockErr != nil && err == nil {
-			err = fmt.Errorf("advisory unlock: %w", unlockErr)
-		}
-	}()
 	return action(conn)
 }
 
-// coordinateWithSchemaMigration makes long, multi-table archive transactions
-// mutually exclusive with startup DDL while allowing ordinary runtime queries
-// to continue normally.
+// coordinateWithSchemaMigration SQLite 版 no-op:WAL 单写者语义下,运行期事务
+// 与启动期 DDL 天然互斥(两者都串行于写锁);保留签名以不动调用方。
 func coordinateWithSchemaMigration(tx *sql.Tx) error {
-	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, schemaMigrationLockKey); err != nil {
-		return fmt.Errorf("coordinate with schema migration: %w", err)
-	}
+	_ = tx
 	return nil
 }
 
-// DSN resolves the PostgreSQL connection string and reports where it came from.
-// Precedence: env ARTEX_PG_DSN > config file (config.json). There is no
-// built-in default — it errors if neither source is configured.
-func DSN() (dsn, source string, err error) {
-	return config.PostgresDSN()
+// registerNow 把 now() 注册为 SQLite 标量函数(见 init 说明)。
+// lastNowMicros keeps now() strictly increasing. Two admissions in the same
+// microsecond would otherwise share a queued_at value and make FIFO order
+// depend on scan order.
+var lastNowMicros atomic.Int64
+
+func registerNow() error {
+	// 与 CURRENT_TIMESTAMP 同格式,UTC。非确定性函数(每次求值取当前时间),
+	// 故不能用 Deterministic 变体。
+	return sqlite.RegisterScalarFunction("now", 0,
+		func(_ *sqlite.FunctionContext, _ []driver.Value) (driver.Value, error) {
+			// 微秒精度:queued_at 等排序列在秒精度下会并列,FIFO 断言不稳定
+			// ('...SS.SSSSSS' 与 CURRENT_TIMESTAMP 的秒精度文本可字典序比较)。
+			// 同一微秒内的连续调用递增 1µs,保证严格 FIFO 排序。
+			now := time.Now().UTC().UnixMicro()
+			for {
+				prev := lastNowMicros.Load()
+				if now <= prev {
+					now = prev + 1
+				}
+				if lastNowMicros.CompareAndSwap(prev, now) {
+					break
+				}
+			}
+			return time.UnixMicro(now).UTC().Format("2006-01-02 15:04:05.999999"), nil
+		})
 }
 
-// DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
-// (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
+// DSN resolves the SQLite connection string and reports where it came from.
+// Precedence: env CTF_PENTEST_SQLITE_DSN > 默认 <BaseDir>/data/ctf-pentest.db。
+// 默认值自带 WAL / busy_timeout / foreign_keys pragma;Open 会对缺失项兜底补齐。
+func DSN() (dsn, source string, err error) {
+	if v := strings.TrimSpace(os.Getenv("CTF_PENTEST_SQLITE_DSN")); v != "" {
+		return v, "env CTF_PENTEST_SQLITE_DSN", nil
+	}
+	path := filepath.ToSlash(filepath.Join(config.BaseDir(), "data", "ctf-pentest.db"))
+	_ = os.MkdirAll(filepath.Dir(path), 0o755) // 默认库所在目录不存在时兜底创建
+	return sqliteFileDSN(path), "default (" + path + ")", nil
+}
+
+// sqliteFileDSN 把文件路径组装成带默认 pragma 的 modernc DSN。
+func sqliteFileDSN(path string) string {
+	return "file:" + path +
+		"?_pragma=journal_mode(WAL)" +
+		"&_pragma=busy_timeout(5000)" +
+		"&_pragma=foreign_keys(ON)"
+}
+
+// DB wraps the shared *sql.DB. SQLite WAL:并发读 + 单写者,写竞争由
+// busy_timeout 排队,无需上游 PG MVCC 时代的进程内写互斥。
 type DB struct{ *sql.DB }
 
-// ensureDatabase connects to the postgres system database and creates the target
-// database if it does not exist. dsn must be a postgres:// URL.
-func ensureDatabase(dsn string) error {
-	u, err := url.Parse(dsn)
-	if err != nil {
-		return nil // unparseable DSN — let the normal Open fail with a clear error
+// ensureDSNPragmas 兜底:调用方给的 DSN 缺 pragma 时补上关键四项,
+// 含 _txlock=immediate——WAL 下读后写升级(snapshot conflict)会立即返回
+// SQLITE_BUSY 且 busy_timeout 不生效,immediate 让并发写在 BEGIN 处排队。
+// 持锁从 BEGIN 开始的风险场景(evidence 恢复回调贯穿事务持锁)已由
+// WithInstalledSnapshots 降级为无事务顺序执行而结构性移除。
+// 调用方自带 _txlock 时不强改(尊重显式选择);modernc 对重复 _pragma 无害。
+func ensureDSNPragmas(dsn string) string {
+	need := []string{}
+	if !strings.Contains(dsn, "journal_mode") {
+		need = append(need, "_pragma=journal_mode(WAL)")
 	}
-	dbName := strings.TrimPrefix(u.Path, "/")
-	if dbName == "" || dbName == "postgres" {
-		return nil
+	if !strings.Contains(dsn, "_txlock") {
+		need = append(need, "_txlock=immediate")
 	}
-	// connect to the postgres maintenance database instead
-	adminDSN := *u
-	adminDSN.Path = "/postgres"
-	admin, err := sql.Open("pgx", adminDSN.String())
-	if err != nil {
-		return nil // best-effort; let Open surface the real error
+	if !strings.Contains(dsn, "busy_timeout") {
+		need = append(need, "_pragma=busy_timeout(5000)")
 	}
-	defer admin.Close()
-	if err := admin.Ping(); err != nil {
-		return nil
+	if !strings.Contains(dsn, "foreign_keys") {
+		need = append(need, "_pragma=foreign_keys(ON)")
 	}
-	var exists bool
-	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
-	if !exists {
-		if _, err := admin.Exec(`CREATE DATABASE "` + dbName + `"`); err != nil {
-			return fmt.Errorf("create database %q: %w", dbName, err)
-		}
+	if len(need) == 0 {
+		return dsn
 	}
-	return nil
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + strings.Join(need, "&")
 }
 
 // Open connects, applies the schema (idempotent), and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
-	if err := ensureDatabase(dsn); err != nil {
-		return nil, err
-	}
-	sqlDB, err := sql.Open("pgx", dsn)
+	sqlDB, err := sql.Open("sqlite", ensureDSNPragmas(dsn))
 	if err != nil {
 		return nil, err
 	}
-	// database/sql 默认不限制连接数：池里没有空闲连接时会无条件新建，一路顶到
-	// PostgreSQL 的 max_connections（默认 100）才被拒，于是高峰期的查询拿到的是
-	// `FATAL: sorry, too many clients already` 这种**错误**。封顶之后超额查询改为
-	// 排队等待空闲连接——同样的负载下变成变慢而不是报错，调用方不必再去区分
-	// "读不到"和"没有"。maxOpenConns 要留出余量给 psql / reset-password.sh 以及
-	// 可能并存的其他实例；若 max_connections 调低过，这里也要跟着往下调。
+	// 上限理由见 maxOpenConns。SQLite 无 PG max_connections 概念,这里只控制
+	// 池体量与空闲回收。
 	sqlDB.SetMaxOpenConns(maxOpenConns)
 	sqlDB.SetMaxIdleConns(maxOpenConns)
-	sqlDB.SetConnMaxLifetime(30 * time.Minute)
-	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
+		return nil, fmt.Errorf("open sqlite (%s): %w", config.Redact(dsn), err)
 	}
 	d := &DB{sqlDB}
-	// pgx runs multi-statement Exec via the simple protocol when there are no args.
-	// Keep the dedicated lock connection checked out until both DDL and seeding
-	// finish so concurrent application instances cannot initialize out of order.
+	// schema DDL + seed 固定在单条连接上串行完成(见 withSchemaMigrationLock)。
 	err = withSchemaMigrationLock(context.Background(), sqlDB, func(conn *sql.Conn) error {
 		if err := applySchemaWithRetry(context.Background(), conn, time.Sleep); err != nil {
 			return fmt.Errorf("apply schema: %w", err)
+		}
+		if err := ensureFindingQualityColumns(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate findings quality: %w", err)
+		}
+		if err := ensureAssetImportColumns(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate asset import columns: %w", err)
+		}
+		if err := ensureAssetNetworkColumns(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate asset network columns: %w", err)
+		}
+		if err := ensureAssetModelV2(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate asset model v2: %w", err)
+		}
+		if err := ensureConversationTaskColumn(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate conversation task: %w", err)
+		}
+		if err := ensureMCPToolFilterColumn(context.Background(), conn); err != nil {
+			return fmt.Errorf("migrate mcp tool_filter: %w", err)
 		}
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
@@ -213,6 +299,14 @@ var builtinAgents = []builtinAgent{
 	{"asset_mapper", "资产梳理", "assistant", "资产梳理助手：汇总公网、边界与内网资产关系，基于真实资产数据解释入站路径，不凭空推断连接。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	// 阶段智能体(docs/superpowers/specs/2026-12-09-phase-agents-and-internal-network-design.md):
+	// planner 给 intent 打 phase,引擎路由到对应 worker;每个阶段独立提示词/技能/工具/模型。
+	{"recon", "信息收集", "worker", "信息收集阶段：外部资产、指纹、入口、参数、子域、端口；只登记资产/事实，不做利用。", nil, false, intp(1200)},
+	{"vuln_test", "漏洞测试", "worker", "漏洞测试阶段：验证漏洞可触发性，只以本次真实触发证据上报 finding；不做持久化/横向。", nil, false, intp(1800)},
+	{"exploit", "漏洞利用", "worker", "漏洞利用阶段：在已确认漏洞/事实上获取访问，登记 host_access 与 pivot。", nil, true, intp(1800)},
+	{"privesc", "权限提升", "worker", "权限提升阶段：在已有访问上提权，更新 host_access 权限级别与新凭据。", nil, true, intp(1200)},
+	{"lateral", "横向移动", "worker", "横向移动阶段：经跳板发现/访问内网，登记分段、跳板和可达路径。", nil, true, intp(1800)},
+	{"cleanup", "痕迹清理", "worker", "痕迹清理阶段：关闭本次测试建立的跳板、删除自己产生的文件/临时账号、恢复配置；不碰目标日志/取证数据。", nil, false, intp(600)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -221,7 +315,7 @@ func (d *DB) seedBuiltins() error {
 		var agentID int64
 		err := d.QueryRow(`
 INSERT INTO agents(key, name, description, role, builtin, enabled, interactive_shell, run_seconds)
-VALUES ($1, $2, NULLIF($3,''), $4, true, true, $5, COALESCE($6, 1200))
+VALUES (?1, ?2, NULLIF(?3,''), ?4, true, true, ?5, COALESCE(?6, 1200))
 ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
 RETURNING id`, a.key, a.name, a.desc, a.role, a.interactiveShell, a.runSeconds).Scan(&agentID)
 		if err != nil {
@@ -230,7 +324,7 @@ RETURNING id`, a.key, a.name, a.desc, a.role, a.interactiveShell, a.runSeconds).
 		for _, v := range a.vars {
 			if _, err := d.Exec(`
 INSERT INTO agent_prompt_vars(agent_id, var_name, description, example, source)
-VALUES ($1, $2, $3, $4, $5)
+VALUES (?1, ?2, ?3, ?4, ?5)
 ON CONFLICT (agent_id, var_name) DO UPDATE
   SET description = EXCLUDED.description, example = EXCLUDED.example, source = EXCLUDED.source`,
 				agentID, v.name, v.desc, v.example, v.source); err != nil {
@@ -261,7 +355,7 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 	// visibility) on restart.
 	if _, err := d.Exec(`
 INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
-VALUES ('browser', 'stdio', 'npx', $1, '{}', false)
+VALUES ('browser', 'stdio', 'npx', ?1, '{}', false)
 ON CONFLICT (name) DO NOTHING`,
 		`["@playwright/mcp","--headless"]`); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
@@ -308,7 +402,7 @@ func (d *DB) seedDefaultAssetInterceptRules() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
-VALUES (true, $1, $2, $3, true)
+VALUES (true, ?1, ?2, ?3, true)
 ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 			return fmt.Errorf("asset rule %q: %w", r.pattern, err)
 		}
@@ -335,7 +429,7 @@ func (d *DB) seedBuiltinSkillVisibility() error {
 		for _, key := range agentKeys {
 			if _, err := d.Exec(`
 INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
-SELECT id, $2, true FROM agents WHERE key=$1
+SELECT id, ?2, true FROM agents WHERE key=?1
 ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 				return fmt.Errorf("skill %s → agent %s: %w", skillName, key, err)
 			}
@@ -525,7 +619,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-VALUES ($1, true, $2, $3, $4, $5, $6, $7, false, 60, 'deny')
+VALUES (?1, true, ?2, ?3, ?4, ?5, ?6, ?7, false, 60, 'deny')
 ON CONFLICT DO NOTHING`,
 			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message,
 		); err != nil {
@@ -574,7 +668,7 @@ func (d *DB) seedDefaultInterceptRulesV2() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-VALUES ($1, $2, $3, 'tool_input', 'regex', $4, $5, $6, false, 60, 'deny')
+VALUES (?1, ?2, ?3, 'tool_input', 'regex', ?4, ?5, ?6, false, 60, 'deny')
 ON CONFLICT DO NOTHING`,
 			r.name, r.enabled, r.priority, r.pattern, r.action, r.message,
 		); err != nil {
@@ -607,8 +701,8 @@ func (d *DB) seedDefaultInterceptRulesV3() error {
 	const name = "[内置] 删除类接口路径"
 	if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-SELECT $1, true, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
-WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+SELECT ?1, true, 80, 'tool_input', 'regex', ?2, 'deny', ?3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = ?1)`,
 		name,
 		deleteEndpointPathPattern,
 		"禁止调用删除类接口（/delete /remove /unlink /erase 等），不论使用哪种 HTTP 方法——多数应用的删除接口用 GET/POST 就能触发，同样会真实删除目标数据",

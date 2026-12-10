@@ -30,13 +30,14 @@ type ToolSeed struct {
 // 刻意【不含】SDK 通用工具 actool.DefaultTools()（Read/Write/Edit/MultiEdit/LS/Glob/
 // Grep/Bash）：它们每个 agent 都固定拥有、没有「绑定到谁」的取舍，且说明大多在 Prompt()
 // 里（本表只覆盖 Description()，会造成半覆盖误导）。不 seed → 无 DB 行 → ToolResolve
-// 原样放行、不覆盖，行为与从前一致。只有 artex 自己的领域工具入表可管。
+// 原样放行、不覆盖，行为与从前一致。只有 ctf-pentest 自己的领域工具入表可管。
 func builtinToolsByAgent() map[string][]actool.CoreTool {
 	ts := NewToolSet(nil, "")
 	return map[string][]actool.CoreTool{
 		"mainagent": ts.MainAgentTools(),
-		"planner":   ts.PlannerTools(),
-		"worker":    ts.WorkerTools(),
+		"planner": append(ts.PlannerTools(),
+			ts.getAsset360Tool(), ts.listAccessPathsTool(), ts.listAssetPrivilegesTool(), ts.listAttackStepsTool()),
+		"worker": ts.WorkerTools(),
 		// goals（目标拆解器）默认绑 set_goals + set_constraints：靠它们把拆出的目标、
 		// 抽出的操作约束写进库。与 mainagent 共用同一受管工具，web 端可改描述/schema、按 agent 勾选。
 		"goals": {ts.setGoals(), ts.setConstraints()},
@@ -44,10 +45,53 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// 新库由此 seed 写入；老库由 seedAutoDefaultBindings 迁移。
 		"auto": {ts.addFinding(), ts.insertAssets(), ts.addCompanyScope(), ts.listAssets(), ts.listCompanies()},
 		// asset_mapper 只读资产库，供资产梳理和拓扑解释使用。
-		"asset_mapper": {ts.listAssets(), ts.listCompanies()},
+		"asset_mapper": {ts.listAssets(), ts.listCompanies(), ts.getAsset360Tool(),
+			ts.listAssetCategoriesTool(), ts.listAccessPathsTool()},
 		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业。
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
 		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies()},
+		// 阶段智能体：按阶段隔离工具面。共享写回工具（record_fact/insert_assets/
+		// list_findings/node_detail/回看）所有阶段都有；report_finding 只给验证/利用/
+		// 提权/横向；网络写工具按阶段职责分配（见 spec §4.5）。
+		"recon": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.registerNetworkSegment(), ts.listNetworkMap(),
+			ts.listAssetCategoriesTool(), ts.upsertAssetStatusTool(), ts.setAssetCategoryTool(), ts.recordDNSRecordTool(),
+		},
+		"vuln_test": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.listNetworkMap(),
+			ts.getAsset360Tool(), ts.listAccessPathsTool(), ts.listAssetPrivilegesTool(),
+		},
+		"exploit": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.recordIntelligence(), ts.registerPivot(), ts.upsertHostAccess(),
+			ts.listNetworkMap(),
+			ts.recordAccessPathTool(), ts.updateAccessPathStatusTool(), ts.recordAssetCredentialTool(),
+			ts.recordCredentialUsageTool(), ts.upsertAssetPrivilegeTool(), ts.upsertAssetFootholdTool(),
+		},
+		"privesc": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.recordIntelligence(), ts.upsertHostAccess(), ts.listNetworkMap(),
+			ts.listAssetCredentialsTool(), ts.upsertAssetPrivilegeTool(), ts.upsertAssetFootholdTool(),
+		},
+		"lateral": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
+			ts.addFinding(), ts.recordIntelligence(), ts.registerNetworkSegment(), ts.registerPivot(),
+			ts.closePivot(), ts.upsertHostAccess(), ts.listNetworkMap(), ts.linkNetworkPath(),
+			ts.listAccessPathsTool(), ts.recordAccessPathTool(), ts.updateAccessPathStatusTool(), ts.listAssetPrivilegesTool(),
+		},
+		"cleanup": {
+			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
+			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(),
+			ts.upsertHostAccess(), ts.closePivot(), ts.listNetworkMap(),
+			ts.updateAccessPathStatusTool(), ts.upsertAssetFootholdTool(), ts.recordAttackStepTool(),
+		},
 	}
 }
 
@@ -64,7 +108,8 @@ var defaultUnbound = map[string]bool{"goal_met": true}
 // 多个 agent 都有）合成一条，Agents 取并集；defaultUnbound 里的工具则强制绑定为空。
 func BuiltinToolSeeds() []ToolSeed {
 	byAgent := builtinToolsByAgent()
-	order := []string{"mainagent", "goals", "planner", "worker", "auto", "asset_mapper", "pentest"}
+	order := []string{"mainagent", "goals", "planner", "worker", "auto", "asset_mapper", "pentest",
+		"recon", "vuln_test", "exploit", "privesc", "lateral", "cleanup"}
 
 	type acc struct {
 		tool   actool.CoreTool

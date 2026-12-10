@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -105,6 +106,11 @@ func TestTaskFilesValidationAndMissing(t *testing.T) {
 	}
 }
 func TestTaskFilesSymlinkIsolationAndZip(t *testing.T) {
+	// Windows:创建符号链接需要开发者模式/管理员特权(os.Symlink 返回
+	// "A required privilege is not held by the client")。
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 需要符号链接特权(开发者模式/管理员)")
+	}
 	s, run, get := taskFilesFixture(t)
 	taskFileWrite(t, run, "nested/hello.txt", []byte("hello"))
 	taskFileWrite(t, run, ".hidden", []byte("hidden"))
@@ -203,8 +209,16 @@ func TestTaskFilesTextAndPreview(t *testing.T) {
 			Content string `json:"content"`
 		}
 		rec := get("313", "read", tc.name)
+		// Windows:DOS 保留设备名("nul" 等)被 filepath.IsLocal 判为非本地,
+		// 处理器以 400 拒绝——这实际上是期望的安全行为,按平台分别断言。
+		if runtime.GOOS == "windows" && tc.name == "nul" {
+			if rec.Code != 400 {
+				t.Fatalf("nul on windows: code=%d body=%s, want 400", rec.Code, rec.Body.String())
+			}
+			continue
+		}
 		if rec.Code != 200 {
-			t.Fatal(rec.Code)
+			t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
@@ -305,7 +319,7 @@ func TestTaskFilesAuthAndHead(t *testing.T) {
 			path = ""
 		}
 		req := httptest.NewRequest("HEAD", "/api/tasks/313/files/"+action+"?path="+path, nil)
-		req.AddCookie(&http.Cookie{Name: "artex_token", Value: token})
+		req.AddCookie(&http.Cookie{Name: "ctf_pentest_token", Value: token})
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != 200 || rec.Body.Len() != 0 {
@@ -316,9 +330,9 @@ func TestTaskFilesAuthAndHead(t *testing.T) {
 
 // Opt-in, strictly read-only smoke check against an existing run directory.
 func TestTaskFilesRealDirectory(t *testing.T) {
-	base := os.Getenv("ARTEX_TASK_FILES_TEST_DIR")
+	base := os.Getenv("CTF_PENTEST_TASK_FILES_TEST_DIR")
 	if base == "" {
-		t.Skip("set ARTEX_TASK_FILES_TEST_DIR to read an existing task 313 directory")
+		t.Skip("set CTF_PENTEST_TASK_FILES_TEST_DIR to read an existing task 313 directory")
 	}
 	m := &Manager{dir: base, tasks: map[string]*Task{"313": {ID: "313"}}}
 	s := &Server{m: m}

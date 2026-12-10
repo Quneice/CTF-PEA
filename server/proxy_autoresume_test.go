@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/Quneice/CTF-PEA/agent"
 )
 
 func proxyTestManager(t *testing.T) *Manager {
@@ -89,7 +89,7 @@ func TestProxyAdmissionRechecksReasonAfterSnapshot(t *testing.T) {
 	s.engine.Pause(task.ID, agent.AbortPausedByProxy)
 	// Simulate a user re-pause winning after proxyReconnectSuccess took its
 	// snapshot but before the admission lock was acquired.
-	if _, err := m.pg.Exec(`UPDATE tasks SET pause_reason='paused_by_user' WHERE id=$1`, task.ID); err != nil {
+	if _, err := m.pg.Exec(`UPDATE tasks SET pause_reason='paused_by_user' WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	task.updateLifecycle(func(v *taskLifecycleState) { v.PauseReason = "paused_by_user" })
@@ -173,7 +173,7 @@ func TestProxyAdmissionPreservesCalendarOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
-	if _, err := m.pg.Exec(`UPDATE tasks SET schedule_paused=true, schedule_manual_until='2099-01-01 00:00:00+00' WHERE id=$1`, task.ID); err != nil {
+	if _, err := m.pg.Exec(`UPDATE tasks SET schedule_paused=true, schedule_manual_until='2099-01-01 00:00:00+00:00' WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.ApplyProxyPause(task.ID); err != nil {
@@ -186,7 +186,7 @@ func TestProxyAdmissionPreservesCalendarOverride(t *testing.T) {
 	}
 	var schedulePaused bool
 	var manualUntil time.Time
-	if err := m.pg.QueryRow(`SELECT schedule_paused, schedule_manual_until FROM tasks WHERE id=$1`, task.ID).Scan(&schedulePaused, &manualUntil); err != nil {
+	if err := m.pg.QueryRow(`SELECT schedule_paused, schedule_manual_until FROM tasks WHERE id=?1`, task.ID).Scan(&schedulePaused, &manualUntil); err != nil {
 		t.Fatal(err)
 	}
 	if !schedulePaused || !manualUntil.Equal(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)) {
@@ -383,7 +383,7 @@ func TestProxyReconnectDropsStaleProbeFailureAfterNewRound(t *testing.T) {
 		if hadMax {
 			_ = m.pg.SetSetting(settingProxyReconnectMax, oldMax)
 		} else {
-			_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1`, settingProxyReconnectMax)
+			_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=?1`, settingProxyReconnectMax)
 		}
 	}()
 	if err := m.pg.SetSetting(settingProxyReconnectMax, "1"); err != nil {

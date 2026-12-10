@@ -10,6 +10,50 @@ import (
 	"testing"
 )
 
+// queryRowMap 测试辅助:单行查询 → 列名→值 map(SQLite 无 row_to_json)。
+func queryRowMap(t *testing.T, d *DB, q string, args ...any) map[string]any {
+	t.Helper()
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rows.Next() {
+		t.Fatal("queryRowMap: no row")
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]any{}
+	for i, c := range cols {
+		v := vals[i]
+		if b, ok := v.([]byte); ok {
+			v = string(b)
+		}
+		m[c] = v
+	}
+	return m
+}
+
+// mustJSON 测试辅助:把切片编码成 JSON 数组文本(json_each 绑定用)。
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func caseTestDB(t *testing.T) (*DB, *Task, []int64) {
 	t.Helper()
 	d, err := Open(testDSN(t))
@@ -29,7 +73,7 @@ func caseTestDB(t *testing.T) (*DB, *Task, []int64) {
 		}
 		ids = append(ids, id)
 	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE task_id=$1`, task.ID); _ = d.DeleteTask(task.ID) })
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE task_id=?1`, task.ID); _ = d.DeleteTask(task.ID) })
 	return d, task, ids
 }
 func TestFindingCaseMergePreservesRecordsAndVersions(t *testing.T) {
@@ -77,7 +121,7 @@ func TestFindingCaseMergePreservesRecordsAndVersions(t *testing.T) {
 			t.Fatalf("original overwritten %+v", f)
 		}
 	}
-	if _, err := d.Exec(`UPDATE findings SET evidence='new proof' WHERE id=$1`, ids[1]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET evidence='new proof' WHERE id=?1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.UpdateFindingCaseReport(ctx, id, c.Version, "x", "stale", "low", "x"); err != ErrFindingCaseConflict {
@@ -115,7 +159,7 @@ func TestFindingCaseScopeSuggestionsAndDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM findings WHERE id=$1`, fid)
+	defer d.Exec(`DELETE FROM findings WHERE id=?1`, fid)
 	if _, err := d.MergeFindingCase(ctx, task.ID, []int64{ids[0], fid}, "x", "x", "reporter"); err == nil {
 		t.Fatal("cross task accepted")
 	}
@@ -259,7 +303,7 @@ func TestFindingCaseSuggestionResolutionIsAtomic(t *testing.T) {
 		t.Fatalf("%d successful conflicting resolutions", success)
 	}
 	var state string
-	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=$1`, sid).Scan(&state); err != nil {
+	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=?1`, sid).Scan(&state); err != nil {
 		t.Fatal(err)
 	}
 	cid, _ := d.FindingCaseID(ids[0])
@@ -270,7 +314,7 @@ func TestFindingCaseSuggestionResolutionIsAtomic(t *testing.T) {
 
 func TestFindingCaseCandidatesAreCompactAndRelated(t *testing.T) {
 	d, task, ids := caseTestDB(t)
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='search injection' WHERE id=$1`, ids[3]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='search injection' WHERE id=?1`, ids[3]); err != nil {
 		t.Fatal(err)
 	}
 	items, total, _, err := d.FindingCaseCandidates(ids[0], 1, 1)
@@ -298,7 +342,7 @@ func TestFindingCaseCandidatesAreCompactAndRelated(t *testing.T) {
 
 func TestFindingCaseViewContextAndAssetFiltering(t *testing.T) {
 	d, task, ids := caseTestDB(t)
-	if _, err := d.Exec(`UPDATE tasks SET name='Order API' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET name='Order API' WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	assets := []int64{}
@@ -308,12 +352,12 @@ func TestFindingCaseViewContextAndAssetFiltering(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for _, a := range assets {
-			_, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, a)
+			_, _ = d.Exec(`DELETE FROM assets WHERE id=?1`, a)
 		}
 	})
 	for i, id := range ids[:3] {
 		raw, _ := json.Marshal(assets[i*2 : i*2+2])
-		if _, err := d.Exec(`UPDATE findings SET asset_ids=$2 WHERE id=$1`, id, string(raw)); err != nil {
+		if _, err := d.Exec(`UPDATE findings SET asset_ids=?2 WHERE id=?1`, id, string(raw)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -351,7 +395,7 @@ func TestFindingCaseViewContextAndAssetFiltering(t *testing.T) {
 		t.Fatalf("severity reports %d %v", matches, err)
 	}
 	// Group has no unified severity yet; it must sort by its original high report.
-	if _, err := d.Exec(`UPDATE findings SET severity='low' WHERE id=$1`, ids[3]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET severity='low' WHERE id=?1`, ids[3]); err != nil {
 		t.Fatal(err)
 	}
 	rows, total, err = d.ListFindingCases(FindingFilter{TaskID: fmt.Sprint(task.ID), Sort: "severity"}, 1, 1)
@@ -378,7 +422,7 @@ func TestFindingCaseSuggestionClusterLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	var state string
-	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=$1`, sid).Scan(&state); err != nil || state != "accepted" {
+	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=?1`, sid).Scan(&state); err != nil || state != "accepted" {
 		t.Fatalf("cluster state %q %v", state, err)
 	}
 	for _, fid := range ids[:3] {
@@ -403,10 +447,10 @@ func TestFindingCaseSuggestionSweepScopesEachCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	var firstState, secondState string
-	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=$1`, first).Scan(&firstState); err != nil {
+	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=?1`, first).Scan(&firstState); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=$1`, second).Scan(&secondState); err != nil {
+	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=?1`, second).Scan(&secondState); err != nil {
 		t.Fatal(err)
 	}
 	if firstState != "accepted" || secondState != "pending" {
@@ -429,7 +473,7 @@ func TestFindingCaseSuggestionSubsetSuperseded(t *testing.T) {
 		t.Fatal("subset suggestion was reused instead of superseded")
 	}
 	var state string
-	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=$1`, subset).Scan(&state); err != nil || state != "superseded" {
+	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=?1`, subset).Scan(&state); err != nil || state != "superseded" {
 		t.Fatalf("subset state %q %v", state, err)
 	}
 }
@@ -445,7 +489,7 @@ func TestFindingCaseSuggestionAcceptExclusionAndReject(t *testing.T) {
 		t.Fatal(err)
 	}
 	var blocks int
-	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=$1 AND right_id=$2`, ids[0], ids[2]).Scan(&blocks); err != nil || blocks != 1 {
+	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=?1 AND right_id=?2`, ids[0], ids[2]).Scan(&blocks); err != nil || blocks != 1 {
 		t.Fatalf("excluded member was not vetoed: %d %v", blocks, err)
 	}
 	if cid, _ := d.FindingCaseID(ids[2]); cid != 0 {
@@ -467,10 +511,10 @@ func TestFindingCaseSuggestionExclusionBlocksOnlyKeptSuggestionMembers(t *testin
 		t.Fatal(err)
 	}
 	var folderMateBlock, keptBlock int
-	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=$1 AND right_id=$2`, ids[1], ids[3]).Scan(&folderMateBlock); err != nil {
+	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=?1 AND right_id=?2`, ids[1], ids[3]).Scan(&folderMateBlock); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=$1 AND right_id=$2`, ids[0], ids[3]).Scan(&keptBlock); err != nil {
+	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=?1 AND right_id=?2`, ids[0], ids[3]).Scan(&keptBlock); err != nil {
 		t.Fatal(err)
 	}
 	if folderMateBlock != 0 || keptBlock != 1 {
@@ -489,7 +533,7 @@ func TestFindingCaseSuggestionRejectVetoesAllPairs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=ANY($1::bigint[]) AND right_id=ANY($1::bigint[])`, ids[:3]).Scan(&count); err != nil || count != 3 {
+	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND right_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))`, string(mustJSON(t, ids[:3]))).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("reject did not veto all pairs: %d %v", count, err)
 	}
 }
@@ -508,7 +552,7 @@ func TestFindingCaseSuggestionRejectSkipsExistingFolderAndBlockedSuggest(t *test
 		t.Fatal(err)
 	}
 	var blocked int
-	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=$1 AND right_id=$2`, ids[0], ids[1]).Scan(&blocked); err != nil || blocked != 0 {
+	if err := d.QueryRow(`SELECT count(*) FROM finding_case_blocks WHERE left_id=?1 AND right_id=?2`, ids[0], ids[1]).Scan(&blocked); err != nil || blocked != 0 {
 		t.Fatalf("same-folder pair was vetoed: %d %v", blocked, err)
 	}
 	if _, err := d.SuggestFindingCase(ctx, task.ID, []int64{ids[0], ids[2]}, "orders", "retry"); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("#%d/#%d", ids[0], ids[2])) {
@@ -533,7 +577,7 @@ func TestFindingCaseSuggestionExclusionCannotPullExistingFolder(t *testing.T) {
 		t.Fatalf("failed exclusion merged remaining record into case %d", cid)
 	}
 	var state string
-	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=$1`, sid).Scan(&state); err != nil || state != "pending" {
+	if err := d.QueryRow(`SELECT state FROM finding_case_suggestions WHERE id=?1`, sid).Scan(&state); err != nil || state != "pending" {
 		t.Fatalf("failed exclusion changed suggestion state: %q %v", state, err)
 	}
 }
@@ -555,10 +599,10 @@ func TestFindingCaseSuggestionAnchorDeletionAndLegacyPair(t *testing.T) {
 	if got := items[0].FindingIDs; len(got) != 2 || got[0] != fmt.Sprint(ids[1]) || got[1] != fmt.Sprint(ids[2]) {
 		t.Fatalf("surviving members %+v", got)
 	}
-	if _, err := d.Exec(`DELETE FROM finding_case_suggestion_members WHERE suggestion_id=$1`, sid); err != nil {
+	if _, err := d.Exec(`DELETE FROM finding_case_suggestion_members WHERE suggestion_id=?1`, sid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE finding_case_suggestions SET left_id=$2,right_id=$3 WHERE id=$1`, sid, ids[1], ids[3]); err != nil {
+	if _, err := d.Exec(`UPDATE finding_case_suggestions SET left_id=?2,right_id=?3 WHERE id=?1`, sid, ids[1], ids[3]); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := d.FindingCaseSuggestions(task.ID)
@@ -572,16 +616,16 @@ func TestFindingCaseSuggestionAnchorDeletionAndLegacyPair(t *testing.T) {
 
 func TestFindingCaseCandidatesScoreAndTier(t *testing.T) {
 	d, _, ids := caseTestDB(t)
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='IDOR',name='order access',asset_ids='[101]'::jsonb WHERE id=$1`, ids[0]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='IDOR',name='order access',asset_ids='[101]' WHERE id=?1`, ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='idor',name='different',asset_ids='[101]'::jsonb WHERE id=$1`, ids[1]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='idor',name='different',asset_ids='[101]' WHERE id=?1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='different',asset_ids='[101]'::jsonb WHERE id=$1`, ids[2]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='different',asset_ids='[101]' WHERE id=?1`, ids[2]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='order access',asset_ids='[]'::jsonb WHERE id=$1`, ids[3]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='order access',asset_ids='[]' WHERE id=?1`, ids[3]); err != nil {
 		t.Fatal(err)
 	}
 	items, total, strong, err := d.FindingCaseCandidates(ids[0], 1, 20)

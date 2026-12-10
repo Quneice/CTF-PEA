@@ -22,12 +22,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept/jev"
-	"github.com/Autumn-27/artex/llmhttp"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept/jev"
+	"github.com/Quneice/CTF-PEA/llmhttp"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -508,7 +508,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"agent": agentDTO(a), "prompt": cur, "variables": vars, "versions": vers,
-		"visibility":   map[string]any{"mcp": mcp, "skill": sk},
+		"visibility":   map[string]any{"mcp": mcp, "skill": sk, "mcp_tools": agentMCPToolVisibility(pg, a.ID, mcp)},
 		"llm_profiles": llmProfiles, // 可绑定的 LLM 配置候选
 
 		"wrapup_prompt":            a.WrapupPrompt,                  // 已保存的收尾提示词(空=用内置默认)
@@ -716,6 +716,20 @@ func (s *Server) pgPreviewPrompt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"rendered": rendered})
 }
 
+// agentMCPToolVisibility returns {server_id: tool names} for servers that have
+// at least one explicit tool-level row. Servers with only server-level
+// visibility (all tools) are omitted.
+func agentMCPToolVisibility(pg *db.DB, agentID int64, mcpIDs []int64) map[string][]string {
+	out := map[string][]string{}
+	for _, id := range mcpIDs {
+		names, has, err := pg.AgentVisibleMCPTools(agentID, id)
+		if err == nil && has {
+			out[strconv.FormatInt(id, 10)] = names
+		}
+	}
+	return out
+}
+
 func (s *Server) pgGetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
@@ -726,7 +740,7 @@ func (s *Server) pgGetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	if sk == nil {
 		sk = []string{}
 	}
-	writeJSON(w, 200, map[string]any{"mcp": mcp, "skill": sk})
+	writeJSON(w, 200, map[string]any{"mcp": mcp, "skill": sk, "mcp_tools": agentMCPToolVisibility(pg, a.ID, mcp)})
 }
 
 func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
@@ -735,8 +749,9 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		MCP   []int64  `json:"mcp"`
-		Skill []string `json:"skill"`
+		MCP      []int64             `json:"mcp"`
+		Skill    []string            `json:"skill"`
+		MCPTools map[string][]string `json:"mcp_tools"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
@@ -745,6 +760,22 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	if err := pg.SetAgentVisibilityKind(a.ID, "mcp", body.MCP); err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	// Only servers present in mcp_tools are updated; omitted servers keep their
+	// existing tool-level rows (server-level deselection already removed them).
+	selected := map[int64]bool{}
+	for _, id := range body.MCP {
+		selected[id] = true
+	}
+	for sid, names := range body.MCPTools {
+		id, err := strconv.ParseInt(strings.TrimSpace(sid), 10, 64)
+		if err != nil || id <= 0 || !selected[id] {
+			continue
+		}
+		if err := pg.SetAgentMCPToolVisibility(a.ID, id, names); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	if err := pg.SetAgentSkillVisibility(a.ID, body.Skill); err != nil {
 		writeErr(w, 500, err.Error())
@@ -959,6 +990,46 @@ func (s *Server) pgMCPTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt(r, "id")
+	// ?full=1 lists the live server's complete tool set, ignoring this row's
+	// tool_filter. Used by the MCP editor's manual tool-scope picker so a
+	// grouped server can still be reconfigured from the full catalogue.
+	if r.URL.Query().Get("full") == "1" {
+		all, err := pg.ListMCP()
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		var target *db.MCPServer
+		for _, m := range all {
+			if m.ID == id {
+				target = m
+				break
+			}
+		}
+		if target == nil {
+			writeErr(w, 404, "MCP 不存在")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		cl, err := connectMCP(ctx, target)
+		if err != nil {
+			writeErr(w, 502, "工具发现失败："+err.Error())
+			return
+		}
+		defer cl.Close()
+		ts, err := cl.Tools(ctx)
+		if err != nil {
+			writeErr(w, 502, "工具发现失败："+err.Error())
+			return
+		}
+		tools := make([]db.MCPTool, 0, len(ts))
+		for _, t := range ts {
+			tools = append(tools, db.MCPTool{Name: mcpRawToolName(target.Name, t.Name()), Description: t.Description()})
+		}
+		writeJSON(w, 200, map[string]any{"tools": tools})
+		return
+	}
 	tools, err := pg.MCPToolsDetailed(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -978,6 +1049,7 @@ type skillFileNode struct {
 	License       string   `json:"license,omitempty"`
 	Compatibility string   `json:"compatibility,omitempty"`
 	MCPs          []string `json:"mcps,omitempty"`
+	Phases        []string `json:"phases,omitempty"` // phase buckets from agent.PhaseSkillCatalog
 	Files         []string `json:"files"`
 	// Usage ledger (db/skill_usage.go). Calls is 0 and LastUsed nil for a skill that
 	// was never invoked — the ledger only has rows for skills agents actually loaded.
@@ -1021,7 +1093,7 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		dirName := e.Name()
-		node := skillFileNode{Name: dirName, Agents: []string{}}
+		node := skillFileNode{Name: dirName, Agents: []string{}, Phases: agent.PhasesForSkill(dirName)}
 		if st, ok := statBySkill[dirName]; ok {
 			node.Calls, node.Tasks, node.Agents, node.LastUsed = st.Calls, st.Tasks, st.Agents, st.LastUsed
 		}
@@ -1546,7 +1618,7 @@ func skillRelPath(file string) (string, string) {
 		return "", "invalid path: must be relative with no empty segments"
 	}
 	// 4. Normalize as a URL/API path, not as a host filesystem path. API paths
-	//    always use '/', including when ARTEX runs on Windows. Filesystem calls
+	//    always use '/', including when CTF-PENTEST runs on Windows. Filesystem calls
 	//    below accept this canonical form through filepath.Join.
 	clean := path.Clean(file)
 	if clean == "." || path.IsAbs(clean) || strings.HasPrefix(clean, "..") {

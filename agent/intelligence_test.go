@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 	"strings"
 	"testing"
 )
@@ -127,5 +127,85 @@ func TestIntelligenceAssetAndFactWriteback(t *testing.T) {
 		if item.NodeID == nil {
 			t.Fatal("lost source node")
 		}
+	}
+}
+
+func TestIntelligenceDualWritesAssetOps(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("intelligence dual write", "asset ops mirror", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	assetID, err := d.Assets().UpsertRootDomain(db.UpsertRootDomainReq{Domain: "intel-dual.example.test", TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("upsert asset: %v", err)
+	}
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "qa")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	node, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "intel fixture"}, 5, nil, "qa")
+	if err != nil {
+		t.Fatalf("add intent: %v", err)
+	}
+	ts.SetOwnerNode(node)
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = d.Assets().DeleteByIDs([]int64{assetID})
+		_, _ = d.Exec(`DELETE FROM asset_credentials WHERE account='inteluser'`)
+	})
+
+	oldEnabled, oldRecord := IntelligenceEnabled, IntelligenceRecord
+	defer func() { IntelligenceEnabled, IntelligenceRecord = oldEnabled, oldRecord }()
+	IntelligenceEnabled = func() bool { return true }
+	IntelligenceRecord = func(ctx context.Context, tid, nid int64, w string, in db.IntelligenceInput) (int64, error) {
+		item, err := d.RecordIntelligence(ctx, tid, nid, w, in)
+		if err != nil {
+			return 0, err
+		}
+		return item.ID, nil
+	}
+
+	credential := map[string]any{
+		"kind": "credential", "title": "intel credential",
+		"content":  `{"username":"inteluser","password":"intelsecret","domain":"intel.example"}`,
+		"evidence": "login fixture", "confidence": "observed", "status": "verified",
+		"asset_ids": []int64{assetID},
+	}
+	raw, _ := json.Marshal(credential)
+	res, err := ts.recordIntelligence().Call(context.Background(), raw, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("record credential: %v %s", err, res.Flatten())
+	}
+	var account, secret, status, source string
+	if err := d.QueryRow(`
+SELECT account, secret_value, status, source FROM asset_credentials
+WHERE account='inteluser' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1`).
+		Scan(&account, &secret, &status, &source); err != nil {
+		t.Fatalf("load vault credential: %v", err)
+	}
+	if account != "inteluser" || secret != "intelsecret" || status != "valid" || source != "intelligence" {
+		t.Fatalf("vault credential = %q/%q/%q/%q", account, secret, status, source)
+	}
+
+	lead := map[string]any{
+		"kind": "lead", "title": "intel lead", "content": "admin path /admin",
+		"evidence": "page fixture", "confidence": "observed",
+		"asset_ids": []int64{assetID},
+	}
+	raw, _ = json.Marshal(lead)
+	res, err = ts.recordIntelligence().Call(context.Background(), raw, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("record lead: %v %s", err, res.Flatten())
+	}
+	var intelType, title string
+	var related int64
+	if err := d.QueryRow(`
+SELECT intel_type, title, related_asset_id FROM asset_intel_items
+WHERE task_id=?1 ORDER BY id DESC LIMIT 1`, task.ID).Scan(&intelType, &title, &related); err != nil {
+		t.Fatalf("load intel item: %v", err)
+	}
+	if intelType != "lead" || title != "intel lead" || related != assetID {
+		t.Fatalf("intel item = %q/%q/%d", intelType, title, related)
 	}
 }

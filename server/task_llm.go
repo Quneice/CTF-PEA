@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/llmrec"
 )
 
 type taskAgentBundle struct {
@@ -24,10 +24,12 @@ type taskAgentBundle struct {
 	plannerRuntime *taskLLMRuntime
 	workerRuntime  *taskLLMRuntime
 	mainRuntime    *taskLLMRuntime
-	pl             *agent.Planner
-	wk             *agent.Worker
-	main           *agent.MainAgent
-	pinnedWorkers  map[int64]*agent.Worker
+	pl                 *agent.Planner
+	wk                 *agent.Worker
+	main               *agent.MainAgent
+	pinnedWorkers      map[int64]*agent.Worker
+	phaseWorkers       map[string]*agent.Worker            // unpinned phase workers
+	pinnedPhaseWorkers map[int64]map[string]*agent.Worker // profileID -> phase -> worker
 }
 
 type llmAuditProfile struct {
@@ -90,8 +92,13 @@ func isQuotaExhaustedError(err error) bool {
 type taskLLMSelection struct {
 	task      *Task
 	profileID int64
-	revision  int64
-	provider  llm.Provider
+	// healthID is the llm_profiles id this call should be attributed to in the
+	// circuit-breaker registry. It is zero for pinned workers, agent bindings and
+	// the global provider (the latter two are handled by llmpool), and non-zero for
+	// the task's explicit failover chain.
+	healthID int64
+	revision int64
+	provider llm.Provider
 	// retry 是这次选中的配置解析出来的重试参数(profile 覆盖 → 全局策略 → 内置默认)。
 	// 同 provider 安全窗口重试按它走,所以换了 profile 就换一套重试节奏。
 	retry agent.RetryConfig
@@ -101,6 +108,13 @@ type taskLLMStreamHooks struct {
 	current    func() (taskLLMSelection, error)
 	exhaust    func(taskLLMSelection, error) (db.TaskLLMTransition, error)
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
+	// transient is called after the same-provider retry budget is exhausted on a
+	// retryable 5xx/network/429-before-commit failure. Returning true means another
+	// healthy profile exists and the caller may replay the request; the hook is
+	// responsible for cooling the failed profile so current() picks the fallback.
+	transient func(taskLLMSelection, error) bool
+	// success clears the profile's transient failure counter.
+	success func(taskLLMSelection)
 }
 
 // current resolves the provider this role runs on. Pinned workers use only their
@@ -143,11 +157,21 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 		if pt.ActiveLLMProfileID == nil {
 			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
 		}
-		sel.profileID = *pt.ActiveLLMProfileID
-		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
-		if !ok {
-			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
+		active := *pt.ActiveLLMProfileID
+		isOpen := func(int64) bool { return false }
+		if r.s.llmHealth != nil {
+			isOpen = r.s.llmHealth.IsOpen
 		}
+		usable := func(id int64) bool {
+			_, _, ok := r.s.providerForProfile(id)
+			return ok
+		}
+		id := pickTaskLLMProfile(taskLLMChainForSelection(pt), active, isOpen, usable)
+		prov, cfg, ok := r.s.providerForProfile(id)
+		if !ok {
+			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", id)
+		}
+		sel.profileID, sel.healthID = id, id
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
@@ -213,6 +237,102 @@ func parseTaskID(id string) (int64, error) {
 	return n, nil
 }
 
+// taskLLMChainForSelection returns the profiles eligible for runtime fallback.
+// Production tasks carry LLMProfileReadyIDs (quota-exhausted entries excluded);
+// manually constructed tasks in older tests may only have LLMProfileIDs, so nil
+// falls back to the full list for compatibility.
+func taskLLMChainForSelection(pt *db.Task) []int64 {
+	if pt == nil {
+		return nil
+	}
+	if pt.LLMProfileReadyIDs != nil {
+		return pt.LLMProfileReadyIDs
+	}
+	return pt.LLMProfileIDs
+}
+
+// pickTaskLLMProfile returns the profile the task chain should use now: the
+// active profile when its breaker is closed and it is buildable, otherwise the
+// first healthy + buildable fallback in chain order. When every candidate is
+// cooling or unbuildable it returns the active profile anyway — one probe is
+// better than stalling the task forever; the next transient failure simply keeps
+// the error path (model_error intent retry) in charge.
+func pickTaskLLMProfile(chain []int64, active int64, isOpen func(int64) bool, usable func(int64) bool) int64 {
+	if isOpen == nil {
+		isOpen = func(int64) bool { return false }
+	}
+	if usable == nil {
+		usable = func(int64) bool { return true }
+	}
+	seen := make(map[int64]bool, len(chain)+1)
+	candidates := make([]int64, 0, len(chain)+1)
+	add := func(id int64) {
+		if id <= 0 || seen[id] {
+			return
+		}
+		seen[id] = true
+		candidates = append(candidates, id)
+	}
+	add(active)
+	for _, id := range chain {
+		add(id)
+	}
+	if active > 0 && !isOpen(active) && usable(active) {
+		return active
+	}
+	for _, id := range candidates {
+		if id == active || isOpen(id) || !usable(id) {
+			continue
+		}
+		return id
+	}
+	if active > 0 && usable(active) {
+		return active
+	}
+	for _, id := range candidates {
+		if usable(id) {
+			return id
+		}
+	}
+	return active
+}
+
+// transientFailover cools the profile whose same-provider retry budget was
+// exhausted and reports whether a different healthy profile can take over. It is
+// only wired for the task's explicit failover chain; pinned/bound/global
+// providers keep their existing exclusive semantics.
+func (r *taskLLMRuntime) transientFailover(sel taskLLMSelection, cause error) bool {
+	if r.pinProfileID != nil || sel.healthID <= 0 || r.s.llmHealth == nil {
+		return false
+	}
+	if r.s.m == nil || r.s.m.pg == nil {
+		return false
+	}
+	taskNum, err := parseTaskID(r.taskID)
+	if err != nil {
+		return false
+	}
+	pt, err := r.s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil || len(pt.LLMProfileIDs) == 0 {
+		return false
+	}
+	if tripped := r.s.llmHealth.Trip(sel.healthID, preview(cause.Error(), 200), true); tripped {
+		log.Printf("[task-llm] task %s 配置 #%d 连续重试仍失败，熔断冷却: %v", r.taskID, sel.healthID, cause)
+	}
+	next := pickTaskLLMProfile(taskLLMChainForSelection(pt), sel.profileID,
+		r.s.llmHealth.IsOpen,
+		func(id int64) bool { _, _, ok := r.s.providerForProfile(id); return ok })
+	if next <= 0 || next == sel.profileID || r.s.llmHealth.IsOpen(next) {
+		return false
+	}
+	log.Printf("[task-llm] task %s 瞬时故障，临时从配置 #%d 降级到 #%d", r.taskID, sel.profileID, next)
+	if t, ok := r.s.m.Task(r.taskID); ok && r.s.engine != nil {
+		r.s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("LLM 瞬时故障：配置 #%d 冷却，临时切换备用配置 #%d", sel.profileID, next)})
+	}
+	return true
+}
+
 // streamHooks builds the failover/exhaustion callbacks shared by Stream and
 // Complete: how to read the current profile selection, how to mark it quota
 // exhausted, and how to emit a failover transition.
@@ -232,6 +352,12 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 		},
 		transition: func(selection taskLLMSelection, transition db.TaskLLMTransition, cause error) {
 			r.s.emitTaskLLMTransition(selection.task, transition, cause)
+		},
+		transient: r.transientFailover,
+		success: func(selection taskLLMSelection) {
+			if r.s.llmHealth != nil && selection.healthID > 0 {
+				r.s.llmHealth.Pass(selection.healthID)
+			}
 		},
 	}
 }
@@ -281,10 +407,19 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			break
 		}
 		if callErr == nil {
+			if hooks.success != nil {
+				hooks.success(selection)
+			}
 			return msg, sr, usage, nil
 		}
-		// profileID=0: 显式链已被清空;非额度错误:透传。二者都不改任务 failover 状态。
-		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
+		if selection.profileID == 0 {
+			return llm.Message{}, "", llm.Usage{}, callErr
+		}
+		// 非额度错误：5xx/网络/429 在重试预算耗尽后进入瞬时降级；其它确定性错误透传。
+		if !isQuotaExhaustedError(callErr) {
+			if isRetryableStreamError(callErr) && hooks.transient != nil && hooks.transient(selection, callErr) {
+				continue // 冷却当前配置，current() 会选下一个健康配置
+			}
 			return llm.Message{}, "", llm.Usage{}, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
@@ -355,6 +490,9 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				break
 			}
 			if streamErr == nil {
+				if hooks.success != nil {
+					hooks.success(selection)
+				}
 				for _, buffered := range pending {
 					if !yield(buffered, nil) {
 						return
@@ -365,7 +503,22 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			// profileID=0 means the explicit chain was cleared while this stable task
 			// bundle was still in use. Agent/global fallback errors follow the legacy
 			// behavior and never mutate task failover state.
-			if selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
+			if selection.profileID == 0 {
+				for _, buffered := range pending {
+					if !yield(buffered, nil) {
+						return
+					}
+				}
+				yield(llm.StreamEvent{}, streamErr)
+				return
+			}
+			// 非额度错误：提交前（safe window）的 5xx/网络/429 在重试预算耗尽后
+			// 冷却当前配置并重放到下一个健康配置；提交后不能换模型。
+			if !isQuotaExhaustedError(streamErr) {
+				if !committed && isRetryableStreamError(streamErr) && hooks.transient != nil &&
+					hooks.transient(selection, streamErr) {
+					continue
+				}
 				for _, buffered := range pending {
 					if !yield(buffered, nil) {
 						return
@@ -572,6 +725,25 @@ func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Unlock()
 }
 
+// buildTaskWorker assembles one task worker for an agent key (generic worker or
+// a phase agent). The runtime supplies the provider and per-run switches.
+func (s *Server) buildTaskWorker(t *Task, runtime *taskLLMRuntime, model, agentKey string) *agent.Worker {
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	wk := agent.NewWorker(runtime, model, s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns(agentKey))
+	wk.SetAgentKey(agentKey)
+	wk.SetFindingRecorder(s.evidenceStore())
+	wk.SetCompactionWindowResolver(runtime.CompactionWindow)
+	wk.SetNonStreaming(runtime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
+	wk.SetMaxTokens(runtime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
+	wk.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
+	wk.SetRunTimeout(time.Duration(s.agentRunSeconds(agentKey)) * time.Second)
+	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	wk.SetProxyProvider(s.m.ProxyAddr)
+	wk.SetWebSearch(s.webSearchFor(agentKey))
+	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
+	return wk
+}
+
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
@@ -583,18 +755,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
-	wk.SetFindingRecorder(s.evidenceStore())
-	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
-	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
-	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
-	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	wk.SetProxyProvider(s.m.ProxyAddr)
-	wk.SetWebSearch(s.webSearchFor("worker"))
-	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
+	wk := s.buildTaskWorker(t, workerRuntime, "task-router", "worker")
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
@@ -623,13 +784,23 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
-		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main, pinnedWorkers: map[int64]*agent.Worker{},
+		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,
+		pinnedWorkers:      map[int64]*agent.Worker{},
+		phaseWorkers:       map[string]*agent.Worker{},
+		pinnedPhaseWorkers: map[int64]map[string]*agent.Worker{},
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
 }
 
 func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, error) {
+	return s.workerForPhaseSlot(t, slot, "")
+}
+
+// workerForPhaseSlot returns the pinned worker for (profile, phase). Empty phase
+// means the generic worker. Caching keeps one worker (and its transcript store)
+// per phase/profile for the task's lifetime.
+func (s *Server) workerForPhaseSlot(t *Task, slot WorkerSlot, phase string) (*agent.Worker, error) {
 	if slot.ProfileID <= 0 {
 		return nil, errors.New("worker slot is not pinned")
 	}
@@ -637,38 +808,76 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 	if !ok {
 		return nil, fmt.Errorf("LLM profile #%d is missing or invalid", slot.ProfileID)
 	}
-	s.taskAgentMu.Lock()
-	bundle := s.taskAgents[t.ID]
-	s.taskAgentMu.Unlock()
-	if bundle == nil {
-		bundle = s.agentsForTask(t)
-	}
+	bundle := s.agentsForTask(t)
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
 	if current := s.taskAgents[t.ID]; current != nil {
 		bundle = current
 	}
-	if bundle.pinnedWorkers == nil {
-		bundle.pinnedWorkers = make(map[int64]*agent.Worker)
-	}
-	if worker := bundle.pinnedWorkers[slot.ProfileID]; worker != nil {
+	id := slot.ProfileID
+	if phase == "" || phase == "worker" {
+		if bundle.pinnedWorkers == nil {
+			bundle.pinnedWorkers = make(map[int64]*agent.Worker)
+		}
+		if worker := bundle.pinnedWorkers[id]; worker != nil {
+			return worker, nil
+		}
+		runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker", pinProfileID: &id}
+		worker := s.buildTaskWorker(t, runtime, cfg.Model, "worker")
+		bundle.pinnedWorkers[id] = worker
 		return worker, nil
 	}
-	id := slot.ProfileID
-	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker", pinProfileID: &id}
-	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	worker := agent.NewWorker(runtime, cfg.Model, s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns("worker"))
-	worker.SetFindingRecorder(s.evidenceStore())
-	worker.SetCompactionWindowResolver(runtime.CompactionWindow)
-	worker.SetNonStreaming(runtime.nonStreaming)
-	worker.SetMaxTokens(runtime.maxTokens)
-	worker.SetNoaEnabled(s.m.NoaCompactionEnabled)
-	worker.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	worker.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	worker.SetProxyProvider(s.m.ProxyAddr)
-	worker.SetWebSearch(s.webSearchFor("worker"))
-	worker.SetConstraintInject(s.constraintInjectWorker)
-	bundle.pinnedWorkers[id] = worker
+	if bundle.pinnedPhaseWorkers == nil {
+		bundle.pinnedPhaseWorkers = make(map[int64]map[string]*agent.Worker)
+	}
+	byPhase := bundle.pinnedPhaseWorkers[id]
+	if byPhase == nil {
+		byPhase = make(map[string]*agent.Worker)
+		bundle.pinnedPhaseWorkers[id] = byPhase
+	}
+	if worker := byPhase[phase]; worker != nil {
+		return worker, nil
+	}
+	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: phase, pinProfileID: &id}
+	worker := s.buildTaskWorker(t, runtime, cfg.Model, phase)
+	byPhase[phase] = worker
+	return worker, nil
+}
+
+// workerForTaskIntent resolves the phase worker for an already-claimed intent.
+// Empty phase returns (nil, nil) so the engine uses its generic fallback.
+func (s *Server) workerForTaskIntent(t *Task, slot WorkerSlot, intent *db.Node) (*agent.Worker, error) {
+	phase := phaseOfIntent(intent)
+	if phase == "" {
+		return nil, nil
+	}
+	if s.m != nil && s.m.pg != nil {
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return nil, err
+		}
+		if a == nil || !a.Enabled {
+			return nil, fmt.Errorf("阶段 agent %s 未启用", phase)
+		}
+	}
+	if slot.ProfileID > 0 {
+		return s.workerForPhaseSlot(t, slot, phase)
+	}
+	bundle := s.agentsForTask(t)
+	s.taskAgentMu.Lock()
+	defer s.taskAgentMu.Unlock()
+	if current := s.taskAgents[t.ID]; current != nil {
+		bundle = current
+	}
+	if bundle.phaseWorkers == nil {
+		bundle.phaseWorkers = make(map[string]*agent.Worker)
+	}
+	if worker := bundle.phaseWorkers[phase]; worker != nil {
+		return worker, nil
+	}
+	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: phase}
+	worker := s.buildTaskWorker(t, runtime, "task-router", phase)
+	bundle.phaseWorkers[phase] = worker
 	return worker, nil
 }
 

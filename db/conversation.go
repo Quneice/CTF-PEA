@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -21,7 +23,7 @@ type ConvTokenSummary struct {
 // result-row token usage (0 for conversations with no completed run yet).
 func (d *DB) ConversationTokenSummaries() ([]ConvTokenSummary, error) {
 	rows, err := d.Query(`
-SELECT c.llm_profile_id, c.created_at::text,
+SELECT c.llm_profile_id, CAST(c.created_at AS TEXT),
        COALESCE(sum(ca.input_tokens),0), COALESCE(sum(ca.output_tokens),0),
        COALESCE(sum(ca.cache_read_tokens),0), COALESCE(sum(ca.cache_write_tokens),0)
 FROM conversations c
@@ -54,10 +56,13 @@ type Conversation struct {
 	AgentKey     string     `json:"agent_key"`
 	Title        string     `json:"title"`
 	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
-	Pinned       bool       `json:"pinned"`
-	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	// TaskID links the thread to an exploration task so task-scoped tools
+	// (record_fact, report_finding, graph reads) run with that task's store.
+	TaskID    *int64     `json:"task_id,omitempty"`
+	Pinned    bool       `json:"pinned"`
+	PinnedAt  *time.Time `json:"pinned_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -66,12 +71,17 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, task_id, pinned_at, created_at, updated_at`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	var taskID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &taskID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	if taskID.Valid {
+		v := taskID.Int64
+		c.TaskID = &v
+	}
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -82,6 +92,12 @@ func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 // CreateConversation opens a new chat thread for agentKey with an initial title.
 // llmProfileID may be nil to use the globally active profile.
 func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*Conversation, error) {
+	return d.CreateConversationForTask(agentKey, title, llmProfileID, nil)
+}
+
+// CreateConversationForTask is CreateConversation plus an optional exploration
+// task binding. taskID=nil keeps the thread task-less.
+func (d *DB) CreateConversationForTask(agentKey, title string, llmProfileID, taskID *int64) (*Conversation, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -91,9 +107,13 @@ func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*C
 	// Insert the child without a profile first. The new row is exclusively owned
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
+	var taskVal any
+	if taskID != nil {
+		taskVal = *taskID
+	}
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id) VALUES ($1, $2, NULL)
-RETURNING `+convCols, agentKey, title))
+INSERT INTO conversations(agent_key, title, llm_profile_id, task_id) VALUES (?1, ?2, NULL, ?3)
+RETURNING `+convCols, agentKey, title, taskVal))
 	if err != nil {
 		return nil, err
 	}
@@ -101,8 +121,8 @@ RETURNING `+convCols, agentKey, title))
 		return nil, err
 	}
 	if llmProfileID != nil {
-		c, err = scanConv(tx.QueryRow(`UPDATE conversations SET llm_profile_id=$2
-WHERE id=$1 RETURNING `+convCols, c.ID, llmProfileID))
+		c, err = scanConv(tx.QueryRow(`UPDATE conversations SET llm_profile_id=?2
+WHERE id=?1 RETURNING `+convCols, c.ID, llmProfileID))
 		if err != nil {
 			return nil, err
 		}
@@ -122,7 +142,7 @@ func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 	defer tx.Rollback()
 
 	var lockedID int64
-	if err := tx.QueryRow(`SELECT id FROM conversations WHERE id=$1 FOR UPDATE`, id).Scan(&lockedID); err != nil {
+	if err := tx.QueryRow(`SELECT id FROM conversations WHERE id=?1`, id).Scan(&lockedID); err != nil {
 		if err == sql.ErrNoRows {
 			// Preserve the previous UPDATE semantics: an unknown id is a no-op.
 			return tx.Commit()
@@ -132,10 +152,45 @@ func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 	if err := lockLLMProfileForReference(tx, llmProfileID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE conversations SET llm_profile_id=$2 WHERE id=$1`, id, llmProfileID); err != nil {
+	if _, err := tx.Exec(`UPDATE conversations SET llm_profile_id=?2 WHERE id=?1`, id, llmProfileID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ensureConversationTaskColumn adds conversations.task_id to databases created
+// before task-linked chat existed. The index creation stays here (not in
+// schema.sql) so it never runs before the column exists on an old database.
+func ensureConversationTaskColumn(ctx context.Context, e schemaQueryExecer) error {
+	if err := ensureAssetModelColumn(ctx, e, "conversations", "task_id", "INTEGER REFERENCES tasks(id) ON DELETE SET NULL"); err != nil {
+		return err
+	}
+	if _, err := e.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_conversations_task
+ON conversations(task_id) WHERE task_id IS NOT NULL`); err != nil {
+		return fmt.Errorf("create conversations task index: %w", err)
+	}
+	return nil
+}
+
+// UpdateConversationTask binds (or clears with nil) the exploration task a chat
+// thread runs against. Validates the task exists when setting.
+func (d *DB) UpdateConversationTask(id int64, taskID *int64) error {
+	var taskVal any
+	if taskID != nil {
+		if *taskID <= 0 {
+			return fmt.Errorf("bad task id: %d", *taskID)
+		}
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM tasks WHERE id=?1`, *taskID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("task not found: %d", *taskID)
+		}
+		taskVal = *taskID
+	}
+	_, err := d.Exec(`UPDATE conversations SET task_id=?2 WHERE id=?1`, id, taskVal)
+	return err
 }
 
 // ListConversations returns all threads, most-recently-updated first.
@@ -159,7 +214,7 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DES
 
 // GetConversation returns one thread (nil, nil if absent).
 func (d *DB) GetConversation(id int64) (*Conversation, error) {
-	c, err := scanConv(d.QueryRow(`SELECT `+convCols+` FROM conversations WHERE id=$1`, id))
+	c, err := scanConv(d.QueryRow(`SELECT `+convCols+` FROM conversations WHERE id=?1`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -173,13 +228,13 @@ func (d *DB) GetConversation(id int64) (*Conversation, error) {
 // row. Pinning an already-pinned conversation preserves its original pin order.
 func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversation, error) {
 	c, err := scanConv(d.QueryRow(`UPDATE conversations SET
-	title = CASE WHEN $2::boolean THEN $3 ELSE title END,
+	title = CASE WHEN ?2 THEN ?3 ELSE title END,
 	pinned_at = CASE
-		WHEN $4::boolean IS NULL THEN pinned_at
-		WHEN $4::boolean THEN COALESCE(pinned_at, now())
+		WHEN ?4 IS NULL THEN pinned_at
+		WHEN ?4 THEN COALESCE(pinned_at, now())
 		ELSE NULL
 	END
-WHERE id=$1
+WHERE id=?1
 RETURNING `+convCols, id, patch.Title != nil, patch.Title, patch.Pinned))
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -201,20 +256,20 @@ func (d *DB) RenameConversation(id int64, title string) error {
 // initial placeholder or preview. This keeps asynchronous auto-title writes
 // from overwriting a concurrent manual rename.
 func (d *DB) RenameConversationIfTitle(id int64, title, initial string) error {
-	_, err := d.Exec(`UPDATE conversations SET title=$2
-WHERE id=$1 AND title IN ('', '新对话', $3)`, id, title, initial)
+	_, err := d.Exec(`UPDATE conversations SET title=?2
+WHERE id=?1 AND title IN ('', '新对话', ?3)`, id, title, initial)
 	return err
 }
 
 // TouchConversation bumps updated_at so the thread floats to the top of the list.
 func (d *DB) TouchConversation(id int64) error {
-	_, err := d.Exec(`UPDATE conversations SET updated_at=now() WHERE id=$1`, id)
+	_, err := d.Exec(`UPDATE conversations SET updated_at=now() WHERE id=?1`, id)
 	return err
 }
 
 // DeleteConversation removes a thread; its activities cascade via FK.
 func (d *DB) DeleteConversation(id int64) error {
-	_, err := d.Exec(`DELETE FROM conversations WHERE id=$1`, id)
+	_, err := d.Exec(`DELETE FROM conversations WHERE id=?1`, id)
 	return err
 }
 
@@ -224,7 +279,7 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
 		return []int64{}, nil
 	}
-	rows, err := d.Query(`DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id`, ids)
+	rows, err := d.Query(`DELETE FROM conversations WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) RETURNING id`, jsonIDs(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +302,7 @@ func (d *DB) AppendConvActivity(convID int64, a Activity) (int64, error) {
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO conversation_activities(conversation_id, worker, kind, tool, tool_use_id, is_error, summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-VALUES ($1,NULLIF($2,''),NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),$9,$10,$11,$12)
+VALUES (?1,NULLIF(?2,''),NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,''),?6,NULLIF(?7,''),NULLIF(?8,''),?9,?10,?11,?12)
 RETURNING id`, convID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError,
 		utf8Clean(a.Summary), utf8Clean(a.Detail), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens).Scan(&id)
 	return id, err
@@ -261,7 +316,7 @@ func (d *DB) ConvActivityList(convID, sinceID int64, limit int) ([]Activity, int
 	}
 	const cols = `id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens`
 	rows, err := d.Query(`SELECT `+cols+`
-FROM conversation_activities WHERE conversation_id=$1 AND id>$2 ORDER BY id LIMIT $3`, convID, sinceID, limit)
+FROM conversation_activities WHERE conversation_id=?1 AND id>?2 ORDER BY id LIMIT ?3`, convID, sinceID, limit)
 	if err != nil {
 		return nil, sinceID, err
 	}
@@ -295,8 +350,8 @@ func (d *DB) ConvActivityPage(convID, before int64, limit int) ([]Activity, bool
 	// fetch one extra row to detect whether older history remains before this window.
 	rows, err := d.Query(`SELECT `+cols+`
 FROM conversation_activities
-WHERE conversation_id=$1 AND ($2 <= 0 OR id < $2)
-ORDER BY id DESC LIMIT $3`, convID, before, limit+1)
+WHERE conversation_id=?1 AND (?2 <= 0 OR id < ?2)
+ORDER BY id DESC LIMIT ?3`, convID, before, limit+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -328,7 +383,7 @@ ORDER BY id DESC LIMIT $3`, convID, before, limit+1)
 // ConvActivityDetail lazily returns the full detail blob for one step.
 func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 	var s sql.NullString
-	err := d.QueryRow(`SELECT detail FROM conversation_activities WHERE id=$1 AND conversation_id=$2`, id, convID).Scan(&s)
+	err := d.QueryRow(`SELECT detail FROM conversation_activities WHERE id=?1 AND conversation_id=?2`, id, convID).Scan(&s)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}

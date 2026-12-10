@@ -19,25 +19,28 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/intercept/jev"
-	"github.com/Autumn-27/artex/llmpool"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
+	"github.com/Quneice/CTF-PEA/intercept/jev"
+	"github.com/Quneice/CTF-PEA/llmpool"
+	"github.com/Quneice/CTF-PEA/llmrec"
+	ndaylib "github.com/Quneice/CTF-PEA/nday"
+	"github.com/Quneice/CTF-PEA/report"
+	"github.com/Quneice/CTF-PEA/traffic"
 )
 
-// BuildVersion is the backend application version, injected from cmd/artex at
-// startup (which in turn gets it from -ldflags "-X main.version=<tag>").
+// BuildVersion is the backend application version, injected at build time
+// (via -ldflags "-X main.version=<tag>" for CLI builds).
 // Defaults to "dev" for local builds. Exposed via the authenticated GET /api/version.
-var BuildVersion = "dev"
+// BuildVersion 桌面版默认版本号(独立于服务端 release 流水线);wails build 用
+// -ldflags 注入相同值,保持 /api/health 与 MCP serverInfo 一致。
+var BuildVersion = "v0.3.30-ctf-pentest.3"
 
-// Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
+// Server exposes the CTF-PENTEST backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
 	scheduleMu sync.Mutex
@@ -45,19 +48,48 @@ type Server struct {
 	engine     *Engine
 	ctx        context.Context
 	dataDir    string
+	fuzzMu     sync.Mutex
+	fuzz       *fuzzRegistry
 	metricsMu  sync.Mutex
 	lastCPUUse uint64
 	lastCPUAt  time.Time
+
+	// Local Nday knowledge index. Files stay in ndayRoot; nday lives under dataDir.
+	ndayMu      sync.Mutex
+	nday        *ndaylib.Store
+	ndayRoot    string
+	ndayBuild   ndayBuildState
+	ndayInitErr string
+	ndayGenSem  chan struct{}
+	ndayRunMu   sync.Mutex
+	ndayRunning map[int64]bool
+	ndayWG      sync.WaitGroup
+	ndayOnce    sync.Once
 
 	skillDir  string // root directory for skill subdirectories
 	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
 	basicAuth basicAuthGate
 
+	// searchEngineBases 覆盖搜索引擎 API 根地址(仅测试注入 httptest;生产走官方域名)。
+	searchEngineBases map[string]string
+
 	// mcpStoreOverride replaces the PostgreSQL-backed MCP server store in tests.
 	mcpStoreOverride mcpStore
+	// pentestTools points at the local pentest-tools sidecar. nil disables the
+	// /api/pentest-tools proxy (it returns 503) without affecting the rest of the app.
+	pentestTools *pentestToolsClient
 	// mcpCreateMu serializes MCP task creation so a token's quota check and the
 	// creation it guards cannot interleave with another request on the same token.
 	mcpCreateMu sync.Mutex
+
+	// asset probe: one batch liveness job at a time; the UI polls GET
+	// /api/assets/probe for progress. Guarded by probeMu.
+	probeMu  sync.Mutex
+	probeJob *assetProbeJob
+
+	// assetOpsCache keeps each task's <asset-ops-context> block byte-stable for
+	// the session (mirrors the recon-context cache contract).
+	assetOpsCache sync.Map // taskID -> string
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -180,14 +212,24 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1)}
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1),
+		ndayGenSem: make(chan struct{}, 1), ndayRunning: map[int64]bool{}}
 	m.SetTaskControlMutex(&s.concMu)
 	s.initSideQuestions()
+	s.initNday()
 	if m.pg != nil {
 		if err := s.basicAuth.load(m.pg); err != nil {
 			log.Fatalf("[auth] load HTTP Basic Auth: %v", err)
 		}
 	}
+	// 任务终态 → 自动生成渗透测试报告（task_reports 表，见 task_report.go）。
+	s.wireTaskReportHooks()
+	// 侦察工作台情报 → 任务提示词 recon-context 注入（见 recon_context.go）。
+	agent.ReconContextProvider = s.reconContextBlock
+	// 资产状态/分类/路径/权限 → 任务提示词 asset-ops-context 注入（见 asset_ops_context.go）。
+	agent.AssetOpsContextProvider = s.assetOpsContextBlock
+	// 资产模型 v2 回填：后台可恢复执行，不阻塞启动（见 asset_model_backfill.go）。
+	s.startAssetModelBackfills()
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
@@ -204,6 +246,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetWorkerResolver(func(t *Task, slot WorkerSlot) (*agent.Worker, error) {
 		return s.workerForTaskSlot(t, slot)
 	})
+	s.engine.SetWorkerIntentResolver(s.workerForTaskIntent)
+	s.engine.SetPhaseStrictResolver(func() bool {
+		return m.pg != nil && m.pg.GetBool(settingPhaseAgentsStrict, false)
+	})
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -219,6 +265,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
 		agent.OpsecEnabled = func() bool { return m.pg.GetBool(settingOpsecEnabled, false) }
+		agent.PhaseAgentsEnabled = func() bool { return m.pg.GetBool(settingPhaseAgentsEnabled, true) }
 		agent.PromptOverride = func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
 			if err != nil || a == nil {
@@ -270,8 +317,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
+		// 绑定任务的对话使用该任务真实的 ExplorationStore,任务域工具不再因
+		// task-less 注册表而报“需要任务上下文”。
+		agent.TaskRunTools = s.chatTaskTools
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
+		s.seedNdayTools()          // Nday 检索/运行工具 seed + 默认绑定 worker/planner/pentest/auto
+		s.seedNdayRunAskRule()     // nday_run_poc 默认人工审批(一次性)
+		s.seedCtfSkills()          // 内置 CTF 技能默认启用给 auto/worker/planner/pentest/mainagent
+		if err := s.seedPhaseAgents(); err != nil {
+			log.Printf("[phase] 阶段 agent 播种失败: %v", err)
+		}
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -326,6 +382,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 func (s *Server) Close() {
 	if s != nil {
 		s.proxyPoolWG.Wait()
+		s.ndayWG.Wait()
+		s.ndayOnce.Do(func() {
+			if s.nday != nil {
+				_ = s.nday.Close()
+				s.nday = nil
+			}
+		})
 	}
 }
 
@@ -807,10 +870,31 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/settings/basic-auth", s.getBasicAuthSettings)
 	mux.HandleFunc("PUT /api/settings/basic-auth", s.saveBasicAuthSettings)
+	mux.HandleFunc("GET /api/settings/search-engines", s.getSearchEngines)
+	mux.HandleFunc("PUT /api/settings/search-engines", s.putSearchEngines)
+	mux.HandleFunc("POST /api/settings/search-engines/{engine}/test", s.testSearchEngine)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/version", s.version)
+	// Local pentest-tools sidecar proxy (JWT-protected by the /api/ wrapper).
+	mux.Handle("/api/pentest-tools/", s.pentestToolsProxy())
 	mux.HandleFunc("GET /api/stats", s.stats)
+	mux.HandleFunc("GET /api/nday/settings", s.ndayGetSettings)
+	mux.HandleFunc("PUT /api/nday/settings", s.ndaySaveSettings)
+	mux.HandleFunc("GET /api/nday/status", s.ndayGetStatus)
+	mux.HandleFunc("POST /api/nday/reindex", s.ndayReindex)
+	mux.HandleFunc("GET /api/nday/search", s.ndaySearch)
+	mux.HandleFunc("GET /api/nday/facets", s.ndayFacets)
+	mux.HandleFunc("GET /api/nday/docs/{id}", s.ndayGetDoc)
+	mux.HandleFunc("GET /api/nday/docs/{id}/asset", s.ndayGetAsset)
+	mux.HandleFunc("POST /api/nday/docs/{id}/generate-poc", s.ndayGeneratePoc)
+	mux.HandleFunc("GET /api/nday/generations/{id}", s.ndayGetGeneration)
+	mux.HandleFunc("GET /api/nday/pocs", s.ndayListPocs)
+	mux.HandleFunc("GET /api/nday/pocs/{id}", s.ndayGetPoc)
+	mux.HandleFunc("PUT /api/nday/pocs/{id}", s.ndayUpdatePoc)
+	mux.HandleFunc("POST /api/nday/pocs/{id}/validate", s.ndayValidatePoc)
+	mux.HandleFunc("POST /api/nday/pocs/{id}/run", s.ndayRunPoc)
+	mux.HandleFunc("GET /api/nday/runs", s.ndayListRuns)
 	mux.HandleFunc("GET /api/system/metrics", s.systemMetrics)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
@@ -877,6 +961,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
 	mux.HandleFunc("DELETE /api/tasks/{id}/assets/{assetID}", s.detachTaskAsset)
 	mux.HandleFunc("GET /api/tasks/{id}/intent-assets", s.taskIntentAssets)
+	mux.HandleFunc("GET /api/tasks/{id}/asset-context", s.getTaskAssetContext)
+	mux.HandleFunc("PATCH /api/tasks/{id}/asset-context", s.patchTaskAssetContext)
 
 	// 工作空间文件管理器（针对 workDir）
 	mux.HandleFunc("GET /api/tasks/{id}/files", s.taskFilesList)
@@ -920,8 +1006,44 @@ func (s *Server) Handler() http.Handler {
 	// asset system
 	mux.HandleFunc("GET /api/assets", s.listAssets)
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
+	mux.HandleFunc("GET /api/assets/tree", s.assetTree)
+	mux.HandleFunc("GET /api/assets/{id}", s.getAsset)
+	mux.HandleFunc("POST /api/assets/auto-classify", s.startAssetAutoClassify)
+	mux.HandleFunc("GET /api/assets/{id}/360", s.getAsset360)
+	mux.HandleFunc("GET /api/assets/{id}/status", s.getAssetStatus)
+	mux.HandleFunc("PUT /api/assets/{id}/status", s.putAssetStatus)
+	mux.HandleFunc("PATCH /api/assets/{id}/status", s.putAssetStatus)
+	mux.HandleFunc("GET /api/assets/{id}/status/events", s.listAssetStatusEvents)
+	mux.HandleFunc("GET /api/assets/{id}/categories", s.listAssetCategoriesForAsset)
+	mux.HandleFunc("POST /api/assets/{id}/categories", s.setAssetCategoriesForAsset)
+	mux.HandleFunc("DELETE /api/assets/{id}/categories", s.clearAssetCategoriesForAsset)
+	mux.HandleFunc("GET /api/assets/{id}/dns", s.listAssetDNS)
+	mux.HandleFunc("GET /api/assets/{id}/tls", s.listAssetTLS)
+	mux.HandleFunc("GET /api/asset-categories", s.listAssetCategories)
+	mux.HandleFunc("POST /api/asset-categories", s.createAssetCategory)
+	mux.HandleFunc("GET /api/access-paths", s.listAccessPaths)
+	mux.HandleFunc("PATCH /api/access-paths/{id}/status", s.updateAccessPathStatus)
+	mux.HandleFunc("GET /api/asset-credentials", s.listAssetCredentials)
+	mux.HandleFunc("POST /api/asset-credentials/{id}/usages", s.recordCredentialUsage)
+	mux.HandleFunc("GET /api/asset-privileges", s.listAssetPrivileges)
+	mux.HandleFunc("GET /api/asset-footholds", s.listAssetFootholds)
+	mux.HandleFunc("GET /api/attack-steps", s.listAttackSteps)
+	mux.HandleFunc("GET /api/network/options", s.networkOptions)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
+	mux.HandleFunc("POST /api/assets/probe", s.startAssetProbe)
+	mux.HandleFunc("GET /api/assets/probe", s.getAssetProbe)
+	mux.HandleFunc("PATCH /api/assets/{id}", s.patchAssetAnnotation)
 	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
+	mux.HandleFunc("POST /api/asset-imports/engines/{engine}/search", s.importEngineSearch)
+	mux.HandleFunc("POST /api/asset-imports/file/parse", s.importFileParse)
+	mux.HandleFunc("POST /api/asset-imports/import", s.importCommit)
+	mux.HandleFunc("GET /api/asset-imports/batches", s.importBatches)
+	mux.HandleFunc("DELETE /api/asset-imports/batches/{batch_key}", s.importBatchRollback)
+
+	// recon workbench（侦察工作台情报库）
+	mux.HandleFunc("GET /api/recon/targets", s.reconTargets)
+	mux.HandleFunc("GET /api/recon/records", s.reconRecords)
+	mux.HandleFunc("DELETE /api/recon/records/{job_id}", s.reconRecordDelete)
 
 	// company system
 	mux.HandleFunc("GET /api/companies", s.listCompanies)
@@ -949,6 +1071,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
 	s.registerFindingTraffic(mux)
 	s.registerRepeater(mux)
+	s.registerFuzzer(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
@@ -956,6 +1079,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
+	mux.HandleFunc("GET /api/exploration/findings/ids", s.findingIDs)
+	mux.HandleFunc("PATCH /api/exploration/findings/batch", s.batchPatchFindings)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
@@ -981,6 +1106,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/traffic/all", s.deleteAllTraffic)
 	mux.HandleFunc("GET /api/traffic/exchange", s.getTrafficExchange)
 	mux.HandleFunc("GET /api/traffic/blob", s.getTrafficBlob)
+	// HTTP 拦截（Burp 式）：状态/规则、挂起队列、决策、SSE 推送、CA 下载与安装。
+	mux.HandleFunc("GET /api/traffic/intercept", s.httpInterceptState)
+	mux.HandleFunc("PUT /api/traffic/intercept", s.httpInterceptState)
+	mux.HandleFunc("GET /api/traffic/intercept/pending", s.httpInterceptPending)
+	mux.HandleFunc("GET /api/traffic/intercept/pending/stream", s.httpInterceptPendingStream)
+	mux.HandleFunc("POST /api/traffic/intercept/pending/{id}/decide", s.httpInterceptDecide)
+	mux.HandleFunc("GET /api/traffic/ca.pem", s.trafficCADownload)
+	mux.HandleFunc("POST /api/traffic/ca/install", s.trafficCAInstall)
 	mux.HandleFunc("GET /api/commands", s.pgListCommands)
 	mux.HandleFunc("GET /api/commands/stats", s.pgToolStats) // 按工具聚合调用次数
 	mux.HandleFunc("GET /api/llm/records", s.pgListLLMRecords)
@@ -1029,6 +1162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/proxy-pool/{id}/activate", s.activateProxyPool)
 	mux.HandleFunc("POST /api/tasks/{id}/proxy/test", s.testTaskProxy)
 	mux.HandleFunc("GET /api/report", s.getReport)
+	mux.HandleFunc("POST /api/tasks/{id}/report/generate", s.postGenerateTaskReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // 方式1 文件上传:落到会话/任务工作目录 uploads/
@@ -1044,6 +1178,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/delete/batch", s.pgDeleteConversationsBatch)
 	mux.HandleFunc("PATCH /api/conversations/{id}", s.pgRenameConversation)
 	mux.HandleFunc("PATCH /api/conversations/{id}/profile", s.pgUpdateConversation)
+	mux.HandleFunc("PATCH /api/conversations/{id}/task", s.pgSetConversationTask)
 	mux.HandleFunc("DELETE /api/conversations/{id}", s.pgDeleteConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
@@ -1080,12 +1215,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.pgDeleteCustomTool)
 	mux.HandleFunc("POST /api/settings/python/detect", s.pgDetectPython)
 	mux.HandleFunc("POST /api/tools/{key}/reset", s.pgResetTool)
+	// 桌面版增量(desktop_extras.go):运行环境依赖探测
+	mux.HandleFunc("GET /api/desktop/env", s.desktopEnv)
 	// MCP CRUD
 	mux.HandleFunc("GET /api/mcp", s.pgListMCP)
 	mux.HandleFunc("POST /api/mcp", s.pgSaveMCP)
 	mux.HandleFunc("DELETE /api/mcp/{id}", s.pgDeleteMCP)
 	mux.HandleFunc("GET /api/mcp/{id}/tools", s.pgMCPTools)
-	// MCP 服务端(ARTEX 对外暴露的 /mcp)：开关、访问令牌、调用审计
+	// MCP 服务端(CTF-PENTEST 对外暴露的 /mcp)：开关、访问令牌、调用审计
 	mux.HandleFunc("GET /api/mcp-server/settings", s.getMCPServerSettings)
 	mux.HandleFunc("PUT /api/mcp-server/settings", s.putMCPServerSettings)
 	mux.HandleFunc("GET /api/mcp-server/tokens", s.listMCPServerTokens)
@@ -1128,6 +1265,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/retry-policy", s.pgGetLLMRetryPolicy)
 	mux.HandleFunc("POST /api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
 	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
+	mux.HandleFunc("GET /api/llm/inflight", s.pgLLMInflight)
 	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
 
@@ -1171,7 +1309,14 @@ func (s *Server) Handler() http.Handler {
 	top := http.NewServeMux()
 	top.HandleFunc(mcpEndpointPath, s.serveMCP)
 	top.Handle("/", s.requireBasicAuth(root))
-	return top
+	// 诊断用请求日志(拉回对话/分级调整 Failed to fetch 排查):非 GET 请求逐条落
+	// server_logs,能直接回答「请求是否抵达 server、状态码多少」。
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			log.Printf("[req] %s %s", r.Method, r.URL.Path)
+		}
+		top.ServeHTTP(w, r)
+	})
 }
 
 // --- handlers ---
@@ -2489,7 +2634,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	stage, err := os.MkdirTemp("", "artex-finding-export-")
+	stage, err := os.MkdirTemp("", "ctf-pentest-finding-export-")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -2618,7 +2763,9 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 // sync. Returns the updated finding DTO.
 func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
+	log.Printf("[finding-patch] enter id=%d", id)
 	if id <= 0 {
+		log.Printf("[finding-patch] reject bad id")
 		writeErr(w, 400, "bad finding id")
 		return
 	}
@@ -2629,10 +2776,12 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		VulnClass *string `json:"vulnclass"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		log.Printf("[finding-patch] id=%d decode error: %v", id, err)
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
 	if body.Status == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
+		log.Printf("[finding-patch] id=%d nothing to update", id)
 		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass")
 		return
 	}
@@ -2664,13 +2813,16 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := s.m.pg.SetFindingSeverity(id, *body.Severity)
 		if err != nil {
+			log.Printf("[finding-patch] id=%d severity error: %v", id, err)
 			writeErr(w, 500, err.Error())
 			return
 		}
 		if n == 0 {
+			log.Printf("[finding-patch] id=%d severity: finding not found", id)
 			writeErr(w, 404, "finding not found")
 			return
 		}
+		log.Printf("[finding-patch] id=%d severity -> %s ok", id, *body.Severity)
 	}
 	if body.Name != nil {
 		n, err := s.m.pg.SetFindingName(id, strings.TrimSpace(*body.Name))
@@ -4492,8 +4644,50 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 	}
 }
 
+// getReport 任务报告三态：存储 done → 返回内容；generating → JSON 状态；
+// 无记录/failed → 现算模板回退（旧任务/运行中任务保持可用）。
+// download=1 时加 attachment 头（文件名 渗透测试报告-<任务>-<时间>.md）。
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	taskQ := r.URL.Query().Get("task")
+	download := r.URL.Query().Get("download") == "1"
+
+	if n, err := strconv.ParseInt(strings.TrimSpace(taskQ), 10, 64); err == nil {
+		pt, err := s.m.pg.GetTask(n)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if pt == nil {
+			writeErr(w, 404, "task not found")
+			return
+		}
+		filename := report.TaskReportFilename(pt.Name, time.Now())
+		if rep, err := s.m.pg.GetTaskReport(n); err == nil && rep != nil {
+			switch {
+			case rep.Status == "generating":
+				writeJSON(w, 200, map[string]any{"status": "generating"})
+				return
+			case rep.Status == "done" && strings.TrimSpace(rep.Content) != "":
+				s.serveTaskReportMarkdown(w, download, filename, rep.Content)
+				return
+			}
+		}
+		// 回退：现算模板（不含 LLM 摘要），旧任务/failed 重试前保持可用。
+		findings, cov, intel := s.assembleTaskReportFacts(n, pt.ExplorationID)
+		md := report.TaskReportMarkdown(report.TaskReportInput{
+			TaskName: pt.Name, Category: pt.CategoryName, Goal: pt.Goal,
+			Status: pt.Status, CreatedAt: pt.CreatedAt,
+			CompletedAt: unixTime(pt.CompletedAt), FirstRunAt: unixTime(pt.FirstRunAt),
+			RunSeconds: pt.ActiveRunSeconds, StopReason: pt.StopReason,
+			Findings: findings, Coverage: cov, Intelligence: intel,
+			GeneratedAt: time.Now(),
+		})
+		s.serveTaskReportMarkdown(w, download, filename, md)
+		return
+	}
+
+	// 非数字 task 参数（如 active）：沿用旧的内存任务现算路径。
+	t := s.m.ResolveTask(taskQ)
 	if t == nil {
 		writeErr(w, 404, "no active task")
 		return
@@ -4548,7 +4742,7 @@ func cors(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
 		w.Header().Add("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(204)

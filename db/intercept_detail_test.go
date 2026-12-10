@@ -20,7 +20,7 @@ func TestInterceptDetails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=?1`, id) })
 		return id
 	}
 	t.Run("legacy and lazy payload", func(t *testing.T) {
@@ -73,7 +73,7 @@ func TestInterceptDetails(t *testing.T) {
 		if got.Audit.Output != "" || got.DecisionSource != "manual" {
 			t.Fatalf("manual decision source or cross-run result wrong: %+v", got)
 		}
-		if _, err := d.Exec(`UPDATE intercept_pending SET decision_source='' WHERE id=$1`, id); err != nil {
+		if _, err := d.Exec(`UPDATE intercept_pending SET decision_source='' WHERE id=?1`, id); err != nil {
 			t.Fatal(err)
 		}
 		fallback, err := d.GetInterceptDetail(id)
@@ -122,25 +122,66 @@ func TestInterceptDetails(t *testing.T) {
 	t.Run("archive compatibility", func(t *testing.T) {
 		for _, legacy := range []bool{true, false} {
 			id := create(t, &InterceptAudit{InitialAction: "ask", ExecutionStatus: "not_started"})
-			var raw []byte
-			if err := d.QueryRow(`SELECT row_to_json(ip) FROM intercept_pending ip WHERE id=$1`, id).Scan(&raw); err != nil {
+			// JSONB 列(audit/tool_input)必须保留原始 JSON 字节,不能经 string
+			// 再编码(会变成 JSON 字符串双层编码)。
+			// JSON 列(audit/tool_input)以 BLOB 读出保留原始 JSON 字节,
+			// 避免 TEXT→string 再编码造成 JSON 字符串双层编码
+			// (上游 PG json_agg 对 jsonb 列即保持原始结构)。
+			rowsArc, err := d.Query(`SELECT *, CAST(audit AS BLOB) AS __audit_b, CAST(tool_input AS BLOB) AS __tool_input_b FROM intercept_pending WHERE id=?1`, id)
+			if err != nil {
 				t.Fatal(err)
 			}
-			var row map[string]any
-			if err := json.Unmarshal(raw, &row); err != nil {
+			cols, _ := rowsArc.Columns()
+			if !rowsArc.Next() {
+				t.Fatal("no intercept row")
+			}
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rowsArc.Scan(ptrs...); err != nil {
 				t.Fatal(err)
 			}
+			rowsArc.Close()
+			row := map[string]json.RawMessage{}
+			for i, c := range cols {
+				var raw json.RawMessage
+				switch v := vals[i].(type) {
+				case []byte:
+					raw = json.RawMessage(v)
+				case string:
+					b, _ := json.Marshal(v)
+					raw = json.RawMessage(b)
+				case nil:
+					raw = json.RawMessage("null")
+				default:
+					b, _ := json.Marshal(v)
+					raw = json.RawMessage(b)
+				}
+				if c == "__audit_b" {
+					row["audit"] = raw
+					continue
+				}
+				if c == "__tool_input_b" {
+					row["tool_input"] = raw
+					continue
+				}
+				row[c] = raw
+			}
+			delete(row, "__audit_b")
+			delete(row, "__tool_input_b")
 			if legacy {
 				delete(row, "audit")
 				delete(row, "decision_source")
 			}
-			archived, _ := json.Marshal([]map[string]any{row})
+			archived, _ := json.Marshal([]map[string]json.RawMessage{row})
 			tx, err := d.Begin()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
-			if _, err := tx.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id); err != nil {
+			if _, err := tx.Exec(`DELETE FROM intercept_pending WHERE id=?1`, id); err != nil {
 				t.Fatal(err)
 			}
 			if err := restoreInterceptRows(tx, archived); err != nil {
@@ -148,9 +189,10 @@ func TestInterceptDetails(t *testing.T) {
 			}
 			var status, source string
 			var auditJSON []byte
-			if err := tx.QueryRow(`SELECT status, decision_source, audit FROM intercept_pending WHERE id=$1`, id).Scan(&status, &source, &auditJSON); err != nil {
+			if err := tx.QueryRow(`SELECT status, decision_source, audit FROM intercept_pending WHERE id=?1`, id).Scan(&status, &source, &auditJSON); err != nil {
 				t.Fatal(err)
 			}
+			t.Logf("[restore-debug] id=%d legacy=%v audit=%q len=%d", id, legacy, string(auditJSON), len(auditJSON))
 			if status != "timeout" || source != "model" {
 				t.Fatalf("restored %s/%s", status, source)
 			}

@@ -15,12 +15,12 @@ func TestFilteredFindingStatsMatchesList(t *testing.T) {
 	if _, err := d.SetFindingStatus(ids[0], FindingResolved); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET name='needle' WHERE id=$1`, ids[1]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET name='needle' WHERE id=?1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
 	asset := seedTreeAsset(t, d, "root_domain", map[string]any{"domain": "issue125.example", "root_domain": "issue125.example"})
-	t.Cleanup(func() { d.Exec(`DELETE FROM assets WHERE id=$1`, asset) })
-	if _, err := d.Exec(`UPDATE findings SET asset_ids=$2::jsonb WHERE id=$1`, ids[1], fmt.Sprintf("[%d]", asset)); err != nil {
+	t.Cleanup(func() { d.Exec(`DELETE FROM assets WHERE id=?1`, asset) })
+	if _, err := d.Exec(`UPDATE findings SET asset_ids=?2 WHERE id=?1`, ids[1], fmt.Sprintf("[%d]", asset)); err != nil {
 		t.Fatal(err)
 	}
 	base := FindingFilter{TaskID: fmt.Sprint(task.ID)}

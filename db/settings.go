@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"sort"
+	"strconv"
 )
 
 // Settings is a tiny key-value store for global app config the UI toggles at
@@ -11,7 +12,7 @@ import (
 
 // GetSetting returns the stored value and ok=false when the key is unset.
 func (d *DB) GetSetting(key string) (value string, ok bool, err error) {
-	err = d.QueryRow(`SELECT value FROM settings WHERE key=$1`, key).Scan(&value)
+	err = d.QueryRow(`SELECT value FROM settings WHERE key=?1`, key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}
@@ -29,7 +30,7 @@ func (d *DB) SetSetting(key, value string) error {
 // SetSettingContext upserts a setting and respects cancellation or a deadline.
 func (d *DB) SetSettingContext(ctx context.Context, key, value string) error {
 	_, err := d.ExecContext(ctx, `
-INSERT INTO settings(key, value) VALUES ($1, $2)
+INSERT INTO settings(key, value) VALUES (?1, ?2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value)
 	return err
 }
@@ -52,12 +53,55 @@ func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) er
 	sort.Strings(keys)
 	for _, key := range keys {
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO settings(key, value) VALUES ($1, $2)
+INSERT INTO settings(key, value) VALUES (?1, ?2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, values[key]); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// taskCleanupApprovalKey scopes the one-shot cleanup approval to one task.
+func taskCleanupApprovalKey(taskID int64) string {
+	return "task_cleanup_approved:" + strconv.FormatInt(taskID, 10)
+}
+
+// SetTaskCleanupApproved grants/revokes the next cleanup intent of a task. The
+// approval is consumed atomically by ConsumeTaskCleanupApproved.
+func (d *DB) SetTaskCleanupApproved(taskID int64, approved bool) error {
+	if taskID <= 0 {
+		return nil
+	}
+	return d.SetSetting(taskCleanupApprovalKey(taskID), strconv.FormatBool(approved))
+}
+
+// ConsumeTaskCleanupApproved reads and deletes the task's approval in one
+// transaction, so two concurrent cleanup intents cannot both pass the gate.
+func (d *DB) ConsumeTaskCleanupApproved(taskID int64) (bool, error) {
+	if taskID <= 0 {
+		return false, nil
+	}
+	key := taskCleanupApprovalKey(taskID)
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var value string
+	err = tx.QueryRow(`SELECT value FROM settings WHERE key=?1`, key).Scan(&value)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM settings WHERE key=?1`, key); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return value == "true" || value == "1", nil
 }
 
 // InsertSettingIfAbsent 只在 key 尚未存在时写入，已存在则原样保留并返回 inserted=false。
@@ -66,7 +110,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key
 // 已有的值也不会被 ON CONFLICT DO UPDATE 顺手覆盖掉。
 func (d *DB) InsertSettingIfAbsent(key, value string) (inserted bool, err error) {
 	res, err := d.Exec(`
-INSERT INTO settings(key, value) VALUES ($1, $2)
+INSERT INTO settings(key, value) VALUES (?1, ?2)
 ON CONFLICT (key) DO NOTHING`, key, value)
 	if err != nil {
 		return false, err

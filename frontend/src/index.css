@@ -1,0 +1,104 @@
+@import '@xyflow/react/dist/style.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+}
+
+.dark body {
+  @apply bg-slate-950 text-slate-100;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.4) transparent;
+}
+
+/* 表单输入统一基类 */
+@layer components {
+  .input {
+    @apply w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800;
+  }
+}
+
+/* Markdown 输出样式(自 CTF-NET-Pentest 移植,轻量覆盖常见块级/行内元素) */
+.markdown-body h1 { font-size: 1.4em; font-weight: 700; margin: 0.5em 0; }
+.markdown-body h2 { font-size: 1.2em; font-weight: 600; margin: 0.5em 0; }
+.markdown-body h3 { font-size: 1.1em; font-weight: 600; margin: 0.4em 0; }
+.markdown-body h4 { font-weight: 600; margin: 0.3em 0; }
+.markdown-body h5 { font-weight: 600; margin: 0.25em 0; font-size: 1em; }
+.markdown-body h6 { font-weight: 600; margin: 0.25em 0; font-size: 0.9em; color: #64748b; }
+.markdown-body table {
+  border-collapse: collapse;
+  margin: 0.5em 0;
+  font-size: 0.92em;
+  max-width: 100%;
+  display: block;
+  overflow-x: auto;
+}
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid rgb(148 163 184 / 0.35);
+  padding: 4px 10px;
+  text-align: left;
+  white-space: normal;
+}
+.markdown-body th { background: rgb(148 163 184 / 0.15); font-weight: 600; }
+.markdown-body tr:nth-child(even) td { background: rgb(148 163 184 / 0.06); }
+.markdown-body p { margin: 0.4em 0; }
+.markdown-body ul { list-style: disc; padding-left: 1.5em; margin: 0.4em 0; }
+.markdown-body ol { list-style: decimal; padding-left: 1.5em; margin: 0.4em 0; }
+.markdown-body blockquote {
+  border-left: 3px solid #10b981;
+  padding-left: 0.8em;
+  opacity: 0.85;
+  margin: 0.4em 0;
+}
+.markdown-body hr { border: none; border-top: 1px solid rgb(148 163 184 / 0.3); margin: 0.8em 0; }
+.markdown-body code {
+  background: rgb(16 185 129 / 0.12);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+.markdown-body pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 0.8em;
+  border-radius: 8px;
+  overflow: auto;
+  margin: 0.5em 0;
+}
+.markdown-body pre code { background: transparent; padding: 0; color: inherit; }
+.markdown-body a { color: #10b981; text-decoration: underline; }
+.markdown-body strong { font-weight: 700; }
+.markdown-body .md-img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid rgb(148 163 184 / 0.25);
+  margin: 0.4em 0;
+  display: block;
+}
+.markdown-body .md-img-loading,
+.markdown-body .md-img-fail {
+  display: inline-block;
+  font-size: 0.85em;
+  padding: 0.2em 0.6em;
+  border-radius: 6px;
+  margin: 0.3em 0;
+  background: rgb(148 163 184 / 0.12);
+  color: #64748b;
+}
+.markdown-body .md-img-fail { color: #dc2626; }

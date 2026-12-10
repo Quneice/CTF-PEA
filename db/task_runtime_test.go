@@ -8,7 +8,7 @@ import (
 func TestTaskRunSegmentLifecycle(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 
@@ -28,7 +28,7 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 	if active != 0 {
 		t.Fatalf("new task active seconds=%d, want 0", active)
 	}
-	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=now()-interval '3 seconds' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=datetime('now','-3 seconds') WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -46,7 +46,7 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 	if _, _, err := d.StartTaskRunSegment(task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=now()-interval '3 seconds' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=datetime('now','-3 seconds') WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	active, started, err = d.SetPausedRuntime(task.ID, true)
@@ -73,7 +73,7 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 	} else if started == nil {
 		t.Fatal("resume did not open a segment")
 	}
-	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=now()-interval '3 seconds' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=datetime('now','-3 seconds') WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	active, started, err = d.FinalizeTaskRunSegment(task.ID)
@@ -90,7 +90,7 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 	} else if started == nil {
 		t.Fatal("terminal status setup did not open a segment")
 	}
-	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=now()-interval '3 seconds' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=datetime('now','-3 seconds') WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	beforeTerminal := active
@@ -110,7 +110,7 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 	} else if started == nil {
 		t.Fatal("guarded terminal setup did not open a segment")
 	}
-	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=now()-interval '3 seconds' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET run_segment_started_at=datetime('now','-3 seconds') WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	beforeGuarded := active
@@ -141,7 +141,7 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 func TestClearOpenTaskRunSegmentsPreservesAccumulatedRuntime(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 
@@ -150,7 +150,7 @@ func TestClearOpenTaskRunSegmentsPreservesAccumulatedRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
-	if _, err := d.Exec(`UPDATE tasks SET active_run_seconds=17, run_segment_started_at=now()-interval '1 hour' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET active_run_seconds=17, run_segment_started_at=datetime('now','-1 hour') WHERE id=?1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -163,7 +163,7 @@ func TestClearOpenTaskRunSegmentsPreservesAccumulatedRuntime(t *testing.T) {
 	}
 	var active int64
 	var started sql.NullTime
-	if err := d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, task.ID).Scan(&active, &started); err != nil {
+	if err := d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=?1`, task.ID).Scan(&active, &started); err != nil {
 		t.Fatal(err)
 	}
 	if active != 17 || started.Valid {

@@ -83,14 +83,14 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	var title string
 	var snapshot []byte
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), '未分类'),
-	jsonb_build_object('finding', to_jsonb(f),
-	 'assets', COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM assets a WHERE f.asset_ids @> to_jsonb(ARRAY[a.id])), '[]'::jsonb),
-	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb))
-	FROM findings f WHERE f.id=$1 FOR UPDATE OF f`, findingID).Scan(&title, &snapshot)
+	json_object('finding', json_object('id',f.id,'task_id',f.task_id,'node_id',f.node_id,'vulnclass',f.vulnclass,'name',f.name,'severity',f.severity,'summary',f.summary,'evidence',f.evidence,'worker',f.worker,'asset_ids',f.asset_ids,'endpoint',f.endpoint,'parameter',f.parameter,'confidence',f.confidence,'evidence_type',f.evidence_type,'status',f.status,'report',f.report,'report_conversation_id',f.report_conversation_id,'evidence_version',f.evidence_version,'report_evidence_version',f.report_evidence_version,'created_at',f.created_at),
+	 'assets', COALESCE((SELECT json_group_array(json_object('id',a.id,'type',a.type,'company_id',a.company_id,'company_source',a.company_source,'task_ids',a.task_ids,'domain',a.domain,'root_domain',a.root_domain,'ip',a.ip,'c_segment',a.c_segment,'port',a.port,'icp',a.icp,'bound_domains',a.bound_domains,'open_ports',a.open_ports,'record_type',a.record_type,'record_value',a.record_value,'bundle_id',a.bundle_id,'app_name',a.app_name,'category',a.category,'app_description',a.app_description,'app_icp',a.app_icp,'url',a.url,'service_type',a.service_type,'service_name',a.service_name,'favicon_mmh3',a.favicon_mmh3,'status_code',a.status_code,'content_length',a.content_length,'page_title',a.page_title,'technologies',a.technologies,'auth',a.auth,'method',a.method,'params',a.params,'extra',a.extra,'created_at',a.created_at,'last_seen',a.last_seen,'updated_at',a.updated_at)) FROM assets a WHERE EXISTS(SELECT 1 FROM json_each(f.asset_ids) je WHERE je.value=a.id)), json_array()),
+	 'constraints', COALESCE((SELECT json_group_array(json_object('id',c.id,'exploration_id',c.exploration_id,'kind',c.kind,'text',c.text,'origin',c.origin,'created_at',c.created_at,'updated_at',c.updated_at)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), json_array()))
+	FROM findings f WHERE f.id=?1`, findingID).Scan(&title, &snapshot)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	r, err := scanRetest(tx.QueryRowContext(ctx, `SELECT `+retestCols+` FROM finding_retests WHERE finding_id=$1 AND status IN ('pending','running')`, findingID))
+	r, err := scanRetest(tx.QueryRowContext(ctx, `SELECT `+retestCols+` FROM finding_retests WHERE finding_id=?1 AND status IN ('pending','running')`, findingID))
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -101,18 +101,18 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	if runes := []rune(title); len(runes) > 100 {
 		title = string(runes[:100])
 	}
-	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title) VALUES ($1,$2) RETURNING `+convCols,
+	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title) VALUES (?1,?2) RETURNING `+convCols,
 		FindingRetestAgentKey, fmt.Sprintf("复测 #%d · %s", findingID, title)))
 	if err != nil {
 		return nil, nil, false, err
 	}
-	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot) VALUES ($1,$2,$3,$4) RETURNING `+retestCols,
+	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot) VALUES (?1,?2,?3,?4) RETURNING `+retestCols,
 		findingID, c.ID, strings.TrimSpace(notes), snapshot))
 	if err != nil {
 		return nil, nil, false, err
 	}
 	msg := r.InitialMessage()
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail) VALUES ($1,$2,'user',$3,$4)`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail) VALUES (?1,?2,'user',?3,?4)`,
 		c.ID, FindingRetestAgentKey, fmt.Sprintf("请复测漏洞 #%d", findingID), msg)
 	if err != nil {
 		return nil, nil, false, err
@@ -132,7 +132,7 @@ func (r *FindingRetest) InitialMessage() string {
 }
 
 func (d *DB) ListFindingRetests(findingID int64) ([]*FindingRetest, error) {
-	rows, err := d.Query(`SELECT `+retestCols+` FROM finding_retests WHERE finding_id=$1 ORDER BY id DESC`, findingID)
+	rows, err := d.Query(`SELECT `+retestCols+` FROM finding_retests WHERE finding_id=?1 ORDER BY id DESC`, findingID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +149,11 @@ func (d *DB) ListFindingRetests(findingID int64) ([]*FindingRetest, error) {
 }
 
 func (d *DB) FindingRetestForConversation(ctx context.Context, conversationID int64) (*FindingRetest, error) {
-	r, err := scanRetest(d.QueryRowContext(ctx, `SELECT `+retestCols+` FROM finding_retests WHERE conversation_id=$1`, conversationID))
+	r, err := scanRetest(d.QueryRowContext(ctx, `SELECT `+retestCols+` FROM finding_retests WHERE conversation_id=?1`, conversationID))
 	if err != nil || r == nil {
 		return r, err
 	}
-	err = d.QueryRowContext(ctx, `SELECT snapshot FROM finding_retests WHERE id=$1`, r.ID).Scan(&r.Snapshot)
+	err = d.QueryRowContext(ctx, `SELECT snapshot FROM finding_retests WHERE id=?1`, r.ID).Scan(&r.Snapshot)
 	return r, err
 }
 
@@ -164,13 +164,13 @@ func (d *DB) FindingRetestForConversation(ctx context.Context, conversationID in
 // every later 发起复测 is deduped against a run that is not happening, with only
 // a process restart (RecoverFindingRetests) able to clear it.
 func (d *DB) FailPendingRetestForConversation(conversationID int64, reason string) error {
-	_, err := d.Exec(`UPDATE finding_retests SET status='failed', error=$2, finished_at=now()
-		WHERE conversation_id=$1 AND status IN ('pending','running')`, conversationID, reason)
+	_, err := d.Exec(`UPDATE finding_retests SET status='failed', error=?2, finished_at=now()
+		WHERE conversation_id=?1 AND status IN ('pending','running')`, conversationID, reason)
 	return err
 }
 
 func (d *DB) StartFindingRetest(ctx context.Context, id int64) (bool, error) {
-	res, err := d.ExecContext(ctx, `UPDATE finding_retests SET status='running', started_at=now() WHERE id=$1 AND status='pending'`, id)
+	res, err := d.ExecContext(ctx, `UPDATE finding_retests SET status='running', started_at=now() WHERE id=?1 AND status='pending'`, id)
 	if err != nil {
 		return false, err
 	}
@@ -191,8 +191,8 @@ func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64
 	if len(summary) > 16000 || len(evidence) > 128000 {
 		return errors.New("复测结论过长（summary ≤ 16KB，evidence ≤ 128KB）")
 	}
-	res, err := d.ExecContext(ctx, `UPDATE finding_retests SET verdict=$2,summary=$3,evidence=$4
-	WHERE conversation_id=$1 AND status='running' AND (verdict='' OR (verdict=$2 AND summary=$3 AND evidence=$4))`, conversationID, verdict, summary, evidence)
+	res, err := d.ExecContext(ctx, `UPDATE finding_retests SET verdict=?2,summary=?3,evidence=?4
+	WHERE conversation_id=?1 AND status='running' AND (verdict='' OR (verdict=?2 AND summary=?3 AND evidence=?4))`, conversationID, verdict, summary, evidence)
 	if err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	defer tx.Rollback()
 	// Lock the finding before the retest, matching creation and cascading deletion.
 	var findingID int64
-	err = tx.QueryRow(`SELECT f.id FROM findings f WHERE f.id=(SELECT finding_id FROM finding_retests WHERE id=$1) FOR UPDATE OF f`, id).Scan(&findingID)
+	err = tx.QueryRow(`SELECT f.id FROM findings f WHERE f.id=(SELECT finding_id FROM finding_retests WHERE id=?1)`, id).Scan(&findingID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // Finding/retest already deleted.
 	}
@@ -227,9 +227,9 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	}
 	var finalStatus, verdict string
 	err = tx.QueryRow(`UPDATE finding_retests SET
-	status=CASE WHEN $2='completed' AND verdict='' THEN 'failed' ELSE $2 END,
-	error=CASE WHEN $2='completed' AND verdict='' THEN 'Agent 未保存复测结论，请查看会话后重新复测' ELSE $3 END,
-	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict`, id, status, reason).Scan(&finalStatus, &verdict)
+	status=CASE WHEN ?2='completed' AND verdict='' THEN 'failed' ELSE ?2 END,
+	error=CASE WHEN ?2='completed' AND verdict='' THEN 'Agent 未保存复测结论，请查看会话后重新复测' ELSE ?3 END,
+	finished_at=now() WHERE id=?1 AND status IN ('pending','running') RETURNING status,verdict`, id, status, reason).Scan(&finalStatus, &verdict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // A replay must not overwrite a later manual triage decision.
 	}

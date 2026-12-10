@@ -15,7 +15,7 @@ import (
 func TestPoolProfilesOrder(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 
@@ -27,7 +27,7 @@ func TestPoolProfilesOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+		t.Cleanup(func() { d.Exec(`DELETE FROM llm_profiles WHERE id=?1`, id) })
 		return id
 	}
 	lo := mk("t-pool-lo", 1, false, "k1")
@@ -67,7 +67,7 @@ func TestDeleteProfileContextHonorsCancellation(t *testing.T) {
 func TestConfigStores(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 
@@ -76,7 +76,7 @@ func TestConfigStores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, pid)
+	defer d.Exec(`DELETE FROM llm_profiles WHERE id=?1`, pid)
 	if err := d.SetActiveProfile(pid); err != nil {
 		t.Fatal(err)
 	}
@@ -127,8 +127,8 @@ func TestConfigStores(t *testing.T) {
 	if len(pv) < 2 {
 		t.Fatalf("planner catalog want >=2 vars, got %d", len(pv))
 	}
-	d.Exec(`DELETE FROM agent_prompts WHERE agent_id=$1`, ag.ID)
-	d.Exec(`UPDATE agents SET current_prompt_id=NULL WHERE id=$1`, ag.ID)
+	d.Exec(`DELETE FROM agent_prompts WHERE agent_id=?1`, ag.ID)
+	d.Exec(`UPDATE agents SET current_prompt_id=NULL WHERE id=?1`, ag.ID)
 
 	// mcp + skill + visibility (bidirectional via one join)
 	// Clean up any leftover MCP from prior runs to keep this test idempotent.
@@ -141,7 +141,7 @@ func TestConfigStores(t *testing.T) {
 	// filesystem-based, so their visibility is keyed by skill (directory) name in a
 	// dedicated table. Clear any pre-existing MCP visibility rows so the assertions
 	// below isolate on exactly what this test sets.
-	d.Exec(`DELETE FROM agent_visibility WHERE agent_id = $1 AND resource_kind = 'mcp'`, ag.ID)
+	d.Exec(`DELETE FROM agent_visibility WHERE agent_id = ?1 AND resource_kind = 'mcp'`, ag.ID)
 	if err := d.ToggleVisibility(ag.ID, "mcp", mid, true); err != nil {
 		t.Fatal(err)
 	}
@@ -186,14 +186,14 @@ func TestConfigStores(t *testing.T) {
 func TestJevProfileCannotBeActivatedOrAgentBound(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 	id, err := d.SaveProfile(&LLMProfile{Name: "t-jev-only", Format: "jev", Model: "jev-latest", APIKey: "jev-key"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM llm_profiles WHERE id=?1`, id) })
 	if err := d.SetActiveProfile(id); !errors.Is(err, ErrJevProfileJudgeOnly) {
 		t.Fatalf("activate Jev error=%v, want %v", err, ErrJevProfileJudgeOnly)
 	}
@@ -205,7 +205,7 @@ func TestJevProfileCannotBeActivatedOrAgentBound(t *testing.T) {
 func TestJevProfileCannotBeSavedAsDefault(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		t.Fatalf("sqlite open failed (%v)", err)
 	}
 	defer d.Close()
 	if _, err := d.SaveProfile(&LLMProfile{Name: "t-jev-default", Format: "jev", Model: "jev-latest", APIKey: "jev-key", IsDefault: true}); !errors.Is(err, ErrJevProfileJudgeOnly) {

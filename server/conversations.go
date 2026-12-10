@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -13,11 +14,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Quneice/CTF-PEA/agent"
+	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/intercept"
+	"github.com/Quneice/CTF-PEA/sidequestion"
 )
 
 const (
@@ -80,6 +81,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		AgentKey     string `json:"agent_key"`
 		Title        string `json:"title"`
 		LLMProfileID *int64 `json:"llm_profile_id"`
+		TaskID       *int64 `json:"task_id"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
@@ -112,6 +114,16 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.TaskID != nil {
+		if *req.TaskID <= 0 {
+			writeErr(w, 400, "task_id 无效")
+			return
+		}
+		if t, err := pg.GetTask(*req.TaskID); err != nil || t == nil {
+			writeErr(w, 400, "任务不存在")
+			return
+		}
+	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = "新对话"
@@ -120,7 +132,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("标题最多 %d 个字符", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversation(req.AgentKey, title, req.LLMProfileID)
+	c, err := pg.CreateConversationForTask(req.AgentKey, title, req.LLMProfileID, req.TaskID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -154,6 +166,45 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// pgSetConversationTask binds or unbinds the exploration task a conversation
+// runs against. Body {"task_id": <id>} binds; {"task_id": null} clears.
+func (s *Server) pgSetConversationTask(w http.ResponseWriter, r *http.Request) {
+	pg, c, ok := s.convByID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		TaskID json.RawMessage `json:"task_id"`
+	}
+	if !decodeConversationRequest(w, r, &req) {
+		return
+	}
+	raw := strings.TrimSpace(string(req.TaskID))
+	if raw == "" {
+		writeErr(w, 400, `task_id 必填(数字 id 绑定,null 解绑)`)
+		return
+	}
+	var taskID *int64
+	if raw != "null" {
+		var id int64
+		if err := json.Unmarshal(req.TaskID, &id); err != nil || id <= 0 {
+			writeErr(w, 400, "task_id 无效")
+			return
+		}
+		taskID = &id
+	}
+	if err := pg.UpdateConversationTask(c.ID, taskID); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	updated, err := pg.GetConversation(c.ID)
+	if err != nil || updated == nil {
+		writeErr(w, 500, "conversation not found after update")
+		return
+	}
+	writeJSON(w, 200, updated)
 }
 
 // convByID resolves the {id} path value to a conversation (404 if absent).
@@ -581,7 +632,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		manualReview, err := s.isHistoricalFindingReview(c.ID)
 		if err != nil {
 			finishReason = err.Error()
-			_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error=$2 WHERE conversation_id=$1`, c.ID, finishReason)
+			_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error=?2 WHERE conversation_id=?1`, c.ID, finishReason)
 			return
 		}
 		if manualReview {
@@ -602,7 +653,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 					state, reason = "failed", err.Error()
 				}
 			}
-			_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state=$2,error=$3 WHERE conversation_id=$1 AND state='running'`, c.ID, state, reason)
+			_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state=?2,error=?3 WHERE conversation_id=?1 AND state='running'`, c.ID, state, reason)
 		}()
 	}
 	if c.AgentKey == db.FindingRetestAgentKey {
@@ -659,6 +710,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
 		}
 	}
+	// Task-linked conversations run with that task's ExplorationStore so
+	// task-scoped tools (record_fact/report_finding/…) are usable in chat.
+	// TaskID=0 for free conversations; Chat adds the session id on top.
+	runInfo := agent.RunInfo{}
+	if c.TaskID != nil {
+		runInfo.TaskID = *c.TaskID
+	}
+	ctx = agent.WithRunInfo(ctx, runInfo)
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
@@ -929,7 +988,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	defer func() {
 		if r := recover(); r != nil {
 			if item.conversationID > 0 {
-				_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error=$2 WHERE conversation_id=$1`, item.conversationID, fmt.Sprint(r))
+				_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error=?2 WHERE conversation_id=?1`, item.conversationID, fmt.Sprint(r))
 			}
 			log.Printf("[trigger] run for %s panicked: %v", item.agentKey, r)
 		}
@@ -939,13 +998,13 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	var err error
 	if item.conversationID > 0 {
 		c, err = pg.GetConversation(item.conversationID)
-		_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, item.conversationID)
+		_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=?1`, item.conversationID)
 	} else {
 		c, err = pg.CreateConversation(item.agentKey, firstLine(item.title, 60), nil)
 	}
 	if err != nil || c == nil {
 		if item.conversationID > 0 {
-			_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error='整理会话不可用' WHERE conversation_id=$1`, item.conversationID)
+			_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error='整理会话不可用' WHERE conversation_id=?1`, item.conversationID)
 		}
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return

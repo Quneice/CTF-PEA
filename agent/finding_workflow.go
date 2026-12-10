@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Quneice/CTF-PEA/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -23,6 +23,10 @@ func findingTrafficBindingEnabled() bool {
 // all actual reporters (including Planner and custom chat agents) see the same
 // API contract. Disabled/unbound tools are never reintroduced here.
 func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.CoreTool, string) {
+	has := map[string]bool{}
+	for _, tool := range tools {
+		has[tool.Name()] = true
+	}
 	if !findingTrafficBindingEnabled() {
 		out := make([]actool.CoreTool, 0, len(tools))
 		for _, tool := range tools {
@@ -44,12 +48,10 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 			}
 			out = append(out, tool)
 		}
-		return out, ""
+		return out, findingQualityGuidanceFor(has)
 	}
 	out := append([]actool.CoreTool(nil), tools...)
-	has := map[string]bool{}
 	for i, tool := range out {
-		has[tool.Name()] = true
 		note := ""
 		switch tool.Name() {
 		case "report_finding":
@@ -79,7 +81,21 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 	if guidance != "" || has["get_finding_traffic"] || has["update_finding_report"] {
 		guidance += "\n\n**流量 ID 约定**：流量页面展示/复制的流量 ID 就是 traffic_search 返回的 id，也是 traffic_get(id) 和 traffic_refs[].traffic_id 使用的原始字符串。它不是列表行号，不随分页、排序或筛选变化。用户交接完整 ID 时优先直接用 traffic_get 读取并核实，不要改写、截短或猜测 ID；报告引用流量证据时保留对应完整 ID，方便从流量页面检索。" + findingIDGuidance
 	}
+	guidance += findingQualityGuidanceFor(has)
 	return out, guidance
+}
+
+// findingQualityGuidanceFor is appended regardless of the traffic-binding switch
+// so every reporting agent sees the same confidence/evidence_type contract.
+func findingQualityGuidanceFor(has map[string]bool) string {
+	var g string
+	if has["report_finding"] {
+		g += "\n\n**漏洞证据分级与去重**：report_finding 尽量填写 endpoint（受影响接口/URL）、parameter（参数名）、payload（触发 payload）。同一任务内 vulnclass + 资产 + 归一化 endpoint + parameter + payload 相同会合并到既有漏洞，不会重复计数；endpoint/parameter 都为空时不做自动合并。confidence：confirmed 仅在本次运行独立复现成功后使用；likely 表示强证据但未独立复现；suspected 表示仅报错/迹象/推断。evidence_type：output=回显/命令输出、time=时间差、oob=带外回调、error=仅报错、other=其他。仅有报错信息时不要标 confirmed。"
+	}
+	if has["update_finding_report"] {
+		g += "\n\n**报告措辞与置信度一致**：撰写或更新报告时必须读取并遵循漏洞的 confidence 与 evidence_type。confirmed 才可写“已确认/可利用”；likely 写“高置信，待独立复现”；suspected 写“疑似/待验证”，不得声称已利用成功。evidence_type=error 时明确说明只有报错证据；time/oob 说明盲注/带外验证条件。报告中的“证据强度”一节必须如实标注，不允许把 suspected 写成 confirmed。"
+	}
+	return g
 }
 
 func stripTrafficParameters(schema map[string]any) {
