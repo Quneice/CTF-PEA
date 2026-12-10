@@ -55,6 +55,11 @@ var knownStringFields = map[string]string{
 	"asset_status": "asset_status",
 	"importance":   "importance",
 	"source_type":  "source_type",
+	// 资产模型 v2 热查询投影(detail/status/zone)。
+	"detail_kind":      "detail_kind",
+	"online_status":    "online_status",
+	"activity_level":   "activity_level",
+	"network_position": "network_position",
 }
 
 // knownArrayFields maps DSL field name → SQL column name (array).
@@ -74,6 +79,29 @@ var knownNumericFields = map[string]string{
 	"status":       "status_code",
 	"segment_id":   "segment_id",
 	"via_pivot_id": "via_pivot_id",
+	// primary_category_id 是分类链接的首分类投影，列表筛选无需 join。
+	"category_id": "primary_category_id",
+}
+
+// knownFloatFields maps DSL field name → SQL column name (REAL).
+var knownFloatFields = map[string]string{
+	"activity_score": "activity_score",
+}
+
+// knownBoolFields maps DSL field name → EXISTS subquery over asset_id. A value
+// of true matches rows whose subquery exists; false requires none.
+var knownBoolFields = map[string]string{
+	"has_privilege": "SELECT 1 FROM asset_privileges x WHERE x.asset_id = assets.id AND x.status = 'active'",
+	"has_foothold":  "SELECT 1 FROM asset_footholds x WHERE x.asset_id = assets.id AND x.status = 'active'",
+}
+
+// knownExistsStringFields maps DSL field name → an EXISTS template whose %s
+// is replaced by a bound string value. Used for ops tables that are not
+// projection columns.
+var knownExistsStringFields = map[string]string{
+	"access_path_status": `EXISTS (SELECT 1 FROM asset_access_paths x
+		WHERE (x.entry_asset_id = assets.id OR x.target_asset_id = assets.id)
+		  AND x.status = %s)`,
 }
 
 func isKnownField(f string) bool {
@@ -87,7 +115,10 @@ func isKnownField(f string) bool {
 	_, s := knownStringFields[f]
 	_, a := knownArrayFields[f]
 	_, n := knownNumericFields[f]
-	return s || a || n
+	_, fl := knownFloatFields[f]
+	_, b := knownBoolFields[f]
+	_, e := knownExistsStringFields[f]
+	return s || a || n || fl || b || e
 }
 
 // validExtraKey 限定 extra.<key> 的键字符集([A-Za-z0-9_.]),列名经白名单
@@ -367,6 +398,53 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 			return "", fmt.Errorf("company_id 需要整数值: %s", e.Value)
 		}
 		return "company_id = " + b.next(n), nil
+	}
+
+	// boolean EXISTS fields (has_privilege / has_foothold)
+	if sub, ok := knownBoolFields[f]; ok {
+		want, err := strconv.ParseBool(strings.ToLower(e.Value))
+		if err != nil {
+			return "", fmt.Errorf("字段 %s 需要布尔值: %s", f, e.Value)
+		}
+		switch e.Op {
+		case "==", "=":
+		case "!=":
+			want = !want
+		default:
+			return "", fmt.Errorf("布尔字段 %s 不支持运算符 %s", f, e.Op)
+		}
+		if want {
+			return "EXISTS (" + sub + ")", nil
+		}
+		return "NOT EXISTS (" + sub + ")", nil
+	}
+
+	// string-valued EXISTS fields (access_path_status)
+	if tmpl, ok := knownExistsStringFields[f]; ok {
+		switch e.Op {
+		case "==", "=":
+			return fmt.Sprintf(tmpl, b.next(e.Value)), nil
+		case "!=":
+			return "NOT " + fmt.Sprintf(tmpl, b.next(e.Value)), nil
+		default:
+			return "", fmt.Errorf("字段 %s 不支持运算符 %s", f, e.Op)
+		}
+	}
+
+	// float fields (activity_score)
+	if col, ok := knownFloatFields[f]; ok {
+		n, err := strconv.ParseFloat(e.Value, 64)
+		if err != nil {
+			return "", fmt.Errorf("字段 %s 需要数值: %s", f, e.Value)
+		}
+		op := e.Op
+		if op == "==" {
+			op = "="
+		}
+		if op != "=" && op != "!=" && op != ">" && op != ">=" && op != "<" && op != "<=" {
+			return "", fmt.Errorf("字段 %s 不支持运算符 %s", f, e.Op)
+		}
+		return fmt.Sprintf("%s %s %s", col, op, b.next(n)), nil
 	}
 
 	// numeric fields

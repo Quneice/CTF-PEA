@@ -73,6 +73,16 @@ type Asset struct {
 	SourceDetail   map[string]any `json:"source_detail,omitempty"`
 	BatchID        string         `json:"batch_id,omitempty"`
 	CreatedByBatch string         `json:"created_by_batch,omitempty"`
+	// 资产模型 v2 热查询投影(明细表为准,投影供列表/DSL/AI 快速筛选):
+	DetailKind        string  `json:"detail_kind,omitempty"`
+	OnlineStatus      string  `json:"online_status,omitempty"`
+	ActivityLevel     string  `json:"activity_level,omitempty"`
+	ActivityScore     float64 `json:"activity_score,omitempty"`
+	PrimaryCategoryID int64   `json:"primary_category_id,omitempty"`
+	NetworkPosition   string  `json:"network_position,omitempty"`
+	PrivilegeCount    int     `json:"privilege_count,omitempty"`
+	FootholdCount     int     `json:"foothold_count,omitempty"`
+	AccessPathCount   int     `json:"access_path_count,omitempty"`
 	// 内网资产模型关联(见 2026-12-09 阶段智能体/内网资产设计):
 	SegmentID    *int64 `json:"segment_id,omitempty"`
 	SegmentLabel string `json:"segment_label,omitempty"`
@@ -1660,6 +1670,10 @@ const assetSelectCols = `SELECT id, type, company_id, CAST(task_ids AS TEXT),
        COALESCE(page_title,''), CAST(technologies AS TEXT), CAST(auth AS TEXT),
        COALESCE(method,''), CAST(params AS TEXT), extra, CAST(last_seen AS TEXT),` +
 	assetImportSelectCols + `,
+       COALESCE(detail_kind,''), COALESCE(online_status,'unknown'),
+       COALESCE(activity_level,'unknown'), COALESCE(activity_score,0),
+       COALESCE(primary_category_id,0), COALESCE(network_position,'unknown'),
+       COALESCE(privilege_count,0), COALESCE(foothold_count,0), COALESCE(access_path_count,0),
        COALESCE(segment_id,0), COALESCE(via_pivot_id,0),
        COALESCE((SELECT label FROM network_segments seg WHERE seg.id=assets.segment_id),''),
        COALESCE((SELECT layer FROM network_segments seg WHERE seg.id=assets.segment_id),''),
@@ -1794,6 +1808,9 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			&osVal, &a.Country, &a.City, &a.ASN, &a.Org,
 			&bannerVal, &a.Note, &tagsRaw, &a.Importance, &a.AssetStatus,
 			&a.SourceType, &sourceDetailRaw, &a.BatchID, &a.CreatedByBatch,
+			&a.DetailKind, &a.OnlineStatus, &a.ActivityLevel, &a.ActivityScore,
+			&a.PrimaryCategoryID, &a.NetworkPosition, &a.PrivilegeCount,
+			&a.FootholdCount, &a.AccessPathCount,
 			&segmentID, &viaPivotID,
 			&a.SegmentLabel, &a.SegmentLayer, &a.PivotKind, &a.PivotStatus,
 		); err != nil {
