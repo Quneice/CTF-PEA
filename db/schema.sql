@@ -1706,6 +1706,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_apis_endpoint
     WHERE path_template <> '';
 CREATE INDEX IF NOT EXISTS idx_asset_apis_host ON asset_apis(host);
 CREATE INDEX IF NOT EXISTS idx_asset_apps_name ON asset_apps(app_name);
+-- 搜索视图：旧 Asset DTO 形状（SELECT *）；过渡 JSON 列仍保留，AI/导入代码继续写入。
+CREATE VIEW IF NOT EXISTS v_asset_search AS SELECT * FROM assets;
+
 -- assets 新列的索引只由 ensureAssetModelV2 在补列后创建:
 -- 老库 applySchema 时 assets 还没有 detail_kind/online_status/network_position,
 -- 在这里建条件索引会让启动直接报 "no such column"。与 ensureAssetImportColumns 同一规则。

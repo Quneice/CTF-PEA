@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"strconv"
 	"testing"
 )
@@ -64,5 +65,56 @@ func TestDSLNewAssetModelFields(t *testing.T) {
 		if got := asset360HasID(hits, ipID); got != tc.want {
 			t.Fatalf("query %q returned ip=%v, want %v", tc.dsl, got, tc.want)
 		}
+	}
+}
+
+func TestAssetSearchViewMatchesLegacyDTO(t *testing.T) {
+	d, store, _ := testSetup(t)
+	defer d.Close()
+
+	ipID, err := store.UpsertIP(UpsertIPReq{
+		IP: "10.252.0.9", OS: "linux", Country: "中国", OpenPorts: []PortService{{Port: 22, Service: "ssh"}},
+	})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	svcID, err := store.UpsertOtherService(UpsertOtherServiceReq{IP: "10.252.0.9", Port: 22, ServiceName: "ssh"})
+	if err != nil {
+		t.Fatalf("upsert service: %v", err)
+	}
+	if err := store.UpsertAssetStatus(AssetStatusInput{AssetID: ipID, OnlineStatus: "online", ActivityLevel: "high"}); err != nil {
+		t.Fatalf("upsert status: %v", err)
+	}
+
+	assets, err := store.GetByIDs([]int64{ipID, svcID})
+	if err != nil || len(assets) != 2 {
+		t.Fatalf("get assets: %v %d", err, len(assets))
+	}
+	for _, a := range assets {
+		var typ, detailKind, online, serviceName string
+		var domain, ip sql.NullString
+		if err := d.QueryRow(`
+SELECT type, COALESCE(detail_kind,''), COALESCE(online_status,''), COALESCE(service_name,''),
+       domain, ip
+FROM v_asset_search WHERE id = ?1`, a.ID).Scan(&typ, &detailKind, &online, &serviceName, &domain, &ip); err != nil {
+			t.Fatalf("view row %d: %v", a.ID, err)
+		}
+		if typ != a.Type || detailKind != a.DetailKind || online != a.OnlineStatus || serviceName != a.ServiceName {
+			t.Fatalf("view row %d = %q/%q/%q/%q, dto = %q/%q/%q/%q",
+				a.ID, typ, detailKind, online, serviceName, a.Type, a.DetailKind, a.OnlineStatus, a.ServiceName)
+		}
+		if (domain.String != "" && domain.String != a.Domain) || (ip.String != "" && ip.String != a.IP) {
+			t.Fatalf("view host row %d = %q/%q, dto = %q/%q", a.ID, domain.String, ip.String, a.Domain, a.IP)
+		}
+	}
+
+	var cols int
+	if err := d.QueryRow(`
+SELECT count(*) FROM pragma_table_info('v_asset_search')
+WHERE name IN ('open_ports','auth','params','technologies','detail_kind','online_status','activity_score')`).Scan(&cols); err != nil {
+		t.Fatalf("view columns: %v", err)
+	}
+	if cols != 7 {
+		t.Fatalf("view exposes %d/7 expected legacy+projection columns", cols)
 	}
 }

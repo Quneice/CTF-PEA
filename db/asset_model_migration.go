@@ -704,6 +704,12 @@ func ensureAssetModelV2(ctx context.Context, e schemaQueryExecer) error {
 			return fmt.Errorf("create asset ops index: %w", err)
 		}
 	}
+	// Search view: the legacy DTO shape stays available for a future DSL switch
+	// and for external readers, without dropping the transitional JSON columns
+	// that AI/import code still writes.
+	if _, err := e.ExecContext(ctx, `CREATE VIEW IF NOT EXISTS v_asset_search AS SELECT * FROM assets`); err != nil {
+		return fmt.Errorf("create v_asset_search: %w", err)
+	}
 	return nil
 }
 
