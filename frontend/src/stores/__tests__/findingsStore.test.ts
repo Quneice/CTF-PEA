@@ -34,9 +34,16 @@ beforeEach(() => {
     pageSize: 20,
     severityFilter: "",
     statusFilter: "",
+    vulnclassFilter: "",
     query: "",
+    dateFrom: "",
+    dateTo: "",
+    assetScope: "",
+    taskIdFilter: "",
+    view: "list",
     loading: false,
     error: null,
+    patchError: null,
   });
 });
 
@@ -64,12 +71,47 @@ describe("useFindingsStore.load", () => {
 
   it("筛选条件拼进查询串(空值省略)", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { items: [], total: 0, page: 1, page_size: 20 }));
-    useFindingsStore.setState({ severityFilter: "high", statusFilter: "confirmed", query: "注入" });
+    useFindingsStore.setState({
+      severityFilter: "high", statusFilter: "confirmed", vulnclassFilter: "sql-injection", query: "注入",
+    });
     await useFindingsStore.getState().load();
     const url = lastUrl();
     expect(url).toContain("severity=high");
     expect(url).toContain("status=confirmed");
+    expect(url).toContain("vulnclass=sql-injection");
     expect(url).toContain("q=" + encodeURIComponent("注入"));
+  });
+
+  it("fetchFilteredIds 解析当前筛选下的全部漏洞 id,含资产树范围", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ids: [11, 12, 13] }));
+    useFindingsStore.setState({
+      vulnclassFilter: "poc-rce", view: "assetTree", assetScope: "a:7",
+    });
+    const ids = await useFindingsStore.getState().fetchFilteredIds();
+    expect(ids).toEqual([11, 12, 13]);
+    const url = lastUrl();
+    expect(url).toContain("/api/exploration/findings/ids?");
+    expect(url).toContain("vulnclass=poc-rce");
+    expect(url).toContain("asset_scope=a%3A7");
+  });
+
+  it("batchPatch PATCH /findings/batch 带筛选串与 ids,返回 updated", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { updated: 2, matched: 2 }));
+    useFindingsStore.setState({ vulnclassFilter: "poc-rce", severityFilter: "high" });
+    const n = await useFindingsStore.getState().batchPatch({ ids: [11, 12], status: "confirmed" });
+    expect(n).toBe(2);
+    const call = fetchMock.mock.calls[0];
+    expect(String(call[0])).toContain("/api/exploration/findings/batch?");
+    expect(String(call[0])).toContain("vulnclass=poc-rce");
+    expect(call[1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(call[1]?.body))).toEqual({ ids: [11, 12], status: "confirmed" });
+  });
+
+  it("batchPatch 失败 → patchError 并返回 null", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(400, { error: "bad status: nope" }));
+    const n = await useFindingsStore.getState().batchPatch({ ids: [11], status: "nope" });
+    expect(n).toBeNull();
+    expect(useFindingsStore.getState().patchError).toContain("bad status");
   });
 
   it("全部筛选为空时不带空参数", async () => {

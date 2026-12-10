@@ -6,9 +6,12 @@ import { FINDING_STATUSES } from '@/stores/findingDto';
 export default function FindingsFilter({
   severity,
   status,
+  vulnclass,
+  vulnclasses,
   query,
   onSeverity,
   onStatus,
+  onVulnclass,
   onQuery,
   onSearch,
   dateFrom,
@@ -17,9 +20,14 @@ export default function FindingsFilter({
 }: {
   severity: string;
   status: string;
+  /** 漏洞类型 / PoC 类别精确筛选 */
+  vulnclass?: string;
+  /** 可选类别(来自 stats.vulnclasses) */
+  vulnclasses?: string[];
   query: string;
   onSeverity: (v: string) => void;
   onStatus: (v: string) => void;
+  onVulnclass?: (v: string) => void;
   onQuery: (v: string) => void;
   onSearch: () => void;
   /** 日期筛选(RFC3339;缺省不渲染,保留 Phase 1 行为) */
@@ -58,6 +66,27 @@ export default function FindingsFilter({
           </option>
         ))}
       </select>
+      {onVulnclass && (
+        <select
+          aria-label="漏洞类型"
+          value={vulnclass ?? ''}
+          onChange={(e) => {
+            onVulnclass(e.target.value);
+            onSearch();
+          }}
+          className="input max-w-44"
+        >
+          <option value="">全部类型 / PoC</option>
+          {(vulnclasses ?? []).map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+          {vulnclass && !(vulnclasses ?? []).includes(vulnclass) && (
+            <option value={vulnclass}>{vulnclass}</option>
+          )}
+        </select>
+      )}
       {onDateRange && (
         <FindingDateFilter
           from={dateFrom ?? ''}

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -515,5 +516,61 @@ func TestAddFindingFollowUpIntent(t *testing.T) {
 	}
 	if _, _, err := store.AddFindingFollowUpIntent(findingID, findingNodeID, "should fail", auditInput); !errors.Is(err, ErrFindingOriginUnavailable) {
 		t.Fatalf("missing source node: want ErrFindingOriginUnavailable, got %v", err)
+	}
+}
+
+
+func TestListFindingIDsAndBatchUpdate(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatalf("sqlite open failed (%v)", err)
+	}
+	defer d.Close()
+
+	vc := fmt.Sprintf("__test_batch_findings_%d__", time.Now().UnixNano())
+	defer d.Exec(`DELETE FROM findings WHERE vulnclass IN (?1, ?2)`, vc, vc+"_other")
+	id1, err := d.AddFinding(0, 0, vc, "A", SeverityHigh, "summary A", "", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := d.AddFinding(0, 0, vc, "B", SeverityMedium, "summary B", "", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := d.AddFinding(0, 0, vc+"_other", "C", SeverityLow, "summary C", "", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ids, err := d.ListFindingIDs(FindingFilter{VulnClass: vc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []int64{id1, id2}) {
+		t.Fatalf("ListFindingIDs = %v, want [%d %d]", ids, id1, id2)
+	}
+
+	n, err := d.BatchUpdateFindings(context.Background(), ids, FindingConfirmed, SeverityCritical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("BatchUpdateFindings updated=%d, want 2", n)
+	}
+	for _, id := range ids {
+		var status, severity string
+		if err := d.QueryRow(`SELECT status, severity FROM findings WHERE id=?1`, id).Scan(&status, &severity); err != nil {
+			t.Fatal(err)
+		}
+		if status != FindingConfirmed || severity != SeverityCritical {
+			t.Fatalf("finding %d = %s/%s, want confirmed/critical", id, status, severity)
+		}
+	}
+	var status string
+	if err := d.QueryRow(`SELECT status FROM findings WHERE id=?1`, otherID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != FindingPending {
+		t.Fatalf("out-of-scope finding status = %q, want pending", status)
 	}
 }

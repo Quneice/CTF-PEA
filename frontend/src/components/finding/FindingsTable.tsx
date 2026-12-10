@@ -12,6 +12,14 @@ const SEVERITY_OPTIONS: { value: string; label: string }[] = [
 
 const STATUS_OPTIONS = FINDING_STATUSES;
 
+export interface FindingsTableSelection {
+  /** findingId 字符串集合(全局发现页始终有 finding_id) */
+  selectedIds: Set<string>;
+  onToggle: (id: string) => void;
+  /** 全选/取消全选本页 */
+  onToggleAll: (ids: string[]) => void;
+}
+
 export interface FindingsTableActions {
   /** 行点击进详情(Task 14 路由;缺省行不可点) */
   onRowClick?: (f: FindingRow) => void;
@@ -36,13 +44,33 @@ const SEVERITY_TONE: Record<string, string> = {
 };
 
 // 发现表格:严重度/名称/类型/状态/任务/时间;行交互(详情/处置/复测/深挖)按需启用。
-export default function FindingsTable({ items, actions }: { items: FindingRow[]; actions?: FindingsTableActions }) {
+export default function FindingsTable({
+  items,
+  actions,
+  selection,
+}: {
+  items: FindingRow[];
+  actions?: FindingsTableActions;
+  selection?: FindingsTableSelection;
+}) {
   const hasActions = Boolean(actions);
+  const pageIds = items.map((f) => f.findingId || f.id).filter(Boolean);
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selection?.selectedIds.has(id));
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            {selection && (
+              <th className="w-10 px-3 py-2.5">
+                <input
+                  type="checkbox"
+                  aria-label="全选本页漏洞"
+                  checked={allPageSelected}
+                  onChange={() => selection.onToggleAll(pageIds)}
+                />
+              </th>
+            )}
             <th className="px-4 py-2.5 font-medium">严重度</th>
             <th className="px-4 py-2.5 font-medium">名称</th>
             <th className="px-4 py-2.5 font-medium">类型</th>
@@ -55,7 +83,9 @@ export default function FindingsTable({ items, actions }: { items: FindingRow[];
         <tbody>
           {items.map((f) => {
             const clickable = Boolean(actions?.onRowClick);
-            const retesting = actions?.activeRetestIds?.has(f.findingId || f.id) ?? false;
+            const rowId = f.findingId || f.id;
+            const retesting = actions?.activeRetestIds?.has(rowId) ?? false;
+            const selected = selection?.selectedIds.has(rowId) ?? false;
             const handleOpen = () => actions?.onRowClick?.(f);
             return (
               <tr
@@ -65,6 +95,16 @@ export default function FindingsTable({ items, actions }: { items: FindingRow[];
                   clickable ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40' : ''
                 }`}
               >
+                {selection && (
+                  <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择漏洞 ${f.name}`}
+                      checked={selected}
+                      onChange={() => selection.onToggle(rowId)}
+                    />
+                  </td>
+                )}
                 <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
                   {actions?.onSeverityChange ? (
                     <select

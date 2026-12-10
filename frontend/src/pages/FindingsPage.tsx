@@ -8,7 +8,9 @@ import Drawer from '@/components/common/Drawer';
 import EmptyState from '@/components/common/EmptyState';
 import StatusBadge from '@/components/common/StatusBadge';
 import FindingsFilter from '@/components/finding/FindingsFilter';
+import FindingsBatchBar from '@/components/finding/FindingsBatchBar';
 import FindingsTable from '@/components/finding/FindingsTable';
+import ConfirmDialog from '@/components/common/ConfirmDialog';
 import FindingsStatsBar from '@/components/finding/FindingsStatsBar';
 import AssetTreeView from '@/components/finding/AssetTreeView';
 import FindingCaseList from '@/components/finding/FindingCaseList';
@@ -35,6 +37,12 @@ const VIEW_TABS = [
 ];
 
 const STATUS_LABEL: Record<string, string> = Object.fromEntries(FINDING_STATUSES.map((s) => [s.value, s.label]));
+const SEVERITY_LABEL: Record<string, string> = {
+  critical: '严重',
+  high: '高危',
+  medium: '中危',
+  low: '低危',
+};
 
 function detailPath(f: FindingRow): string {
   const id = f.findingId || f.id;
@@ -51,6 +59,7 @@ export default function FindingsPage() {
     pageSize,
     severityFilter,
     statusFilter,
+    vulnclassFilter,
     query,
     dateFrom,
     dateTo,
@@ -94,12 +103,15 @@ export default function FindingsPage() {
     setCasesPage,
     setSeverityFilter,
     setStatusFilter,
+    setVulnclassFilter,
     setQuery,
     setDateRange,
     setAssetScope,
     setTaskIdFilter,
     deepen,
     patchFinding,
+    fetchFilteredIds,
+    batchPatch,
     exportCsv,
   } = useFindingsStore();
 
@@ -111,6 +123,10 @@ export default function FindingsPage() {
   const [retestFinding, setRetestFinding] = useState<FindingRow | null>(null);
   const [deepenFinding, setDeepenFinding] = useState<FindingRow | null>(null);
   const [deepenDescription, setDeepenDescription] = useState('');
+  // 批量处置:勾选(findingId 字符串)+ 待确认的动作。
+  const [selectedFindingIds, setSelectedFindingIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchAsk, setBatchAsk] = useState<{ kind: 'status' | 'severity'; value: string } | null>(null);
 
   // 当前视图数据刷新(Enter 搜索/查询按钮):只刷当前视图,不连带别人
   // (列表/资产树右侧列表 → load;case 视图 → cases + groups)。
@@ -203,6 +219,8 @@ export default function FindingsPage() {
   // 筛选变化:重置游标由 store 完成;此处按当前视图重拉(资产树连带重拉并回到全部资产)
   const applyFilter = (mutate: () => void) => {
     mutate();
+    // 换筛选 = 换结果集,旧勾选不能带进批量修改。
+    setSelectedFindingIds([]);
     if (view === 'assetTree') setAssetScope('');
     if (view === 'cases') {
       void loadCases();
@@ -216,6 +234,7 @@ export default function FindingsPage() {
   // 切换资产子树:store 重置游标,列表立刻按 asset_scope 重拉(不等 5s 轮询)
   const handleAssetSelect = (key: string) => {
     setAssetScope(key);
+    setSelectedFindingIds([]);
     void load();
   };
 
@@ -239,6 +258,57 @@ export default function FindingsPage() {
         refreshAfterMutation();
       }
     });
+  };
+
+  const selectedIdSet = useMemo(() => new Set(selectedFindingIds), [selectedFindingIds]);
+  const toggleFinding = (id: string) =>
+    setSelectedFindingIds((prev) =>
+      prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id],
+    );
+  const togglePageFindings = (ids: string[]) =>
+    setSelectedFindingIds((prev) => {
+      const all = ids.length > 0 && ids.every((id) => prev.includes(id));
+      if (all) return prev.filter((id) => !ids.includes(id));
+      const merged = new Set(prev);
+      for (const id of ids) merged.add(id);
+      return [...merged];
+    });
+
+  const selectAllFilteredFindings = async () => {
+    const ids = await fetchFilteredIds();
+    if (ids === null) {
+      push(useFindingsStore.getState().patchError || '加载筛选结果失败', 'error');
+      return;
+    }
+    setSelectedFindingIds(ids.map(String));
+    push(`已选中当前筛选命中的 ${ids.length} 个漏洞`, 'info');
+  };
+
+  const confirmBatch = async () => {
+    const ask = batchAsk;
+    setBatchAsk(null);
+    if (!ask) return;
+    const ids = selectedFindingIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    if (ids.length === 0) {
+      push('请先选择要修改的漏洞', 'info');
+      return;
+    }
+    setBatchBusy(true);
+    const updated = await batchPatch({
+      ids,
+      ...(ask.kind === 'status' ? { status: ask.value } : { severity: ask.value }),
+    });
+    setBatchBusy(false);
+    if (updated === null) {
+      push(useFindingsStore.getState().patchError || '批量修改失败', 'error');
+      return;
+    }
+    setSelectedFindingIds([]);
+    push(`已批量更新 ${updated} 个漏洞`, 'success');
+    void loadStats();
+    refreshAfterMutation();
   };
 
   const submitDeepen = async () => {
@@ -274,9 +344,22 @@ export default function FindingsPage() {
   };
 
   const selectedTreeNode = assetScope ? assetTree.find((n) => n.key === assetScope) : null;
+  const batchValueLabel = batchAsk
+    ? batchAsk.kind === 'status'
+      ? STATUS_LABEL[batchAsk.value] ?? batchAsk.value
+      : SEVERITY_LABEL[batchAsk.value] ?? batchAsk.value
+    : '';
   const listBody = (
     <>
-      <FindingsTable items={items} actions={tableActions} />
+      <FindingsTable
+        items={items}
+        actions={tableActions}
+        selection={{
+          selectedIds: selectedIdSet,
+          onToggle: toggleFinding,
+          onToggleAll: togglePageFindings,
+        }}
+      />
       <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} total={total} onPage={(p) => {
         setPage(p);
         void load();
@@ -310,15 +393,30 @@ export default function FindingsPage() {
       <FindingsFilter
         severity={severityFilter}
         status={statusFilter}
+        vulnclass={vulnclassFilter}
+        vulnclasses={stats?.vulnclasses ?? []}
         query={query}
         dateFrom={dateFrom}
         dateTo={dateTo}
         onSeverity={(v) => applyFilter(() => setSeverityFilter(v))}
         onStatus={(v) => applyFilter(() => setStatusFilter(v))}
+        onVulnclass={(v) => applyFilter(() => setVulnclassFilter(v))}
         onQuery={setQuery}
         onDateRange={(from, to) => applyFilter(() => setDateRange(from, to))}
         onSearch={() => refreshView()}
       />
+
+      {view !== 'cases' && total > 0 && (
+        <FindingsBatchBar
+          selectedCount={selectedFindingIds.length}
+          total={total}
+          busy={batchBusy}
+          onSelectAllFiltered={() => void selectAllFilteredFindings()}
+          onClear={() => setSelectedFindingIds([])}
+          onBatchStatus={(status) => setBatchAsk({ kind: 'status', value: status })}
+          onBatchSeverity={(severity) => setBatchAsk({ kind: 'severity', value: severity })}
+        />
+      )}
 
       {(exportError || patchError || deepenError) && (
         <p className="text-sm text-red-500">{exportError ?? patchError ?? deepenError}</p>
@@ -567,6 +665,16 @@ export default function FindingsPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={batchAsk !== null}
+        title="批量修改漏洞"
+        message={`将把已选的 ${selectedFindingIds.length} 个漏洞的${
+          batchAsk?.kind === 'severity' ? '严重度' : '状态'
+        }改为「${batchValueLabel}」。修改会立即写回数据库并刷新当前列表。`}
+        onConfirm={() => void confirmBatch()}
+        onCancel={() => setBatchAsk(null)}
+      />
     </div>
   );
 }
