@@ -84,6 +84,8 @@ type G6NodeDatum = {
   size: number;
   lbl: string;
   iconSrc: string;
+  onlineStatus?: string;
+  activityLevel?: string;
   // G6 v5 从 style.x/style.y 读初始坐标;只放 datum 顶层会让所有节点挤在原点
   style: { x: number; y: number };
 };
@@ -119,6 +121,7 @@ function graphLabel(node: CoverageGraphNode): string {
 function nodeFill(d: G6NodeDatum): string {
   if (d.fold) return "#f1f5f9";
   if (!d.inScope) return "#e2e8f0";
+  if (d.onlineStatus === "offline") return "#ef4444";
   if (d.tested) return COVERAGE_KIND_META[d.kind].hex;
   return "#94a3b8";
 }
@@ -126,6 +129,9 @@ function nodeFill(d: G6NodeDatum): string {
 function nodeStroke(d: G6NodeDatum): string {
   if (d.active) return "#0f766e";
   if (d.fold || !d.inScope) return "#94a3b8";
+  if (d.activityLevel === "high") return "#059669";
+  if (d.activityLevel === "medium") return "#d97706";
+  if (d.activityLevel === "low") return "#64748b";
   if (d.tested) return "#0f766e";
   return "#64748b";
 }
@@ -197,6 +203,8 @@ export default function CoverageGraph({ onNodeClick, onFoldClick }: CoverageGrap
         size: meta.size,
         lbl: `${x.node.tested ? "✓ " : ""}${trunc(graphLabel(x.node) || meta.label)}`,
         iconSrc: db ? DATABASE_ICON[db] : KIND_ICON[x.kind],
+        onlineStatus: x.node.onlineStatus,
+        activityLevel: x.node.activityLevel,
         style: { x: pos.x, y: pos.y },
       };
     });

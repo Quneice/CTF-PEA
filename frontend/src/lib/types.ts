@@ -799,6 +799,10 @@ export interface CoverageGraphNode {
   pivotStatus?: string;
   accessKind?: string;
   accessPrivilege?: string;
+  detailKind?: string;
+  onlineStatus?: AssetOnlineStatus;
+  activityLevel?: AssetActivityLevel;
+  networkPosition?: string;
 }
 
 export interface CoverageGraphEdge {

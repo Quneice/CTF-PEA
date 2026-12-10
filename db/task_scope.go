@@ -393,6 +393,10 @@ type CoverageGraphNode struct {
 	PivotStatus     string `json:"pivot_status,omitempty"`
 	AccessKind      string `json:"access_kind,omitempty"`
 	AccessPrivilege string `json:"access_privilege,omitempty"`
+	DetailKind      string `json:"detail_kind,omitempty"`
+	OnlineStatus    string `json:"online_status,omitempty"`
+	ActivityLevel   string `json:"activity_level,omitempty"`
+	NetworkPosition string `json:"network_position,omitempty"`
 }
 
 // CoverageGraphEdge is a child→parent containment link (endpoint→service→
@@ -504,7 +508,9 @@ SELECT a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.page_title,''), COALESCE(a.status_code,0),
        (a.id IN (SELECT asset_id FROM tested)) AS tested,
-       COALESCE(a.segment_id,0), COALESCE(s.layer,''), COALESCE(s.label,''), COALESCE(a.via_pivot_id,0)
+       COALESCE(a.segment_id,0), COALESCE(s.layer,''), COALESCE(s.label,''), COALESCE(a.via_pivot_id,0),
+       COALESCE(a.detail_kind,''), COALESCE(a.online_status,'unknown'),
+       COALESCE(a.activity_level,'unknown'), COALESCE(a.network_position,'unknown')
 FROM assets a JOIN target t ON t.id = a.id
 LEFT JOIN network_segments s ON s.id = a.segment_id
 ORDER BY a.id`, taskID)
@@ -540,7 +546,8 @@ ORDER BY a.id`, taskID)
 		if err := rows.Scan(&n.AssetID, &n.Kind, &companyID,
 			&n.Domain, &n.RootDomain, &n.IP, &n.URL, &n.Port, &n.ServiceType,
 			&n.AppName, &n.PageTitle, &n.StatusCode, &n.Tested,
-			&n.SegmentID, &n.SegmentLayer, &n.SegmentLabel, &n.ViaPivotID); err != nil {
+			&n.SegmentID, &n.SegmentLayer, &n.SegmentLabel, &n.ViaPivotID,
+			&n.DetailKind, &n.OnlineStatus, &n.ActivityLevel, &n.NetworkPosition); err != nil {
 			return nil, err
 		}
 		n.Key = assetKey(n.AssetID)
@@ -762,6 +769,19 @@ WHERE type='root_domain' AND domain=?2 AND id IN (SELECT id FROM target) LIMIT 1
 	paths, _ := s.Network().ListPaths(taskID)
 	for _, p := range paths {
 		linkRel(networkNodeKey(p.SrcKind, p.SrcID), networkNodeKey(p.DstKind, p.DstID), p.Rel)
+	}
+	// Normalized access paths become explicit entry→target edges.
+	if rows, err := s.db.Query(`
+SELECT entry_asset_id, target_asset_id
+FROM asset_access_paths
+WHERE task_id = ?1 AND entry_asset_id IS NOT NULL AND target_asset_id IS NOT NULL`, taskID); err == nil {
+		for rows.Next() {
+			var entry, target int64
+			if err := rows.Scan(&entry, &target); err == nil {
+				linkRel(assetKey(entry), assetKey(target), "access")
+			}
+		}
+		_ = rows.Close()
 	}
 	return g, nil
 }

@@ -49,6 +49,10 @@ export interface RawCoverageNode {
   pivot_status?: unknown;
   access_kind?: unknown;
   access_privilege?: unknown;
+  detail_kind?: unknown;
+  online_status?: unknown;
+  activity_level?: unknown;
+  network_position?: unknown;
 }
 
 function str(v: unknown): string {
@@ -91,6 +95,10 @@ export function mapCoverageNode(raw: RawCoverageNode): CoverageGraphNode {
     pivotStatus: str(raw.pivot_status) || undefined,
     accessKind: str(raw.access_kind) || undefined,
     accessPrivilege: str(raw.access_privilege) || undefined,
+    detailKind: str(raw.detail_kind) || undefined,
+    onlineStatus: (str(raw.online_status) || undefined) as CoverageGraphNode["onlineStatus"],
+    activityLevel: (str(raw.activity_level) || undefined) as CoverageGraphNode["activityLevel"],
+    networkPosition: str(raw.network_position) || undefined,
   };
 }
 

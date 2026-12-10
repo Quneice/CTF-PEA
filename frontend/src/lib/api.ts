@@ -411,6 +411,25 @@ export function listAttackSteps(params: AssetOpsListParams = {}): Promise<unknow
   return api<unknown[]>(`/api/attack-steps${assetOpsQuery(params)}`);
 }
 
+export interface TaskAssetContextRow {
+  task_id: number;
+  asset_id: number;
+  asset_type: string;
+  domain?: string;
+  ip?: string;
+  url?: string;
+  service_name?: string;
+  source?: string;
+  source_summary?: string;
+  network_position: string;
+  access_path_id: number;
+  engagement_state: string;
+}
+
+export function getTaskAssetContext(taskId: number): Promise<TaskAssetContextRow[]> {
+  return api<TaskAssetContextRow[]>(`/api/tasks/${taskId}/asset-context`);
+}
+
 /** 搜索引擎凭据(GET 脱敏形态,由调用方维护未改动字段)。 */
 export function getSearchEngineSettings(): Promise<Record<string, Record<string, unknown>>> {
   return api<Record<string, Record<string, unknown>>>("/api/settings/search-engines");
