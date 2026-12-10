@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
+import Asset360Drawer from '@/components/asset/Asset360Drawer';
 import AssetDetailSections from '@/components/asset/AssetDetailSections';
 import AssetFilterBar from '@/components/asset/AssetFilterBar';
 import AssetLibraryTree from '@/components/asset/AssetLibraryTree';
@@ -49,6 +50,7 @@ export default function AssetsPage() {
   const [tab, setTab] = useState<string>('company');
   const [scopeTarget, setScopeTarget] = useState<{ company: Company | null; mode: ScopeWriteMode } | null>(null);
   const [detail, setDetail] = useState<Asset | null>(null);
+  const [asset360Id, setAsset360Id] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [assetDeleteIds, setAssetDeleteIds] = useState<number[] | null>(null);
   const [companyDeleteTarget, setCompanyDeleteTarget] = useState<Company | null>(null);
@@ -346,6 +348,13 @@ export default function AssetsPage() {
       <Drawer open={detail !== null} onClose={() => setDetail(null)} title={`资产详情 · ${detail ? assetLabel(detail) : ''}`} width="60rem">
         {detail && (
           <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => setAsset360Id(detail.id)}
+              className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500"
+            >
+              查看 360 运营视图
+            </button>
             <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
               <dt className="text-slate-400 dark:text-slate-500">类型</dt>
               <dd className="text-slate-600 dark:text-slate-300">{ASSET_KIND_LABEL[detail.kind]}</dd>
@@ -452,6 +461,8 @@ export default function AssetsPage() {
           </div>
         </div>
       </Modal>
+
+      <Asset360Drawer assetId={asset360Id} open={asset360Id !== null} onClose={() => setAsset360Id(null)} />
     </div>
   );
 }
