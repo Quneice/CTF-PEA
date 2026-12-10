@@ -191,3 +191,106 @@ func TestAssetOpsReadToolsRegistered(t *testing.T) {
 		t.Fatalf("360 status = %v", view["status"])
 	}
 }
+
+func TestAssetOpsWriteToolsPersist(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	as := d.Assets()
+
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(as, d.Companies())
+	names := map[string]bool{}
+	for _, tool := range ts.WorkerTools() {
+		names[tool.Name()] = true
+	}
+	for _, want := range []string{
+		"upsert_asset_status", "set_asset_category", "record_dns_record", "record_access_path",
+		"update_access_path_status", "record_asset_credential", "record_credential_usage",
+		"upsert_asset_privilege", "upsert_asset_foothold", "record_attack_step",
+		"record_asset_intel", "link_asset_relation",
+	} {
+		if !names[want] {
+			t.Fatalf("WorkerTools missing %s", want)
+		}
+	}
+
+	task, err := d.CreateTask("asset-ops-write-tools", "write tools", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	assetID, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: "ops-write.example.test", TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	ts.SetTaskID(task.ID)
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = as.DeleteByIDs([]int64{assetID})
+	})
+
+	pathRaw := callReadJSON(t, ts.recordAccessPathTool(), fmt.Sprintf(
+		`{"name":"tool-path","path_type":"vpn","target_asset_id":%d,"status":"available","availability":"available"}`, assetID))
+	pathID := jsonID(t, pathRaw)
+	var pathTask int64
+	var pathStatus string
+	if err := d.QueryRow(`SELECT task_id, status FROM asset_access_paths WHERE id=?1`, pathID).
+		Scan(&pathTask, &pathStatus); err != nil {
+		t.Fatalf("load access path: %v", err)
+	}
+	if pathTask != task.ID || pathStatus != "available" {
+		t.Fatalf("access path = task %d status %q", pathTask, pathStatus)
+	}
+
+	privRaw := callReadJSON(t, ts.upsertAssetPrivilegeTool(), fmt.Sprintf(
+		`{"asset_id":%d,"account":"toolroot","privilege_level":"root","status":"active"}`, assetID))
+	privID := jsonID(t, privRaw)
+	var privTask int64
+	var privAccount string
+	if err := d.QueryRow(`SELECT task_id, account FROM asset_privileges WHERE id=?1`, privID).
+		Scan(&privTask, &privAccount); err != nil {
+		t.Fatalf("load privilege: %v", err)
+	}
+	if privTask != task.ID || privAccount != "toolroot" {
+		t.Fatalf("privilege = task %d account %q", privTask, privAccount)
+	}
+
+	stepRaw := callReadJSON(t, ts.recordAttackStepTool(), fmt.Sprintf(
+		`{"step_type":"lateral_move","title":"tool step","target_asset_id":%d,"access_path_id":%d}`, assetID, pathID))
+	stepID := jsonID(t, stepRaw)
+	var stepTask int64
+	if err := d.QueryRow(`SELECT task_id FROM asset_attack_steps WHERE id=?1`, stepID).Scan(&stepTask); err != nil {
+		t.Fatalf("load attack step: %v", err)
+	}
+	if stepTask != task.ID {
+		t.Fatalf("attack step task = %d", stepTask)
+	}
+
+	callReadJSON(t, ts.updateAccessPathStatusTool(), fmt.Sprintf(
+		`{"access_path_id":%d,"status":"in_use","availability":"available","reason":"tool test","source":"agent"}`, pathID))
+	if err := d.QueryRow(`SELECT status FROM asset_access_paths WHERE id=?1`, pathID).Scan(&pathStatus); err != nil {
+		t.Fatalf("reload path: %v", err)
+	}
+	if pathStatus != "in_use" {
+		t.Fatalf("path status = %q", pathStatus)
+	}
+	var events int
+	if err := d.QueryRow(`SELECT count(*) FROM asset_access_path_events WHERE access_path_id=?1`, pathID).Scan(&events); err != nil {
+		t.Fatalf("count path events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("path events = %d, want 1", events)
+	}
+}
+
+func jsonID(t *testing.T, v any) int64 {
+	t.Helper()
+	m, ok := v.(map[string]any)
+	if !ok {
+		t.Fatalf("result = %T %v", v, v)
+	}
+	f, ok := m["id"].(float64)
+	if !ok || f <= 0 {
+		t.Fatalf("result id = %v", m["id"])
+	}
+	return int64(f)
+}

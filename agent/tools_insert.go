@@ -740,6 +740,11 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.listAssetCategoriesTool(), t.listAccessPathsTool(), t.listAccessPathEventsTool(),
 		t.listAssetCredentialsTool(), t.listAssetPrivilegesTool(), t.listAssetFootholdsTool(),
 		t.listAttackStepsTool(), t.listAssetIntelTool(),
+		// 资产模型 v2 写回：状态、分类、DNS、路径、凭据、权限、据点、时间线、情报、关系。
+		t.upsertAssetStatusTool(), t.setAssetCategoryTool(), t.recordDNSRecordTool(),
+		t.recordAccessPathTool(), t.updateAccessPathStatusTool(), t.recordAssetCredentialTool(),
+		t.recordCredentialUsageTool(), t.upsertAssetPrivilegeTool(), t.upsertAssetFootholdTool(),
+		t.recordAttackStepTool(), t.recordAssetIntelTool(), t.linkAssetRelationTool(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
