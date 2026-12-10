@@ -10,7 +10,7 @@ export default function AttackTimelineTab({ taskId }: TaskTabProps) {
   const loadForTask = useAssetOpsStore((s) => s.loadForTask);
 
   useEffect(() => {
-    if (id > 0) void loadForTask(id, 500);
+    if (id > 0) void loadForTask(id, 200);
   }, [id, loadForTask]);
 
   if (id <= 0) return <p className="p-4 text-sm text-slate-400">任务 id 无效</p>;

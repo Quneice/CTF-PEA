@@ -510,8 +510,8 @@ func TestBackfillOpsObjects(t *testing.T) {
 		`SELECT privilege_level, status FROM asset_privileges LIMIT 1`).Scan(&level, &status); err != nil {
 		t.Fatalf("read privilege: %v", err)
 	}
-	if level != "local_admin" || status != "active" {
-		t.Fatalf("privilege = %s/%s, want local_admin/active", level, status)
+	if level != "admin" || status != "active" {
+		t.Fatalf("privilege = %s/%s, want admin/active", level, status)
 	}
 
 	var pathType, pathStatus string
@@ -538,5 +538,73 @@ func TestBackfillOpsObjects(t *testing.T) {
 	}
 	if second.Credentials != 0 || second.Privileges != 0 || second.AccessPaths != 0 || second.Intel != 0 {
 		t.Fatalf("second report = %+v, want no new rows", second)
+	}
+}
+
+func TestBackfillResumesPerPhaseCursor(t *testing.T) {
+	d := openOldSchemaAssetDB(t)
+	ctx := context.Background()
+	if r, err := d.BackfillAssetModelV2(ctx, 2); err != nil || r.Processed == 0 {
+		t.Fatalf("details seed: %+v %v", r, err)
+	}
+	if _, err := d.BackfillAssetMetadata(ctx, 2); err != nil {
+		t.Fatalf("metadata: %v", err)
+	}
+	again, err := d.BackfillAssetModelV2(ctx, 2)
+	if err != nil {
+		t.Fatalf("details resume: %v", err)
+	}
+	if again.Processed != 0 {
+		t.Fatalf("details resumed from newest phase and reprocessed %d assets", again.Processed)
+	}
+	if _, err := d.BackfillAssetServices(ctx, 2); err != nil {
+		t.Fatalf("services: %v", err)
+	}
+	againSvc, err := d.BackfillAssetServices(ctx, 2)
+	if err != nil {
+		t.Fatalf("services resume: %v", err)
+	}
+	if againSvc.Processed != 0 {
+		t.Fatalf("services reprocessed %d assets", againSvc.Processed)
+	}
+}
+
+func TestBackfillMetadataSetsNetworkPositionAndPrimaryCategory(t *testing.T) {
+	d, store, _ := testSetup(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	ipID, err := store.UpsertIP(UpsertIPReq{IP: "10.255.0.9"})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	var segID int64
+	if err := d.QueryRow(`
+INSERT INTO network_segments(cidr, label, layer) VALUES ('10.255.0.0/24', 'lab', 'internal') RETURNING id`).Scan(&segID); err != nil {
+		t.Fatalf("insert segment: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET segment_id=?1 WHERE id=?2`, segID, ipID); err != nil {
+		t.Fatalf("attach segment: %v", err)
+	}
+	appID, err := store.UpsertApp(UpsertAppReq{Name: "Legacy OA", Category: "OA"})
+	if err != nil {
+		t.Fatalf("upsert app: %v", err)
+	}
+	if _, err := d.BackfillAssetMetadata(ctx, 10); err != nil {
+		t.Fatalf("metadata backfill: %v", err)
+	}
+	var position string
+	if err := d.QueryRow(`SELECT network_position FROM assets WHERE id=?1`, ipID).Scan(&position); err != nil {
+		t.Fatalf("load position: %v", err)
+	}
+	if position != "internal" {
+		t.Fatalf("network_position = %q, want internal", position)
+	}
+	var primary int64
+	if err := d.QueryRow(`SELECT primary_category_id FROM assets WHERE id=?1`, appID).Scan(&primary); err != nil {
+		t.Fatalf("load primary category: %v", err)
+	}
+	if primary == 0 {
+		t.Fatalf("primary_category_id not backfilled")
 	}
 }

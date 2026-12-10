@@ -268,6 +268,13 @@ VALUES (?1, ?2, 'test', 'route fixture')`, task.ID, assetID); err != nil {
 	if items[0].NetworkPosition != "internal" || items[0].EngagementState != "controlled" {
 		t.Fatalf("patched fields = %+v", items[0])
 	}
+	var projection string
+	if err := d.QueryRow(`SELECT network_position FROM assets WHERE id=?1`, assetID).Scan(&projection); err != nil {
+		t.Fatalf("load network projection: %v", err)
+	}
+	if projection != "internal" {
+		t.Fatalf("assets.network_position = %q, want internal", projection)
+	}
 }
 
 func TestAssetOpsListRoutes(t *testing.T) {

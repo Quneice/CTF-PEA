@@ -33,14 +33,10 @@ func (d *DB) BackfillAssetModelV2(ctx context.Context, batchSize int) (AssetBack
 	if batchSize <= 0 {
 		batchSize = 500
 	}
-	state, err := d.AssetModelState(ctx)
-	if err != nil {
-		return report, err
-	}
-	lastID := int64(0)
-	if state.Phase == "details" {
-		lastID = state.LastID
-	}
+	// Resume from THIS phase's cursor. AssetModelState returns the newest phase
+	// row, which after a full run is an ops sub-phase — using it here would rescan
+	// the whole table on every startup.
+	lastID := d.assetModelPhaseCursor(ctx, "details")
 
 	batchNo := 0
 	for {
@@ -65,14 +61,18 @@ func (d *DB) BackfillAssetModelV2(ctx context.Context, batchSize int) (AssetBack
 		if err != nil {
 			return report, fmt.Errorf("begin asset backfill batch: %w", err)
 		}
+		failed := false
 		for _, a := range assets {
 			inserted, detailErr := upsertAssetDetailTx(tx, a)
 			report.Processed++
-			lastID = a.ID
 			if detailErr != nil {
+				// Do not advance past a failed row: stop this batch so the next
+				// run retries it instead of silently skipping it forever.
 				report.Failed++
-				continue
+				failed = true
+				break
 			}
+			lastID = a.ID
 			if inserted {
 				report.Inserted++
 			} else {
@@ -86,7 +86,7 @@ func (d *DB) BackfillAssetModelV2(ctx context.Context, batchSize int) (AssetBack
 		if err := d.MarkAssetModelPhase(ctx, "details", batchNo, lastID); err != nil {
 			return report, err
 		}
-		if len(assets) < batchSize {
+		if failed || len(assets) < batchSize {
 			break
 		}
 	}
@@ -360,14 +360,7 @@ func (d *DB) BackfillAssetServices(ctx context.Context, batchSize int) (AssetSer
 	if batchSize <= 0 {
 		batchSize = 500
 	}
-	state, err := d.AssetModelState(ctx)
-	if err != nil {
-		return report, err
-	}
-	lastID := int64(0)
-	if state.Phase == "services" {
-		lastID = state.LastID
-	}
+	lastID := d.assetModelPhaseCursor(ctx, "services")
 
 	batchNo := 0
 	for {
@@ -393,14 +386,16 @@ ORDER BY id LIMIT ?2`, lastID, batchSize)
 		if err != nil {
 			return report, fmt.Errorf("begin service backfill batch: %w", err)
 		}
+		failed := false
 		for _, a := range assets {
 			report.Processed++
-			lastID = a.ID
 			created, reused, processErr := backfillServiceForAssetTx(tx, a)
 			if processErr != nil {
 				report.Failed++
-				continue
+				failed = true
+				break
 			}
+			lastID = a.ID
 			report.Created += created
 			report.Reused += reused
 		}
@@ -411,7 +406,7 @@ ORDER BY id LIMIT ?2`, lastID, batchSize)
 		if err := d.MarkAssetModelPhase(ctx, "services", batchNo, lastID); err != nil {
 			return report, err
 		}
-		if len(assets) < batchSize {
+		if failed || len(assets) < batchSize {
 			break
 		}
 	}
@@ -704,14 +699,7 @@ func (d *DB) BackfillAssetMetadata(ctx context.Context, batchSize int) (AssetMet
 	if err := d.Assets().EnsureDefaultAssetCategories(0); err != nil {
 		return report, err
 	}
-	state, err := d.AssetModelState(ctx)
-	if err != nil {
-		return report, err
-	}
-	lastID := int64(0)
-	if state.Phase == "metadata" {
-		lastID = state.LastID
-	}
+	lastID := d.assetModelPhaseCursor(ctx, "metadata")
 
 	batchNo := 0
 	for {
@@ -735,28 +723,39 @@ func (d *DB) BackfillAssetMetadata(ctx context.Context, batchSize int) (AssetMet
 		if err != nil {
 			return report, fmt.Errorf("begin metadata backfill batch: %w", err)
 		}
+		failed := false
 		for _, a := range assets {
 			report.Processed++
-			lastID = a.ID
 			statusInserted, err := backfillAssetStatusTx(tx, a)
 			if err != nil {
 				report.Failed++
-			} else if statusInserted {
+				failed = true
+				break
+			}
+			if statusInserted {
 				report.StatusInserted++
 			}
 			categoryLinks, tagLinks, err := backfillAssetCategoriesTx(tx, a)
 			if err != nil {
 				report.Failed++
-			} else {
-				report.CategoryLinks += categoryLinks
-				report.TagLinks += tagLinks
+				failed = true
+				break
+			}
+			report.CategoryLinks += categoryLinks
+			report.TagLinks += tagLinks
+			if err := backfillAssetNetworkPositionTx(tx, a); err != nil {
+				report.Failed++
+				failed = true
+				break
 			}
 			dnsInserted, err := backfillAssetDNSTx(tx, a)
 			if err != nil {
 				report.Failed++
-			} else {
-				report.DNSInserted += dnsInserted
+				failed = true
+				break
 			}
+			report.DNSInserted += dnsInserted
+			lastID = a.ID
 		}
 		if err := tx.Commit(); err != nil {
 			return report, fmt.Errorf("commit metadata backfill batch: %w", err)
@@ -765,7 +764,7 @@ func (d *DB) BackfillAssetMetadata(ctx context.Context, batchSize int) (AssetMet
 		if err := d.MarkAssetModelPhase(ctx, "metadata", batchNo, lastID); err != nil {
 			return report, err
 		}
-		if len(assets) < batchSize {
+		if failed || len(assets) < batchSize {
 			break
 		}
 	}
@@ -855,6 +854,10 @@ func backfillAssetCategoriesTx(tx *sql.Tx, a *Asset) (categoryLinks, tagLinks in
 		if added {
 			categoryLinks++
 		}
+		if _, err := tx.Exec(`UPDATE assets SET primary_category_id=?1 WHERE id=?2 AND primary_category_id=0`,
+			categoryID, a.ID); err != nil {
+			return categoryLinks, tagLinks, err
+		}
 	}
 	for _, tag := range a.Tags {
 		if strings.TrimSpace(tag) == "" {
@@ -873,6 +876,27 @@ func backfillAssetCategoriesTx(tx *sql.Tx, a *Asset) (categoryLinks, tagLinks in
 		}
 	}
 	return categoryLinks, tagLinks, nil
+}
+
+// backfillAssetNetworkPositionTx derives the external/internal projection from
+// the asset's network segment layer. It never overwrites a value already set by
+// a manual task-context patch.
+func backfillAssetNetworkPositionTx(tx *sql.Tx, a *Asset) error {
+	position := ""
+	switch strings.ToLower(strings.TrimSpace(a.SegmentLayer)) {
+	case "internet", "external", "boundary", "dmz":
+		position = "external"
+	case "internal":
+		position = "internal"
+	}
+	if position == "" {
+		return nil
+	}
+	_, err := tx.Exec(`
+UPDATE assets SET network_position=?1
+WHERE id=?2 AND (network_position IS NULL OR network_position='' OR network_position='unknown')`,
+		position, a.ID)
+	return err
 }
 
 func backfillAssetDNSTx(tx *sql.Tx, a *Asset) (int, error) {
@@ -1180,7 +1204,7 @@ FROM host_access WHERE id > ?1 ORDER BY id LIMIT ?2`, lastID, batchSize)
 			level := "user"
 			switch r.privilege {
 			case "admin":
-				level = "local_admin"
+				level = "admin"
 			case "system":
 				level = "system"
 			case "domain_admin":
@@ -1189,7 +1213,7 @@ FROM host_access WHERE id > ?1 ORDER BY id LIMIT ?2`, lastID, batchSize)
 			status := "active"
 			switch r.status {
 			case "lost":
-				status = "lost"
+				status = "expired"
 			case "closed":
 				status = "revoked"
 			}

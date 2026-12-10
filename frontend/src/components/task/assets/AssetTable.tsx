@@ -147,8 +147,8 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
           <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
             <Cell mono>{a.domain || DASH}</Cell>
             <Cell>{a.icp || DASH}</Cell>
+            <OpsCell asset={a} />
             <Cell>
-              <OpsCell asset={a} />
               <SourceCell asset={a} />
             </Cell>
             {removeButton(a)}
@@ -168,8 +168,8 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell>
               <Chips items={(a.openPorts ?? []).map((p) => (p.service ? `${p.port}/${p.service}` : String(p.port)))} mono />
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
-              <OpsCell asset={a} />
               <SourceCell asset={a} />
             </Cell>
             {removeButton(a)}
@@ -187,8 +187,8 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell mono title={Array.isArray(a.recordValue) ? a.recordValue.join(', ') : a.recordValue} truncateClass="max-w-xs truncate">
               {(Array.isArray(a.recordValue) ? a.recordValue.join(', ') : a.recordValue) || DASH}
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
-              <OpsCell asset={a} />
               <SourceCell asset={a} />
             </Cell>
             {removeButton(a)}
@@ -209,8 +209,8 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell>
               <Chips items={a.technologies ?? []} />
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
-              <OpsCell asset={a} />
               <SourceCell asset={a} />
             </Cell>
             {removeButton(a)}
@@ -275,8 +275,8 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
                 mono
               />
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
-              <OpsCell asset={a} />
               <SourceCell asset={a} />
             </Cell>
             {removeButton(a)}

@@ -103,7 +103,12 @@ func (s *AssetStore) UpdateTaskAssetContext(taskID, assetID int64, patch TaskAss
 		return fmt.Errorf("no asset-context fields to update")
 	}
 	args = append(args, taskID, assetID)
-	res, err := s.db.Exec(`UPDATE task_asset_links SET `+strings.Join(sets, ", ")+` WHERE task_id = ? AND asset_id = ?`, args...)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	res, err := tx.Exec(`UPDATE task_asset_links SET `+strings.Join(sets, ", ")+` WHERE task_id = ? AND asset_id = ?`, args...)
 	if err != nil {
 		return err
 	}
@@ -114,5 +119,13 @@ func (s *AssetStore) UpdateTaskAssetContext(taskID, assetID int64, patch TaskAss
 	if n == 0 {
 		return fmt.Errorf("%w: task %d asset %d", ErrTaskAssetLinkNotFound, taskID, assetID)
 	}
-	return nil
+	// Keep the asset-level projection in sync with the task-context patch; the
+	// DSL/tree/AI summaries read assets.network_position, not the link column.
+	if patch.NetworkPosition != nil {
+		if _, err := tx.Exec(`UPDATE assets SET network_position=?1 WHERE id=?2`,
+			strings.TrimSpace(*patch.NetworkPosition), assetID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
