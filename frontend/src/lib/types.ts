@@ -674,6 +674,7 @@ export interface AssetTreeNode {
   privilegeCount?: number;
   footholdCount?: number;
   accessPathCount?: number;
+  summary?: string;
   services?: number;
   endpoints?: number;
 }

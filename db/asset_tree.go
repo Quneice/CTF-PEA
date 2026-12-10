@@ -1,9 +1,12 @@
 package db
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 // Asset library tree: the same parent rules as the findings asset tree
@@ -40,6 +43,8 @@ type AssetTreeNode struct {
 	PrivilegeCount    int     `json:"privilege_count,omitempty"`
 	FootholdCount     int     `json:"foothold_count,omitempty"`
 	AccessPathCount   int     `json:"access_path_count,omitempty"`
+	// Summary is a compact, type-specific secondary row (ICP/record/ports/tech…).
+	Summary string `json:"summary,omitempty"`
 
 	// Subtree counts (descendants only) for expandable rows.
 	Services  int `json:"services,omitempty"`
@@ -71,6 +76,18 @@ type assetTreeMeta struct {
 	privilegeCount    int
 	footholdCount     int
 	accessPathCount   int
+	icp               string
+	cSegment          string
+	recordType        string
+	recordValue       string
+	statusCode        int
+	pageTitle         string
+	technologies      string
+	bundleID          string
+	appICP            string
+	openPorts         string
+	boundDomains      string
+	params            string
 }
 
 // BuildAssetTree loads the library once, then prunes to the filtered subtrees.
@@ -86,7 +103,11 @@ func (d *DB) BuildAssetTree(dsl, typ string) (*AssetTree, error) {
        COALESCE(a.activity_level,'unknown'), COALESCE(a.activity_score,0),
        COALESCE(a.network_position,'unknown'), COALESCE(a.primary_category_id,0),
        COALESCE(cat.name,''), COALESCE(a.privilege_count,0), COALESCE(a.foothold_count,0),
-       COALESCE(a.access_path_count,0)
+       COALESCE(a.access_path_count,0),
+       COALESCE(a.icp,''), COALESCE(a.c_segment,''), COALESCE(a.record_type,''),
+       COALESCE(a.record_value,'[]'), COALESCE(a.status_code,0), COALESCE(a.page_title,''),
+       COALESCE(a.technologies,'[]'), COALESCE(a.bundle_id,''), COALESCE(a.app_icp,''),
+       COALESCE(a.open_ports,'[]'), COALESCE(a.bound_domains,'[]'), COALESCE(a.params,'[]')
 FROM assets a
 LEFT JOIN network_segments seg ON seg.id = a.segment_id
 LEFT JOIN pivots p ON p.id = a.via_pivot_id
@@ -107,7 +128,10 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			&meta.pivotID, &meta.pivotKind, &meta.pivotStatus,
 			&meta.detailKind, &meta.onlineStatus, &meta.activityLevel, &meta.activityScore,
 			&meta.networkPosition, &meta.primaryCategoryID, &meta.categoryName,
-			&meta.privilegeCount, &meta.footholdCount, &meta.accessPathCount); err != nil {
+			&meta.privilegeCount, &meta.footholdCount, &meta.accessPathCount,
+			&meta.icp, &meta.cSegment, &meta.recordType, &meta.recordValue,
+			&meta.statusCode, &meta.pageTitle, &meta.technologies, &meta.bundleID,
+			&meta.appICP, &meta.openPorts, &meta.boundDomains, &meta.params); err != nil {
 			return nil, err
 		}
 		byID[a.id] = a
@@ -239,6 +263,7 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			node.PrivilegeCount = meta.privilegeCount
 			node.FootholdCount = meta.footholdCount
 			node.AccessPathCount = meta.accessPathCount
+			node.Summary = assetTreeSummary(&node, byID[n.AssetID], meta)
 		}
 		out = append(out, node)
 	}
@@ -373,4 +398,139 @@ func sortAssetTreeNodes(nodes []AssetTreeNode) {
 		}
 		return a.Label < b.Label
 	})
+}
+
+// assetTreeSummary builds the compact secondary line shown beside a tree row.
+// It stays type-specific and bounded so the payload/DOM do not grow with every
+// JSON column.
+func assetTreeSummary(node *AssetTreeNode, a *assetRow, meta assetTreeMeta) string {
+	if node == nil {
+		return ""
+	}
+	parts := make([]string, 0, 6)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			parts = append(parts, v)
+		}
+	}
+	switch node.Kind {
+	case "root_domain":
+		add(meta.icp)
+	case "subdomain":
+		if a != nil && a.rootDomain != "" && a.rootDomain != a.domain {
+			add("根域 " + a.rootDomain)
+		}
+		if meta.recordType != "" {
+			values := jsonStrings(meta.recordValue)
+			if len(values) > 3 {
+				values = values[:3]
+			}
+			rec := meta.recordType
+			if len(values) > 0 {
+				rec += " " + strings.Join(values, ", ")
+			}
+			add(rec)
+		}
+	case "ip":
+		add(meta.cSegment)
+		if ports := jsonPorts(meta.openPorts); len(ports) > 0 {
+			if len(ports) > 8 {
+				ports = ports[:8]
+			}
+			add("端口 " + strings.Join(ports, ", "))
+		}
+		if n := len(jsonStrings(meta.boundDomains)); n > 0 {
+			add(fmt.Sprintf("绑定域名 %d", n))
+		}
+	case "app":
+		add(meta.bundleID)
+		add(meta.categoryName)
+		add(meta.appICP)
+	case "service":
+		if a != nil {
+			if a.url != "" && a.url != node.Label {
+				add(a.url)
+			}
+			host := a.domain
+			if host == "" {
+				host = a.ip
+			}
+			if host != "" && !strings.Contains(node.Label, host) {
+				add(host)
+			}
+			if a.port > 0 {
+				add("端口 " + strconv.Itoa(a.port))
+			}
+		}
+		if meta.statusCode > 0 {
+			add("HTTP " + strconv.Itoa(meta.statusCode))
+		}
+		add(meta.pageTitle)
+		if tech := jsonStrings(meta.technologies); len(tech) > 0 {
+			if len(tech) > 4 {
+				tech = tech[:4]
+			}
+			add(strings.Join(tech, "/"))
+		}
+	case "endpoint":
+		if a != nil && a.url != "" && a.url != node.Label {
+			add(a.url)
+		}
+		if n := jsonLen(meta.params); n > 0 {
+			add(fmt.Sprintf("参数 %d", n))
+		}
+	}
+	return truncateTreeSummary(strings.Join(parts, " · "), 240)
+}
+
+func jsonStrings(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	if json.Unmarshal([]byte(raw), &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func jsonPorts(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var items []PortService
+	if json.Unmarshal([]byte(raw), &items) != nil {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.Port <= 0 {
+			continue
+		}
+		if item.Service != "" {
+			out = append(out, fmt.Sprintf("%d/%s", item.Port, item.Service))
+		} else {
+			out = append(out, strconv.Itoa(item.Port))
+		}
+	}
+	return out
+}
+
+func jsonLen(raw string) int {
+	if raw == "" {
+		return 0
+	}
+	var items []any
+	if json.Unmarshal([]byte(raw), &items) != nil {
+		return 0
+	}
+	return len(items)
+}
+
+func truncateTreeSummary(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	return string([]rune(s)[:maxRunes]) + "…"
 }

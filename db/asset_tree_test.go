@@ -2,6 +2,7 @@ package db
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -9,7 +10,7 @@ func TestBuildAssetTreeIPHierarchyAndNetwork(t *testing.T) {
 	d := openNetworkTestDB(t)
 	as := d.Assets()
 
-	if _, err := as.UpsertRootDomain(UpsertRootDomainReq{Domain: "example.com"}); err != nil {
+	if _, err := as.UpsertRootDomain(UpsertRootDomainReq{Domain: "example.com", ICP: "京ICP备123号"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := as.UpsertSubdomain(UpsertSubdomainReq{
@@ -73,6 +74,21 @@ func TestBuildAssetTreeIPHierarchyAndNetwork(t *testing.T) {
 	}
 	if byKey[assetKey(ipID)].Services == 0 || byKey[assetKey(ipID)].Endpoints == 0 {
 		t.Fatalf("subtree counts = %+v", byKey[assetKey(ipID)])
+	}
+	if ip.Summary == "" || !strings.Contains(ip.Summary, "端口") {
+		t.Fatalf("ip summary = %q", ip.Summary)
+	}
+	svc := byKey[assetKey(svcID)]
+	if !strings.Contains(svc.Summary, "8443") {
+		t.Fatalf("service summary = %q", svc.Summary)
+	}
+	for _, n := range tree.Nodes {
+		if n.Kind == "subdomain" && (!strings.Contains(n.Summary, "根域 example.com") || !strings.Contains(n.Summary, "A 10.1.2.3")) {
+			t.Fatalf("subdomain summary = %q", n.Summary)
+		}
+		if n.Kind == "root_domain" && !strings.Contains(n.Summary, "京ICP备123号") {
+			t.Fatalf("root summary = %q", n.Summary)
+		}
 	}
 
 	// A DSL filter narrows the visible set to matching assets + ancestors.

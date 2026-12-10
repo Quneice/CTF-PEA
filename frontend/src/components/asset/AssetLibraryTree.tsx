@@ -5,7 +5,6 @@ import {
   CircleDashed,
   Eye,
   Globe,
-  Layers,
   LayoutTemplate,
   Link as LinkIcon,
   Network,
@@ -13,6 +12,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import type { AssetTreeNode } from '@/lib/types';
+import { formatDate } from '@/lib/formatters';
 import Pagination from '@/components/common/Pagination';
 import AssetStatusBadge from './AssetStatusBadge';
 
@@ -112,31 +112,6 @@ function StatusPill({ status }: { status?: string }) {
   return null;
 }
 
-function NetworkPills({ node }: { node: TreeNode }) {
-  return (
-    <>
-      {node.segmentLabel && (
-        <span
-          title={`安全域 ${node.segmentLabel}${node.segmentLayer ? `(${node.segmentLayer})` : ''}`}
-          className="inline-flex max-w-[12rem] shrink-0 items-center gap-0.5 truncate rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-900/50 dark:text-sky-300"
-        >
-          <Layers className="h-2.5 w-2.5 shrink-0" />
-          <span className="truncate">{node.segmentLabel}</span>
-        </span>
-      )}
-      {node.pivotKind && (
-        <span
-          title={`跳板 #${node.viaPivotId ?? ''} ${node.pivotKind}/${node.pivotStatus ?? ''}`}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
-        >
-          <Network className="h-2.5 w-2.5" />
-          跳板
-        </span>
-      )}
-    </>
-  );
-}
-
 function TreeRow({
   node,
   open,
@@ -154,97 +129,119 @@ function TreeRow({
 }) {
   const Icon = KIND_ICON[node.kind] ?? CircleDashed;
   const hasChildren = node.children.length > 0;
+  const detail = [
+    node.summary,
+    (node.services ?? 0) > 0 ? `服务 ${node.services}` : "",
+    (node.endpoints ?? 0) > 0 ? `接口 ${node.endpoints}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const ops = [
+    node.privilegeCount ? `权 ${node.privilegeCount}` : "",
+    node.footholdCount ? `据 ${node.footholdCount}` : "",
+    node.accessPathCount ? `路 ${node.accessPathCount}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const network = node.networkPosition && node.networkPosition !== "unknown" ? node.networkPosition : "";
+  const networkText = network === "internal" ? "内网" : network === "external" ? "外网" : network;
+  const networkLabel = [networkText, node.pivotKind ? "跳板" : ""].filter(Boolean).join(" · ");
   return (
-    <div
-      className="flex items-center gap-1 rounded-md pr-2 text-sm hover:bg-slate-100 dark:hover:bg-slate-800/70"
-      style={{ paddingLeft: `${node.depth * 14 + 4}px` }}
-    >
-      {node.assetId ? (
-        <input
-          type="checkbox"
-          checked={selected}
-          onChange={() => onToggleSelect(node.assetId!)}
-          aria-label={`选择资产 ${node.label}`}
-          className="shrink-0"
-        />
-      ) : (
-        <span className="w-3.5 shrink-0" />
-      )}
-      {hasChildren ? (
-        <button
-          type="button"
-          aria-label={open ? `折叠 ${node.label}` : `展开 ${node.label}`}
-          onClick={onToggle}
-          className="shrink-0 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+    <tr className="border-t border-slate-100 align-middle hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50">
+      <td className="px-2 py-1.5">
+        <div className="flex min-w-0 items-center gap-1" style={{ paddingLeft: `${node.depth * 14}px` }}>
+          {node.assetId ? (
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={() => onToggleSelect(node.assetId!)}
+              aria-label={`选择资产 ${node.label}`}
+              className="shrink-0"
+            />
+          ) : (
+            <span className="w-3.5 shrink-0" />
+          )}
+          {hasChildren ? (
+            <button
+              type="button"
+              aria-label={open ? `折叠 ${node.label}` : `展开 ${node.label}`}
+              onClick={onToggle}
+              className="shrink-0 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+            >
+              <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-90' : ''}`} />
+            </button>
+          ) : (
+            <span className="w-4 shrink-0" />
+          )}
+          <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => {
+              // 有子节点的行优先展开/折叠,避免打开详情抽屉后遮住顶部页签;
+              // 详情走右侧眼睛按钮,叶子资产仍可直接点开。
+              if (hasChildren) onToggle();
+              else if (node.assetId) onOpenDetail(node.assetId);
+            }}
+            className="min-w-0 flex-1 truncate py-0.5 text-left text-[13px] hover:text-emerald-600 dark:hover:text-emerald-400"
+            title={`${KIND_LABEL[node.kind] ?? node.kind} · ${node.label}`}
+          >
+            {node.label}
+          </button>
+        </div>
+      </td>
+      <td className="px-2 py-1.5">
+        <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400" title={detail || undefined}>
+          {detail || "—"}
+        </span>
+      </td>
+      <td className="px-2 py-1.5">
+        {node.onlineStatus ? (
+          <AssetStatusBadge status={node.onlineStatus} />
+        ) : node.assetStatus ? (
+          <StatusPill status={node.assetStatus} />
+        ) : (
+          <span className="text-[11px] text-slate-400">—</span>
+        )}
+      </td>
+      <td className="px-2 py-1.5">
+        {node.categoryName ? (
+          <span className="inline-block max-w-full truncate rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+            {node.categoryName}
+          </span>
+        ) : (
+          <span className="text-[11px] text-slate-400">—</span>
+        )}
+      </td>
+      <td className="px-2 py-1.5">
+        <span
+          className="block truncate text-[11px] text-slate-500 dark:text-slate-400"
+          title={[networkText, node.segmentLabel, node.pivotKind].filter(Boolean).join(" · ")}
         >
-          <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-90' : ''}`} />
-        </button>
-      ) : (
-        <span className="w-4 shrink-0" />
-      )}
-      <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-      <button
-        type="button"
-        onClick={() => {
-          // 有子节点的行优先展开/折叠,避免打开详情抽屉后遮住顶部页签;
-          // 详情走右侧眼睛按钮,叶子资产仍可直接点开。
-          if (hasChildren) onToggle();
-          else if (node.assetId) onOpenDetail(node.assetId);
-        }}
-        className="min-w-0 flex-1 truncate py-1 text-left hover:text-emerald-600 dark:hover:text-emerald-400"
-        title={`${KIND_LABEL[node.kind] ?? node.kind} · ${node.label}`}
-      >
-        {node.label}
-      </button>
-      {node.assetId ? (
-        <button
-          type="button"
-          onClick={() => onOpenDetail(node.assetId!)}
-          className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-          title="查看详情"
-          aria-label={`查看 ${node.label} 详情`}
-        >
-          <Eye className="h-3 w-3" />
-        </button>
-      ) : null}
-      {node.onlineStatus ? <AssetStatusBadge status={node.onlineStatus} /> : <StatusPill status={node.assetStatus} />}
-      {node.categoryName ? (
-        <span className="shrink-0 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
-          {node.categoryName}
+          {networkLabel || "—"}
         </span>
-      ) : null}
-      {node.networkPosition && node.networkPosition !== 'unknown' ? (
-        <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
-          {node.networkPosition === 'internal' ? '内网' : node.networkPosition === 'external' ? '外网' : node.networkPosition}
+      </td>
+      <td className="px-2 py-1.5">
+        <span className="block truncate text-[10px] tabular-nums text-slate-500 dark:text-slate-400">{ops || "—"}</span>
+      </td>
+      <td className="px-2 py-1.5">
+        <span className="block truncate text-[10px] text-slate-400" title={node.lastSeen}>
+          {node.lastSeen ? formatDate(node.lastSeen) : "—"}
         </span>
-      ) : null}
-      {(node.privilegeCount ?? 0) > 0 ? (
-        <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700 dark:bg-amber-900/50 dark:text-amber-300">
-          {node.privilegeCount} 权限
-        </span>
-      ) : null}
-      {(node.footholdCount ?? 0) > 0 ? (
-        <span className="shrink-0 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] tabular-nums text-rose-700 dark:bg-rose-900/50 dark:text-rose-300">
-          {node.footholdCount} 据点
-        </span>
-      ) : null}
-      {(node.accessPathCount ?? 0) > 0 ? (
-        <span className="shrink-0 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] tabular-nums text-violet-700 dark:bg-violet-900/50 dark:text-violet-300">
-          {node.accessPathCount} 路径
-        </span>
-      ) : null}
-      <NetworkPills node={node} />
-      {(node.services ?? 0) > 0 && (
-        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-          {node.services} 服务
-        </span>
-      )}
-      {(node.endpoints ?? 0) > 0 && (
-        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-          {node.endpoints} 接口
-        </span>
-      )}
-    </div>
+      </td>
+      <td className="px-2 py-1 text-right">
+        {node.assetId ? (
+          <button
+            type="button"
+            onClick={() => onOpenDetail(node.assetId!)}
+            className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+            title="查看详情"
+            aria-label={`查看 ${node.label} 详情`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </td>
+    </tr>
   );
 }
 
@@ -359,26 +356,58 @@ export default function AssetLibraryTree({
           {error}
         </p>
       )}
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 p-1 dark:border-slate-800">
-        {loading ? (
-          <p className="p-3 text-xs text-slate-400 dark:text-slate-500">加载资产树…</p>
-        ) : flatRows.length === 0 ? (
-          <p className="p-3 text-xs text-slate-400 dark:text-slate-500">
-            {keyword.trim() ? '树内没有匹配的标签。' : '当前筛选下没有资产。'}
-          </p>
-        ) : (
-          pageRows.map((node) => (
-            <TreeRow
-              key={node.key}
-              node={node}
-              open={searchKeys ? true : expanded.has(node.key)}
-              selected={node.assetId ? selectedIds.includes(node.assetId) : false}
-              onToggle={() => toggle(node.key)}
-              onToggleSelect={onToggleSelect}
-              onOpenDetail={onOpenDetail}
-            />
-          ))
-        )}
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+        <table className="w-full min-w-[980px] table-fixed border-collapse text-sm">
+          <colgroup>
+            <col className="w-[25%]" />
+            <col className="w-[27%]" />
+            <col className="w-[8%]" />
+            <col className="w-[9%]" />
+            <col className="w-[7%]" />
+            <col className="w-[9%]" />
+            <col className="w-[9%]" />
+            <col className="w-[6%]" />
+          </colgroup>
+          <thead className="sticky top-0 z-10 bg-slate-50 text-left text-[11px] text-slate-500 dark:bg-slate-900 dark:text-slate-400">
+            <tr>
+              <th className="px-2 py-1.5 font-medium">资产</th>
+              <th className="px-2 py-1.5 font-medium">详情</th>
+              <th className="px-2 py-1.5 font-medium">状态</th>
+              <th className="px-2 py-1.5 font-medium">分类</th>
+              <th className="px-2 py-1.5 font-medium">网络</th>
+              <th className="px-2 py-1.5 font-medium">攻防</th>
+              <th className="px-2 py-1.5 font-medium">最近活跃</th>
+              <th className="px-2 py-1.5 font-medium" />
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr>
+                <td colSpan={8} className="p-3 text-xs text-slate-400 dark:text-slate-500">
+                  加载资产树…
+                </td>
+              </tr>
+            ) : flatRows.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="p-3 text-xs text-slate-400 dark:text-slate-500">
+                  {keyword.trim() ? '树内没有匹配的标签。' : '当前筛选下没有资产。'}
+                </td>
+              </tr>
+            ) : (
+              pageRows.map((node) => (
+                <TreeRow
+                  key={node.key}
+                  node={node}
+                  open={searchKeys ? true : expanded.has(node.key)}
+                  selected={node.assetId ? selectedIds.includes(node.assetId) : false}
+                  onToggle={() => toggle(node.key)}
+                  onToggleSelect={onToggleSelect}
+                  onOpenDetail={onOpenDetail}
+                />
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
       {flatRows.length > TREE_PAGE_SIZE && !loading ? (
         <Pagination page={currentPage} totalPages={totalPages} onPage={setPage} total={flatRows.length} />

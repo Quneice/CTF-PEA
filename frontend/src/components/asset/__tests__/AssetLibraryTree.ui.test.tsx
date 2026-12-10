@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach } from "vitest";
 import { describe, expect, it, vi } from "vitest";
+
+afterEach(cleanup);
 import type { AssetTreeNode } from "@/lib/types";
 import AssetLibraryTree, { flattenTreeRows } from "../AssetLibraryTree";
 
@@ -54,6 +57,26 @@ describe("AssetLibraryTree pagination and labels", () => {
     fireEvent.click(screen.getByRole("button", { name: "10.0.0.1" }));
     expect(onOpenDetail).not.toHaveBeenCalled();
     expect(screen.getByText("ssh")).toBeTruthy();
+  });
+
+  it("shows the type-specific summary and keeps one cell per column", () => {
+    render(
+      tree({
+        nodes: [
+          {
+            key: "a:1",
+            kind: "root_domain",
+            label: "example.com",
+            assetId: 1,
+            summary: "ICP 京ICP备123号",
+            services: 3,
+            endpoints: 5,
+          },
+        ],
+      }),
+    );
+    expect(screen.getByText(/ICP 京ICP备123号/)).toBeTruthy();
+    expect(screen.getAllByRole("cell")).toHaveLength(screen.getAllByRole("columnheader").length);
   });
 
   it("flattenTreeRows respects collapsed nodes", () => {

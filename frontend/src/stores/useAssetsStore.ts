@@ -213,6 +213,7 @@ interface RawAssetTreeNode {
   privilege_count?: number;
   foothold_count?: number;
   access_path_count?: number;
+  summary?: string;
 }
 
 function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
@@ -243,6 +244,7 @@ function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
     privilegeCount: raw.privilege_count,
     footholdCount: raw.foothold_count,
     accessPathCount: raw.access_path_count,
+    summary: raw.summary || undefined,
   };
 }
 
