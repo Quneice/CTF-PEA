@@ -9,6 +9,7 @@ import {
   Link as LinkIcon,
   Network,
   Search,
+  Shield,
   Smartphone,
 } from 'lucide-react';
 import type { AssetTreeNode } from '@/lib/types';
@@ -37,6 +38,7 @@ const KIND_ICON: Record<string, typeof Globe> = {
   app: Smartphone,
   service: LayoutTemplate,
   endpoint: LinkIcon,
+  segment: Shield,
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -47,6 +49,7 @@ const KIND_LABEL: Record<string, string> = {
   app: '应用',
   service: '服务',
   endpoint: '接口',
+  segment: '内网',
 };
 
 /** 每页渲染的树行数;大资产库只挂载这一页 DOM,避免一次性铺开数万行。 */
@@ -111,8 +114,10 @@ function TreeRow({
   const network = node.networkPosition && node.networkPosition !== "unknown" ? node.networkPosition : "";
   const networkText = network === "internal" ? "内网" : network === "external" ? "外网" : network;
   const networkLabel = [networkText, node.pivotKind ? "跳板" : ""].filter(Boolean).join(" · ");
+  // 只有"为展示层级带出的资产祖先"才淡化;企业/内网下拉等结构节点保持正常显示。
+  const dimmed = !hit && !!node.assetId;
   return (
-    <tr className={`border-t border-slate-100 align-middle hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50 ${hit ? "" : "opacity-60"}`}>
+    <tr className={`border-t border-slate-100 align-middle hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50 ${dimmed ? "opacity-60" : ""}`}>
       <td className="px-2 py-1.5">
         <div className="flex min-w-0 items-center gap-1" style={{ paddingLeft: `${node.depth * 14}px` }}>
           {node.assetId ? (

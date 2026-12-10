@@ -67,7 +67,7 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 		"register_pivot",
 		"登记一条已建立的隧道/跳板/反向代理：入口主机、类型（socks5/http/port_forward/reverse_http/tunnel）、proxy_url、目标网段/分段、证据。后续阶段用 list_network_map 发现并复用。若只给 target_cidr，会自动登记一个 internal 分段。",
 		obj(map[string]any{
-			"entry_asset_id":    idp("被攻陷的入口主机资产 id（可选）"),
+			"entry_asset_id":    idp("被攻陷的入口主机资产 id（强烈建议填写：资产树会把目标内网作为下拉挂在该入口资产下）"),
 			"kind":              map[string]any{"type": "string", "enum": []string{"socks5", "http", "port_forward", "reverse_http", "tunnel"}, "description": "跳板类型（必填）"},
 			"listen_host":       str("操作侧监听地址"),
 			"listen_port":       intp("操作侧监听端口"),

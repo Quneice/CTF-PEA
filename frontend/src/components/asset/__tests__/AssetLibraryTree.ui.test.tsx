@@ -100,6 +100,33 @@ describe("AssetLibraryTree pagination and labels", () => {
     expect(screen.getByText(/据 1/)).toBeTruthy();
   });
 
+  it("renders the internal network as a dropdown under its external entry", () => {
+    const internalLabel = "内网 · 生产内网 (10.20.30.0/24)";
+    render(
+      tree({
+        nodes: [
+          { key: "a:1", kind: "ip", label: "203.0.113.10", assetId: 1, networkPosition: "external" },
+          {
+            key: "p:1",
+            parent: "a:1",
+            kind: "segment",
+            label: internalLabel,
+            networkPosition: "internal",
+            pivotKind: "socks5",
+            summary: "经 203.0.113.10 · socks5 隧道",
+          },
+          { key: "a:2", parent: "p:1", kind: "ip", label: "10.20.30.40", assetId: 2, matched: true },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "203.0.113.10" }));
+    expect(screen.getByRole("button", { name: internalLabel })).toBeTruthy();
+    expect(screen.queryByLabelText(`选择资产 ${internalLabel}`)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: internalLabel }));
+    expect(screen.getByText("10.20.30.40")).toBeTruthy();
+    expect(screen.getByText(/socks5 隧道/)).toBeTruthy();
+  });
+
   it("page select-all skips context ancestors that do not match the filter", () => {
     const onToggleSelectAll = vi.fn();
     render(

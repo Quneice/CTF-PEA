@@ -17,6 +17,10 @@ func TestInternalAssetPromptCoverage(t *testing.T) {
 	if got := workerSystem("cleanup", "", "", "", ""); strings.Contains(got, "内网资产登记规约") {
 		t.Fatal("cleanup must not carry the internal asset registration block")
 	}
+	// 跳板必须登记入口资产,否则资产树无法把内网挂到外网入口下。
+	if !strings.Contains(internalAssetRegistrationBlock, "entry_asset_id") {
+		t.Fatal("internal asset block must require register_pivot entry_asset_id")
+	}
 }
 
 func TestPrivateAssetHostInference(t *testing.T) {

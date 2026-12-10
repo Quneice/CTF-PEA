@@ -159,6 +159,10 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 	}
 
 	nodes, parentOf := assembleAssetLibraryNodes(byID)
+	pivotNodes, err := d.attachPivotNodes(nodes, parentOf, byID, metaByID)
+	if err != nil {
+		return nil, err
+	}
 	if err := d.attachCompanyNodes(nodes, parentOf); err != nil {
 		return nil, err
 	}
@@ -253,6 +257,12 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			continue
 		}
 		svc, ep := walk(key)
+		if pn, ok := pivotNodes[key]; ok {
+			// 合成的「内网」下拉节点:没有 asset_id,只作为入口资产的分组。
+			pn.Services, pn.Endpoints = svc, ep
+			out = append(out, pn)
+			continue
+		}
 		node := AssetTreeNode{
 			Key: key, Parent: parentOf[key], Kind: n.Kind, Label: n.Label,
 			AssetID: n.AssetID, CompanyID: n.CompanyID,
@@ -291,6 +301,158 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 	}
 	sortAssetTreeNodes(out)
 	return &AssetTree{Nodes: out, Matched: matched, Total: len(byID)}, nil
+}
+
+// attachPivotNodes hangs each active pivot's internal network under its entry
+// asset as a synthetic "内网" dropdown node. Internal roots reached through the
+// pivot (via_pivot_id, or membership of the pivot's target segment) are
+// re-parented under that node while their own IP → service → endpoint hierarchy
+// stays intact. This turns "external entry → internal segment" into one visible
+// branch instead of unrelated company-level roots.
+func (d *DB) attachPivotNodes(
+	nodes map[string]*FindingAssetNode,
+	parentOf map[string]string,
+	byID map[int64]*assetRow,
+	metaByID map[int64]assetTreeMeta,
+) (map[string]AssetTreeNode, error) {
+	rows, err := d.Query(`
+SELECT p.id, p.entry_asset_id, p.kind, p.status,
+       COALESCE(p.target_cidr,''), COALESCE(seg.id,0),
+       COALESCE(seg.label,''), COALESCE(seg.cidr,''), COALESCE(seg.layer,''),
+       COALESCE(p.remote_host,''), COALESCE(p.remote_port,0), COALESCE(p.proxy_url,'')
+FROM pivots p
+LEFT JOIN network_segments seg
+       ON seg.id = COALESCE(p.target_segment_id,
+                            (SELECT s2.id FROM network_segments s2
+                             WHERE s2.cidr = p.target_cidr LIMIT 1))
+WHERE p.entry_asset_id IS NOT NULL AND p.status = 'active'
+ORDER BY p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]AssetTreeNode{}
+	pivotNodeByID := map[int64]string{}
+	// 同一分段可能有多条跳板:资产未带 via_pivot_id 时挂到最早登记的那条。
+	segmentPivot := map[int64]string{}
+	for rows.Next() {
+		var pivotID, entryID, segID int64
+		var kind, status, targetCIDR, segLabel, segCIDR, segLayer, remoteHost, proxyURL string
+		var remotePort int
+		if err := rows.Scan(&pivotID, &entryID, &kind, &status, &targetCIDR, &segID,
+			&segLabel, &segCIDR, &segLayer, &remoteHost, &remotePort, &proxyURL); err != nil {
+			return nil, err
+		}
+		entry, ok := byID[entryID]
+		if !ok {
+			continue
+		}
+		entryKey := assetKey(entryID)
+		key := "p:" + strconv.FormatInt(pivotID, 10)
+		label := pivotTreeLabel(segLabel, segCIDR, targetCIDR)
+		summaryParts := []string{"经 " + entry.label()}
+		if kind != "" {
+			summaryParts = append(summaryParts, kind+" 隧道")
+		}
+		if proxyURL != "" {
+			summaryParts = append(summaryParts, proxyURL)
+		} else if remoteHost != "" {
+			if remotePort > 0 {
+				summaryParts = append(summaryParts, fmt.Sprintf("%s:%d", remoteHost, remotePort))
+			} else {
+				summaryParts = append(summaryParts, remoteHost)
+			}
+		}
+		node := AssetTreeNode{
+			Key: key, Parent: entryKey, Kind: "segment", Label: label,
+			CompanyID: entry.companyID, PivotKind: kind, PivotStatus: status,
+			NetworkPosition: "internal",
+			Summary:         truncateTreeSummary(strings.Join(summaryParts, " · "), 240),
+		}
+		if segID > 0 {
+			sid := segID
+			node.SegmentID = &sid
+		}
+		pid := pivotID
+		node.ViaPivotID = &pid
+		node.SegmentLabel = segLabel
+		node.SegmentLayer = segLayer
+
+		nodes[key] = &FindingAssetNode{
+			Key: key, Kind: "segment", Label: label,
+			CompanyID: entry.companyID, Parent: entryKey,
+		}
+		parentOf[key] = entryKey
+		out[key] = node
+		pivotNodeByID[pivotID] = key
+		if segID > 0 {
+			if _, exists := segmentPivot[segID]; !exists {
+				segmentPivot[segID] = key
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for id, meta := range metaByID {
+		key := assetKey(id)
+		if parentOf[key] != "" {
+			continue // 保留 IP→服务→接口等内部层级
+		}
+		// via_pivot_id 本身就证明该资产是经跳板到达的内网目标,即使位置投影
+		// 还没回填也应按内网归组。
+		if meta.networkPosition != "internal" && !strings.EqualFold(meta.segmentZone, "internal") && meta.pivotID == 0 {
+			continue
+		}
+		target := ""
+		if meta.pivotID > 0 {
+			target = pivotNodeByID[meta.pivotID]
+		}
+		if target == "" && meta.segmentID > 0 {
+			target = segmentPivot[meta.segmentID]
+		}
+		if target == "" || treeParentChainContains(target, key, parentOf) {
+			continue
+		}
+		parentOf[key] = target
+		if n := nodes[key]; n != nil {
+			n.Parent = target
+		}
+	}
+	return out, nil
+}
+
+func pivotTreeLabel(segLabel, segCIDR, targetCIDR string) string {
+	label := "内网"
+	segLabel = strings.TrimSpace(segLabel)
+	cidr := strings.TrimSpace(segCIDR)
+	if cidr == "" {
+		cidr = strings.TrimSpace(targetCIDR)
+	}
+	if segLabel != "" {
+		label += " · " + segLabel
+		if cidr != "" {
+			label += " (" + cidr + ")"
+		}
+	} else if cidr != "" {
+		label += " · " + cidr
+	}
+	return label
+}
+
+// treeParentChainContains reports whether want is target or one of its
+// ancestors. Used to refuse re-parenting that would create a tree cycle.
+func treeParentChainContains(target, want string, parentOf map[string]string) bool {
+	seen := map[string]bool{}
+	for p := target; p != "" && !seen[p]; p = parentOf[p] {
+		if p == want {
+			return true
+		}
+		seen[p] = true
+	}
+	return false
 }
 
 // assembleAssetLibraryNodes follows the findings tree shape but makes IP the
@@ -407,7 +569,7 @@ func (d *DB) assetIDsMatching(dsl, typ string) (map[int64]bool, error) {
 
 func sortAssetTreeNodes(nodes []AssetTreeNode) {
 	rank := map[string]int{
-		"company": 0, "root_domain": 1, "ip": 1, "app": 1,
+		"company": 0, "root_domain": 1, "ip": 1, "app": 1, "segment": 1,
 		"subdomain": 2, "service": 3, "endpoint": 4,
 	}
 	sort.SliceStable(nodes, func(i, j int) bool {

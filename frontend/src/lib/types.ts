@@ -652,7 +652,8 @@ export interface AssetAnnotationPatch {
 export interface AssetTreeNode {
   key: string;
   parent?: string;
-  kind: AssetKind | "company";
+  /** segment 是后端合成的「内网」下拉节点(无 asset_id),挂在跳板入口资产下。 */
+  kind: AssetKind | "company" | "segment";
   label: string;
   assetId?: number;
   companyId?: number;

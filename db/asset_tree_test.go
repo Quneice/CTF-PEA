@@ -110,6 +110,125 @@ func TestBuildAssetTreeIPHierarchyAndNetwork(t *testing.T) {
 	}
 }
 
+func TestBuildAssetTreeNestsInternalNetworkUnderPivotEntry(t *testing.T) {
+	d := openNetworkTestDB(t)
+	as := d.Assets()
+	entryID, err := as.UpsertIP(UpsertIPReq{IP: "203.0.113.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Network().SetAssetNetworkPosition(entryID, "external"); err != nil {
+		t.Fatal(err)
+	}
+	internalIPID, err := as.UpsertIP(UpsertIPReq{IP: "10.20.30.40"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svcID, err := as.UpsertHTTPService(UpsertHTTPServiceReq{URL: "http://10.20.30.40:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "http://10.20.30.40:8080/admin", Method: "GET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	segID, err := as.Network().UpsertSegment(SegmentReq{
+		CIDR: "10.20.30.0/24", Label: "生产内网", Layer: "internal",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("pivot tree test", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pivotID, err := as.Network().CreatePivot(PivotReq{
+		TaskID: task.ID, EntryAssetID: &entryID, Kind: "socks5",
+		ProxyURL: "socks5://127.0.0.1:1080", TargetCIDR: "10.20.30.0/24",
+		TargetSegmentID: &segID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Network().SetAssetNetwork(internalIPID, &segID, &pivotID); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := d.BuildAssetTree("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]AssetTreeNode{}
+	for _, n := range tree.Nodes {
+		byKey[n.Key] = n
+	}
+	pivotKey := "p:" + strconv.FormatInt(pivotID, 10)
+	pn, ok := byKey[pivotKey]
+	if !ok {
+		t.Fatalf("pivot dropdown node %q missing", pivotKey)
+	}
+	if pn.Kind != "segment" || pn.Parent != assetKey(entryID) {
+		t.Fatalf("pivot node = %+v, want segment under entry %s", pn, assetKey(entryID))
+	}
+	if !strings.Contains(pn.Label, "内网") || !strings.Contains(pn.Label, "生产内网") || !strings.Contains(pn.Label, "10.20.30.0/24") {
+		t.Fatalf("pivot label = %q", pn.Label)
+	}
+	if pn.SegmentID == nil || *pn.SegmentID != segID || pn.SegmentLayer != "internal" {
+		t.Fatalf("pivot segment linkage = %+v", pn)
+	}
+	if pn.ViaPivotID == nil || *pn.ViaPivotID != pivotID || pn.PivotKind != "socks5" {
+		t.Fatalf("pivot linkage = %+v", pn)
+	}
+	if pn.NetworkPosition != "internal" {
+		t.Fatalf("pivot network position = %q", pn.NetworkPosition)
+	}
+	if !strings.Contains(pn.Summary, "203.0.113.10") || !strings.Contains(pn.Summary, "socks5") {
+		t.Fatalf("pivot summary = %q", pn.Summary)
+	}
+	if got := byKey[assetKey(internalIPID)].Parent; got != pivotKey {
+		t.Fatalf("internal ip parent = %q, want pivot %q", got, pivotKey)
+	}
+	if !treeHasAncestor(byKey, assetKey(svcID), assetKey(internalIPID)) {
+		t.Fatalf("internal service is not under the internal ip: %+v", byKey[assetKey(svcID)])
+	}
+	if !treeHasAncestor(byKey, assetKey(epID), assetKey(internalIPID)) {
+		t.Fatalf("internal endpoint is not under the internal ip: %+v", byKey[assetKey(epID)])
+	}
+	if pn.Services == 0 || pn.Endpoints != 1 {
+		t.Fatalf("pivot subtree counts = %+v", pn)
+	}
+
+	// 筛选内部 IP 时,入口与内网下拉作为祖先保留,未命中的内部服务不泄漏。
+	filtered, err := d.BuildAssetTree(`ip=="10.20.30.40"`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filteredByKey := map[string]AssetTreeNode{}
+	for _, n := range filtered.Nodes {
+		filteredByKey[n.Key] = n
+	}
+	if _, ok := filteredByKey[pivotKey]; !ok {
+		t.Fatal("filtered tree lost the internal-network ancestor")
+	}
+	if _, ok := filteredByKey[assetKey(entryID)]; !ok {
+		t.Fatal("filtered tree lost the external entry ancestor")
+	}
+	if _, ok := filteredByKey[assetKey(svcID)]; ok {
+		t.Fatal("filtered tree leaked a non-matching internal service")
+	}
+}
+
+func treeHasAncestor(byKey map[string]AssetTreeNode, key, want string) bool {
+	seen := map[string]bool{}
+	for k := key; k != "" && !seen[k]; k = byKey[k].Parent {
+		if k == want {
+			return true
+		}
+		seen[k] = true
+	}
+	return false
+}
+
 func TestBuildAssetTreeMarksFilteredMatches(t *testing.T) {
 	d := openNetworkTestDB(t)
 	as := d.Assets()
