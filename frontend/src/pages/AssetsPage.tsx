@@ -16,6 +16,7 @@ import IntelligencePanel from '@/components/intelligence/IntelligencePanel';
 import { formatDate } from '@/lib/formatters';
 import type { Asset, AssetKind, Company } from '@/lib/types';
 import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type AssetProbeRequest, type ScopeWriteMode } from '@/stores/useAssetsStore';
+import { useAssetCategoriesStore } from '@/stores/useAssetCategoriesStore';
 import { useToastStore } from '@/stores/useToastStore';
 
 // 资产库页。语义对照 up:web/src/app/(main)/function/assets/page.tsx(6997a46,1344 行):
@@ -44,6 +45,7 @@ export function assetLabel(a: Asset): string {
 export default function AssetsPage() {
   const push = useToastStore((s) => s.push);
   const st = useAssetsStore();
+  const categories = useAssetCategoriesStore((s) => s.catalog);
   const [tab, setTab] = useState<string>('company');
   const [scopeTarget, setScopeTarget] = useState<{ company: Company | null; mode: ScopeWriteMode } | null>(null);
   const [detail, setDetail] = useState<Asset | null>(null);
@@ -58,6 +60,7 @@ export default function AssetsPage() {
   useEffect(() => {
     void useAssetsStore.getState().load();
     void useAssetsStore.getState().refreshProbe();
+    void useAssetCategoriesStore.getState().loadCatalog();
   }, []);
 
   // 探活进行中:每秒拉一次进度;完成后刷新列表/计数,并提示一次。
@@ -82,7 +85,7 @@ export default function AssetsPage() {
   useEffect(() => {
     if (tab === 'company') return;
     void useAssetsStore.getState().loadTree();
-  }, [tab, st.kind, st.appliedDsl, st.filters.status, st.filters.importance, st.filters.companyId, st.filters.segmentId, st.filters.pivotId]);
+  }, [tab, st.kind, st.appliedDsl, st.filters]);
 
   const companyName = useMemo(() => {
     const m = new Map<number, string>();
@@ -273,6 +276,7 @@ export default function AssetsPage() {
           companies={st.companies}
           segments={st.segments}
           pivots={st.pivots}
+          categories={categories}
           onChange={(patch) => void st.setFilter(patch)}
           onClear={() => void st.clearFilters()}
         />

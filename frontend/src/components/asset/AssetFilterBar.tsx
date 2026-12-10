@@ -1,14 +1,15 @@
 import Select from '@/components/common/Select';
-import type { Company, NetworkPivotOption, NetworkSegmentOption } from '@/lib/types';
+import type { AssetCategory, Company, NetworkPivotOption, NetworkSegmentOption } from '@/lib/types';
 import type { AssetFilters } from '@/stores/useAssetsStore';
 
-// 资产库结构化筛选条:存活状态 / 重要性 / 公司 / 安全域 / 跳板。
+// 资产库结构化筛选条:存活/在线状态 / 活跃度 / 分类 / 内外网 / 路径 / 权限据点 / 公司 / 安全域 / 跳板。
 // 这些条件会与 DSL 输入框里的表达式在 store 里用 AND 合并。
 export default function AssetFilterBar({
   filters,
   companies,
   segments,
   pivots,
+  categories,
   onChange,
   onClear,
 }: {
@@ -16,11 +17,23 @@ export default function AssetFilterBar({
   companies: Company[];
   segments: NetworkSegmentOption[];
   pivots: NetworkPivotOption[];
+  categories: AssetCategory[];
   onChange: (patch: Partial<AssetFilters>) => void;
   onClear: () => void;
 }) {
   const active =
-    !!filters.status || !!filters.importance || filters.companyId > 0 || filters.segmentId > 0 || filters.pivotId > 0;
+    !!filters.status ||
+    !!filters.importance ||
+    !!filters.onlineStatus ||
+    !!filters.activityLevel ||
+    filters.categoryId > 0 ||
+    !!filters.networkPosition ||
+    !!filters.accessPathStatus ||
+    filters.hasPrivilege ||
+    filters.hasFoothold ||
+    filters.companyId > 0 ||
+    filters.segmentId > 0 ||
+    filters.pivotId > 0;
 
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/60 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900/40">
@@ -48,6 +61,80 @@ export default function AssetFilterBar({
           onChange={(v) => onChange({ importance: v as AssetFilters['importance'] })}
         />
       </div>
+      <div className="w-28">
+        <Select
+          value={filters.onlineStatus}
+          placeholder="在线状态"
+          options={[
+            { value: 'online', label: '在线' },
+            { value: 'offline', label: '离线' },
+            { value: 'unknown', label: '未知' },
+          ]}
+          onChange={(v) => onChange({ onlineStatus: v as AssetFilters['onlineStatus'] })}
+        />
+      </div>
+      <div className="w-28">
+        <Select
+          value={filters.activityLevel}
+          placeholder="活跃度"
+          options={[
+            { value: 'high', label: '高' },
+            { value: 'medium', label: '中' },
+            { value: 'low', label: '低' },
+          ]}
+          onChange={(v) => onChange({ activityLevel: v as AssetFilters['activityLevel'] })}
+        />
+      </div>
+      <div className="w-36">
+        <Select
+          value={String(filters.categoryId || '')}
+          placeholder="资产分类"
+          options={categories.map((c) => ({ value: String(c.id), label: c.name }))}
+          onChange={(v) => onChange({ categoryId: Number(v) || 0 })}
+        />
+      </div>
+      <div className="w-28">
+        <Select
+          value={filters.networkPosition}
+          placeholder="内外网"
+          options={[
+            { value: 'external', label: '外网' },
+            { value: 'internal', label: '内网' },
+            { value: 'unknown', label: '未知' },
+          ]}
+          onChange={(v) => onChange({ networkPosition: v as AssetFilters['networkPosition'] })}
+        />
+      </div>
+      <div className="w-32">
+        <Select
+          value={filters.accessPathStatus}
+          placeholder="跨域状态"
+          options={[
+            { value: 'available', label: '可用' },
+            { value: 'in_use', label: '使用中' },
+            { value: 'testing', label: '测试中' },
+            { value: 'failed', label: '失败' },
+            { value: 'closed', label: '已关闭' },
+          ]}
+          onChange={(v) => onChange({ accessPathStatus: v })}
+        />
+      </div>
+      <label className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+        <input
+          type="checkbox"
+          checked={filters.hasPrivilege}
+          onChange={(e) => onChange({ hasPrivilege: e.target.checked })}
+        />
+        有权限
+      </label>
+      <label className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+        <input
+          type="checkbox"
+          checked={filters.hasFoothold}
+          onChange={(e) => onChange({ hasFoothold: e.target.checked })}
+        />
+        有据点
+      </label>
       <div className="w-40">
         <Select
           value={String(filters.companyId || '')}

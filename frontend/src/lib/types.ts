@@ -664,6 +664,16 @@ export interface AssetTreeNode {
   viaPivotId?: number;
   pivotKind?: string;
   pivotStatus?: string;
+  detailKind?: AssetDetailKind;
+  onlineStatus?: AssetOnlineStatus;
+  activityLevel?: AssetActivityLevel;
+  activityScore?: number;
+  networkPosition?: string;
+  primaryCategoryId?: number;
+  categoryName?: string;
+  privilegeCount?: number;
+  footholdCount?: number;
+  accessPathCount?: number;
   services?: number;
   endpoints?: number;
 }

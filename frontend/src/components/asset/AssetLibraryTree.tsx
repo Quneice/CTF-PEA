@@ -13,6 +13,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import type { AssetTreeNode } from '@/lib/types';
+import AssetStatusBadge from './AssetStatusBadge';
 
 // 资产库树:company/root_domain/ip/app → subdomain → service → endpoint。
 // 后端返回扁平节点(parent key),这里组装成可折叠树;IP 优先作为 service 的父
@@ -184,7 +185,32 @@ function TreeRow({
           <Eye className="h-3 w-3" />
         </button>
       ) : null}
-      <StatusPill status={node.assetStatus} />
+      {node.onlineStatus ? <AssetStatusBadge status={node.onlineStatus} /> : <StatusPill status={node.assetStatus} />}
+      {node.categoryName ? (
+        <span className="shrink-0 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+          {node.categoryName}
+        </span>
+      ) : null}
+      {node.networkPosition && node.networkPosition !== 'unknown' ? (
+        <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+          {node.networkPosition === 'internal' ? '内网' : node.networkPosition === 'external' ? '外网' : node.networkPosition}
+        </span>
+      ) : null}
+      {(node.privilegeCount ?? 0) > 0 ? (
+        <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700 dark:bg-amber-900/50 dark:text-amber-300">
+          {node.privilegeCount} 权限
+        </span>
+      ) : null}
+      {(node.footholdCount ?? 0) > 0 ? (
+        <span className="shrink-0 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] tabular-nums text-rose-700 dark:bg-rose-900/50 dark:text-rose-300">
+          {node.footholdCount} 据点
+        </span>
+      ) : null}
+      {(node.accessPathCount ?? 0) > 0 ? (
+        <span className="shrink-0 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] tabular-nums text-violet-700 dark:bg-violet-900/50 dark:text-violet-300">
+          {node.accessPathCount} 路径
+        </span>
+      ) : null}
       <NetworkPills node={node} />
       {(node.services ?? 0) > 0 && (
         <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-500 dark:bg-slate-800 dark:text-slate-400">

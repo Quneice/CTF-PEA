@@ -30,6 +30,17 @@ type AssetTreeNode struct {
 	PivotKind    string `json:"pivot_kind,omitempty"`
 	PivotStatus  string `json:"pivot_status,omitempty"`
 
+	DetailKind        string  `json:"detail_kind,omitempty"`
+	OnlineStatus      string  `json:"online_status,omitempty"`
+	ActivityLevel     string  `json:"activity_level,omitempty"`
+	ActivityScore     float64 `json:"activity_score,omitempty"`
+	NetworkPosition   string  `json:"network_position,omitempty"`
+	PrimaryCategoryID int64   `json:"primary_category_id,omitempty"`
+	CategoryName      string  `json:"category_name,omitempty"`
+	PrivilegeCount    int     `json:"privilege_count,omitempty"`
+	FootholdCount     int     `json:"foothold_count,omitempty"`
+	AccessPathCount   int     `json:"access_path_count,omitempty"`
+
 	// Subtree counts (descendants only) for expandable rows.
 	Services  int `json:"services,omitempty"`
 	Endpoints int `json:"endpoints,omitempty"`
@@ -42,14 +53,24 @@ type AssetTree struct {
 }
 
 type assetTreeMeta struct {
-	status      string
-	lastSeen    string
-	segmentID   int64
-	segmentName string
-	segmentZone string
-	pivotID     int64
-	pivotKind   string
-	pivotStatus string
+	status            string
+	lastSeen          string
+	segmentID         int64
+	segmentName       string
+	segmentZone       string
+	pivotID           int64
+	pivotKind         string
+	pivotStatus       string
+	detailKind        string
+	onlineStatus      string
+	activityLevel     string
+	activityScore     float64
+	networkPosition   string
+	primaryCategoryID int64
+	categoryName      string
+	privilegeCount    int
+	footholdCount     int
+	accessPathCount   int
 }
 
 // BuildAssetTree loads the library once, then prunes to the filtered subtrees.
@@ -60,10 +81,16 @@ func (d *DB) BuildAssetTree(dsl, typ string) (*AssetTree, error) {
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.asset_status,''), CAST(a.last_seen AS TEXT),
        COALESCE(a.segment_id,0), COALESCE(seg.label,''), COALESCE(seg.layer,''),
-       COALESCE(a.via_pivot_id,0), COALESCE(p.kind,''), COALESCE(p.status,'')
+       COALESCE(a.via_pivot_id,0), COALESCE(p.kind,''), COALESCE(p.status,''),
+       COALESCE(a.detail_kind,''), COALESCE(a.online_status,'unknown'),
+       COALESCE(a.activity_level,'unknown'), COALESCE(a.activity_score,0),
+       COALESCE(a.network_position,'unknown'), COALESCE(a.primary_category_id,0),
+       COALESCE(cat.name,''), COALESCE(a.privilege_count,0), COALESCE(a.foothold_count,0),
+       COALESCE(a.access_path_count,0)
 FROM assets a
 LEFT JOIN network_segments seg ON seg.id = a.segment_id
-LEFT JOIN pivots p ON p.id = a.via_pivot_id`)
+LEFT JOIN pivots p ON p.id = a.via_pivot_id
+LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +104,10 @@ LEFT JOIN pivots p ON p.id = a.via_pivot_id`)
 		if err := rows.Scan(&a.id, &a.kind, &a.companyID, &a.domain, &a.rootDomain, &a.ip,
 			&a.url, &a.port, &a.serviceType, &a.appName,
 			&meta.status, &meta.lastSeen, &meta.segmentID, &meta.segmentName, &meta.segmentZone,
-			&meta.pivotID, &meta.pivotKind, &meta.pivotStatus); err != nil {
+			&meta.pivotID, &meta.pivotKind, &meta.pivotStatus,
+			&meta.detailKind, &meta.onlineStatus, &meta.activityLevel, &meta.activityScore,
+			&meta.networkPosition, &meta.primaryCategoryID, &meta.categoryName,
+			&meta.privilegeCount, &meta.footholdCount, &meta.accessPathCount); err != nil {
 			return nil, err
 		}
 		byID[a.id] = a
@@ -199,6 +229,16 @@ LEFT JOIN pivots p ON p.id = a.via_pivot_id`)
 			}
 			node.PivotKind = meta.pivotKind
 			node.PivotStatus = meta.pivotStatus
+			node.DetailKind = meta.detailKind
+			node.OnlineStatus = meta.onlineStatus
+			node.ActivityLevel = meta.activityLevel
+			node.ActivityScore = meta.activityScore
+			node.NetworkPosition = meta.networkPosition
+			node.PrimaryCategoryID = meta.primaryCategoryID
+			node.CategoryName = meta.categoryName
+			node.PrivilegeCount = meta.privilegeCount
+			node.FootholdCount = meta.footholdCount
+			node.AccessPathCount = meta.accessPathCount
 		}
 		out = append(out, node)
 	}

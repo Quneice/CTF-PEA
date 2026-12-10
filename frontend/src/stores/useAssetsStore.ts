@@ -138,6 +138,13 @@ export interface AssetProbeRequest {
 export interface AssetFilters {
   status: "" | "alive" | "offline";
   importance: "" | "high" | "medium" | "low";
+  onlineStatus: "" | "online" | "offline" | "unknown";
+  activityLevel: "" | "high" | "medium" | "low";
+  categoryId: number;
+  networkPosition: "" | "external" | "internal" | "unknown";
+  accessPathStatus: string;
+  hasPrivilege: boolean;
+  hasFoothold: boolean;
   companyId: number;
   segmentId: number;
   pivotId: number;
@@ -146,6 +153,13 @@ export interface AssetFilters {
 export const EMPTY_ASSET_FILTERS: AssetFilters = {
   status: "",
   importance: "",
+  onlineStatus: "",
+  activityLevel: "",
+  categoryId: 0,
+  networkPosition: "",
+  accessPathStatus: "",
+  hasPrivilege: false,
+  hasFoothold: false,
   companyId: 0,
   segmentId: 0,
   pivotId: 0,
@@ -157,6 +171,13 @@ export function buildAssetQueryDsl(dsl: string, f: AssetFilters): string {
   const extra: string[] = [];
   if (f.status) extra.push(`asset_status="${f.status}"`);
   if (f.importance) extra.push(`importance="${f.importance}"`);
+  if (f.onlineStatus) extra.push(`online_status=="${f.onlineStatus}"`);
+  if (f.activityLevel) extra.push(`activity_level=="${f.activityLevel}"`);
+  if (f.categoryId > 0) extra.push(`category_id==${f.categoryId}`);
+  if (f.networkPosition) extra.push(`network_position=="${f.networkPosition}"`);
+  if (f.accessPathStatus) extra.push(`access_path_status=="${f.accessPathStatus}"`);
+  if (f.hasPrivilege) extra.push(`has_privilege==true`);
+  if (f.hasFoothold) extra.push(`has_foothold==true`);
   if (f.companyId > 0) extra.push(`company_id=${f.companyId}`);
   if (f.segmentId > 0) extra.push(`segment_id=${f.segmentId}`);
   if (f.pivotId > 0) extra.push(`via_pivot_id=${f.pivotId}`);
@@ -182,6 +203,16 @@ interface RawAssetTreeNode {
   pivot_status?: string;
   services?: number;
   endpoints?: number;
+  detail_kind?: string;
+  online_status?: string;
+  activity_level?: string;
+  activity_score?: number;
+  network_position?: string;
+  primary_category_id?: number;
+  category_name?: string;
+  privilege_count?: number;
+  foothold_count?: number;
+  access_path_count?: number;
 }
 
 function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
@@ -202,6 +233,16 @@ function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
     pivotStatus: raw.pivot_status || undefined,
     services: raw.services || undefined,
     endpoints: raw.endpoints || undefined,
+    detailKind: (raw.detail_kind || undefined) as AssetTreeNode["detailKind"],
+    onlineStatus: (raw.online_status || undefined) as AssetTreeNode["onlineStatus"],
+    activityLevel: (raw.activity_level || undefined) as AssetTreeNode["activityLevel"],
+    activityScore: raw.activity_score,
+    networkPosition: raw.network_position || undefined,
+    primaryCategoryId: raw.primary_category_id || undefined,
+    categoryName: raw.category_name || undefined,
+    privilegeCount: raw.privilege_count,
+    footholdCount: raw.foothold_count,
+    accessPathCount: raw.access_path_count,
   };
 }
 
