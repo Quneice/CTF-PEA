@@ -49,8 +49,10 @@ export default function Asset360Drawer({
 
   useEffect(() => {
     if (!open || !assetId || assetId <= 0) return;
-    if (loadedId !== assetId || (!data && !loading)) void load(assetId);
-  }, [open, assetId, loadedId, data, loading, load]);
+    // Only fetch when the drawer points at a different asset. A failed load sets
+    // loadedId but leaves data null; retrying on (!data && !loading) would loop.
+    if (loadedId !== assetId) void load(assetId);
+  }, [open, assetId, loadedId, load]);
 
   useEffect(() => {
     if (tab === "categories" && catalog.length === 0) void loadCatalog();

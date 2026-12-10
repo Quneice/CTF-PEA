@@ -201,3 +201,21 @@ func TestAsset360AssemblesAndDSLFields(t *testing.T) {
 		t.Fatalf("service_name= did not return service %d", svcID)
 	}
 }
+
+func TestSetAssetStatusRejectsInvalidEnums(t *testing.T) {
+	d, store, _ := testSetup(t)
+	defer d.Close()
+	id, err := store.UpsertIP(UpsertIPReq{IP: "10.254.0.9"})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	if err := store.SetAssetStatus(AssetStatusInput{AssetID: id, OnlineStatus: "alive"}); err == nil {
+		t.Fatalf("invalid online_status accepted")
+	}
+	if err := store.SetAssetStatus(AssetStatusInput{AssetID: id, ActivityLevel: "extreme"}); err == nil {
+		t.Fatalf("invalid activity_level accepted")
+	}
+	if err := store.SetAssetStatus(AssetStatusInput{AssetID: id, OnlineStatus: "online", ActivityLevel: "high"}); err != nil {
+		t.Fatalf("valid status rejected: %v", err)
+	}
+}

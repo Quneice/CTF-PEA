@@ -96,6 +96,16 @@ func (s *AssetStore) SetAssetStatus(in AssetStatusInput) error {
 	if in.AssetID <= 0 {
 		return fmt.Errorf("asset id is required")
 	}
+	switch in.OnlineStatus {
+	case "", "online", "offline", "unknown":
+	default:
+		return fmt.Errorf("online_status 只接受 online|offline|unknown,收到 %q", in.OnlineStatus)
+	}
+	switch in.ActivityLevel {
+	case "", "high", "medium", "low", "unknown":
+	default:
+		return fmt.Errorf("activity_level 只接受 high|medium|low|unknown,收到 %q", in.ActivityLevel)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
