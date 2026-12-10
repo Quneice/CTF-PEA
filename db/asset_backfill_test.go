@@ -138,3 +138,162 @@ func TestBackfillDetails_PreservesIDsAndIsIdempotent(t *testing.T) {
 		t.Fatalf("second report = %+v, want processed=0 inserted=0 failed=0", second)
 	}
 }
+
+func openOldSchemaServiceDB(t *testing.T) *DB {
+	t.Helper()
+	oldSchema, err := os.ReadFile("testdata/old_schema.sql")
+	if err != nil {
+		t.Fatalf("read old schema: %v", err)
+	}
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "old-services.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := raw.Exec(string(oldSchema)); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed old schema: %v", err)
+	}
+	if _, err := raw.Exec(`
+INSERT INTO assets(id,type,domain,root_domain,ip,port,url,service_type,service_name,status_code,page_title,method,open_ports,task_ids,technologies,auth,params)
+VALUES
+ (201,'ip',NULL,NULL,'10.0.0.5',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'[{"port":22,"service":"ssh"},{"port":443,"service":"https"}]','[]','[]','[]','[]'),
+ (202,'service','app.example.com','example.com','10.0.0.5',443,'https://app.example.com/','http',NULL,200,'App',NULL,'[]','[]','["Nginx"]','[]','[]'),
+ (203,'endpoint','app.example.com','example.com','10.0.0.5',443,'https://app.example.com/api/login',NULL,NULL,NULL,NULL,'POST','[]','[]','[]','[]','[{"name":"user","location":"body"}]')
+`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed service assets: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open migrated old db: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
+func TestBackfillServicesFromOpenPorts(t *testing.T) {
+	d := openOldSchemaServiceDB(t)
+	ctx := context.Background()
+
+	task, err := d.CreateTask("service-link", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := d.Exec(`INSERT OR IGNORE INTO task_asset_links(task_id, asset_id, source, source_summary)
+VALUES (?1, 201, 'test', 'seed')`, task.ID); err != nil {
+		t.Fatalf("seed task link: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET task_ids=json_array(?1) WHERE id=201`, task.ID); err != nil {
+		t.Fatalf("seed task_ids: %v", err)
+	}
+
+	if _, err := d.BackfillAssetModelV2(ctx, 10); err != nil {
+		t.Fatalf("detail backfill: %v", err)
+	}
+	first, err := d.BackfillAssetServices(ctx, 10)
+	if err != nil {
+		t.Fatalf("service backfill: %v", err)
+	}
+	if first.Phase != "services" {
+		t.Fatalf("phase = %q, want services", first.Phase)
+	}
+	if first.Created != 2 {
+		t.Fatalf("service assets created = %d, want 2", first.Created)
+	}
+
+	var svc443 int64
+	if err := d.QueryRowContext(ctx, `
+SELECT id FROM assets
+WHERE type='service' AND service_type='other' AND ip='10.0.0.5' AND port=443
+LIMIT 1`).Scan(&svc443); err != nil {
+		t.Fatalf("find service 443: %v", err)
+	}
+	var svc22 int64
+	if err := d.QueryRowContext(ctx, `
+SELECT id FROM assets
+WHERE type='service' AND service_type='other' AND ip='10.0.0.5' AND port=22
+LIMIT 1`).Scan(&svc22); err != nil {
+		t.Fatalf("find service 22: %v", err)
+	}
+	if svc22 == svc443 || svc22 <= 0 || svc443 <= 0 {
+		t.Fatalf("service ids = %d/%d, want two distinct positive ids", svc22, svc443)
+	}
+
+	var inheritedLinks int
+	if err := d.QueryRowContext(ctx,
+		`SELECT count(*) FROM task_asset_links WHERE task_id=?1 AND asset_id=?2`,
+		task.ID, svc443).Scan(&inheritedLinks); err != nil {
+		t.Fatalf("count inherited task links: %v", err)
+	}
+	if inheritedLinks != 1 {
+		t.Fatalf("service 443 inherited task links = %d, want 1", inheritedLinks)
+	}
+
+	var pageService int64
+	if err := d.QueryRowContext(ctx,
+		`SELECT COALESCE(service_asset_id,0) FROM asset_web_pages WHERE asset_id=202`).Scan(&pageService); err != nil {
+		t.Fatalf("page service link: %v", err)
+	}
+	if pageService != svc443 {
+		t.Fatalf("page service_asset_id = %d, want %d", pageService, svc443)
+	}
+
+	var apiService, apiPage int64
+	if err := d.QueryRowContext(ctx,
+		`SELECT COALESCE(service_asset_id,0), COALESCE(page_asset_id,0) FROM asset_apis WHERE asset_id=203`).Scan(&apiService, &apiPage); err != nil {
+		t.Fatalf("api links: %v", err)
+	}
+	if apiService != svc443 {
+		t.Fatalf("api service_asset_id = %d, want %d", apiService, svc443)
+	}
+	if apiPage != 202 {
+		t.Fatalf("api page_asset_id = %d, want 202", apiPage)
+	}
+
+	var detailCount int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM asset_services`).Scan(&detailCount); err != nil {
+		t.Fatalf("count asset_services: %v", err)
+	}
+	if detailCount != 2 {
+		t.Fatalf("asset_services rows = %d, want 2", detailCount)
+	}
+
+	second, err := d.BackfillAssetServices(ctx, 10)
+	if err != nil {
+		t.Fatalf("second service backfill: %v", err)
+	}
+	if second.Created != 0 {
+		t.Fatalf("second service backfill created = %d, want 0", second.Created)
+	}
+}
+
+func TestEnsureServiceAssetForEndpointNilTaskIDsUsesEmptyJSON(t *testing.T) {
+	d := openOldSchemaServiceDB(t)
+
+	id, err := d.Assets().EnsureServiceAssetForEndpoint(201, 8080, "tcp", "http-alt", nil)
+	if err != nil {
+		t.Fatalf("EnsureServiceAssetForEndpoint: %v", err)
+	}
+	if id <= 0 {
+		t.Fatalf("service asset id = %d, want positive", id)
+	}
+	var taskIDs string
+	if err := d.QueryRow(`SELECT CAST(task_ids AS TEXT) FROM assets WHERE id=?1`, id).Scan(&taskIDs); err != nil {
+		t.Fatalf("read task_ids: %v", err)
+	}
+	if taskIDs != "[]" {
+		t.Fatalf("task_ids = %q, want []", taskIDs)
+	}
+	var detail int
+	if err := d.QueryRow(`SELECT count(*) FROM asset_services WHERE asset_id=?1 AND port=8080`, id).Scan(&detail); err != nil {
+		t.Fatalf("read service detail: %v", err)
+	}
+	if detail != 1 {
+		t.Fatalf("service detail rows = %d, want 1", detail)
+	}
+}

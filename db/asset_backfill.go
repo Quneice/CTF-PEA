@@ -340,3 +340,342 @@ func validSegmentID(tx *sql.Tx, id *int64) any {
 	}
 	return *id
 }
+
+// AssetServiceBackfillReport summarizes the open_ports/service-link backfill.
+type AssetServiceBackfillReport struct {
+	Phase     string `json:"phase"`
+	Processed int    `json:"processed"`
+	Created   int    `json:"created"`
+	Reused    int    `json:"reused"`
+	Failed    int    `json:"failed"`
+	LastID    int64  `json:"last_id"`
+}
+
+// BackfillAssetServices materializes service assets from IP open_ports and
+// links existing HTTP pages/APIs to the service that carries them. It runs after
+// BackfillAssetModelV2 (details) and uses its own resumable services phase.
+func (d *DB) BackfillAssetServices(ctx context.Context, batchSize int) (AssetServiceBackfillReport, error) {
+	report := AssetServiceBackfillReport{Phase: "services"}
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	state, err := d.AssetModelState(ctx)
+	if err != nil {
+		return report, err
+	}
+	lastID := int64(0)
+	if state.Phase == "services" {
+		lastID = state.LastID
+	}
+
+	batchNo := 0
+	for {
+		rows, err := d.QueryContext(ctx, assetSelectCols+`
+WHERE id > ?1 AND (type='ip' OR (type='service' AND service_type='http') OR type='endpoint')
+ORDER BY id LIMIT ?2`, lastID, batchSize)
+		if err != nil {
+			return report, fmt.Errorf("query assets for service backfill: %w", err)
+		}
+		assets, scanErr := scanAssets(rows)
+		closeErr := rows.Close()
+		if scanErr != nil {
+			return report, fmt.Errorf("scan assets for service backfill: %w", scanErr)
+		}
+		if closeErr != nil {
+			return report, fmt.Errorf("close service backfill rows: %w", closeErr)
+		}
+		if len(assets) == 0 {
+			break
+		}
+
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			return report, fmt.Errorf("begin service backfill batch: %w", err)
+		}
+		for _, a := range assets {
+			report.Processed++
+			lastID = a.ID
+			created, reused, processErr := backfillServiceForAssetTx(tx, a)
+			if processErr != nil {
+				report.Failed++
+				continue
+			}
+			report.Created += created
+			report.Reused += reused
+		}
+		if err := tx.Commit(); err != nil {
+			return report, fmt.Errorf("commit service backfill batch: %w", err)
+		}
+		batchNo++
+		if err := d.MarkAssetModelPhase(ctx, "services", batchNo, lastID); err != nil {
+			return report, err
+		}
+		if len(assets) < batchSize {
+			break
+		}
+	}
+	if batchNo == 0 {
+		if err := d.MarkAssetModelPhase(ctx, "services", 0, lastID); err != nil {
+			return report, err
+		}
+	}
+	report.LastID = lastID
+	return report, nil
+}
+
+func backfillServiceForAssetTx(tx *sql.Tx, a *Asset) (created, reused int, err error) {
+	switch {
+	case a.Type == "ip":
+		for _, p := range a.OpenPorts {
+			port := backfillPort(p["port"])
+			if port <= 0 {
+				continue
+			}
+			name := backfillString(p["service"])
+			if name == "" {
+				name = "unknown"
+			}
+			_, isNew, err := ensureServiceAssetTx(tx, a.ID, a.ID, a.IP, "", port, "tcp", name, a.TaskIDs)
+			if err != nil {
+				return created, reused, err
+			}
+			if isNew {
+				created++
+			} else {
+				reused++
+			}
+		}
+		return created, reused, nil
+	case a.Type == "service" && a.ServiceType == "http":
+		u, parseErr := url.Parse(a.URL)
+		if parseErr != nil || u == nil || u.Hostname() == "" {
+			return 0, 0, nil
+		}
+		port := urlPort(u, u.Scheme, a.Port)
+		ipAssetID, ipVal := resolveIPAssetTx(tx, a.IP, u.Hostname())
+		serviceID, isNew, err := ensureServiceAssetTx(tx, a.ID, ipAssetID, ipVal, u.Hostname(), port, "tcp", u.Scheme, a.TaskIDs)
+		if err != nil {
+			return created, reused, err
+		}
+		if _, err := tx.Exec(`UPDATE asset_web_pages SET service_asset_id=?1 WHERE asset_id=?2`, serviceID, a.ID); err != nil {
+			return created, reused, err
+		}
+		if isNew {
+			created++
+		} else {
+			reused++
+		}
+		return created, reused, nil
+	case a.Type == "endpoint":
+		u, parseErr := url.Parse(a.URL)
+		if parseErr != nil || u == nil || u.Hostname() == "" {
+			return 0, 0, nil
+		}
+		port := urlPort(u, u.Scheme, a.Port)
+		ipAssetID, ipVal := resolveIPAssetTx(tx, a.IP, u.Hostname())
+		serviceID, isNew, err := ensureServiceAssetTx(tx, a.ID, ipAssetID, ipVal, u.Hostname(), port, "tcp", u.Scheme, a.TaskIDs)
+		if err != nil {
+			return created, reused, err
+		}
+		var pageID sql.NullInt64
+		var id int64
+		if err := tx.QueryRow(`
+SELECT wp.asset_id
+FROM asset_web_pages wp
+JOIN assets page ON page.id = wp.asset_id
+WHERE wp.host=?1 AND wp.port=?2
+ORDER BY page.id LIMIT 1`, u.Hostname(), port).Scan(&id); err == nil {
+			pageID = sql.NullInt64{Int64: id, Valid: true}
+		}
+		if _, err := tx.Exec(`
+UPDATE asset_apis
+SET service_asset_id=?1,
+    page_asset_id=COALESCE(?2, page_asset_id)
+WHERE asset_id=?3`, serviceID, nullableInt64(pageID), a.ID); err != nil {
+			return created, reused, err
+		}
+		if isNew {
+			created++
+		} else {
+			reused++
+		}
+		return created, reused, nil
+	default:
+		return 0, 0, nil
+	}
+}
+
+// ensureServiceAssetTx returns the id of a service asset keyed by
+// (ip, port, protocol) when an IP asset exists, or by (host, port) when only a
+// hostname is known. It creates the root asset + asset_services detail on first
+// use, copies task links from the source asset, and is idempotent on re-run.
+func ensureServiceAssetTx(tx *sql.Tx, sourceAssetID, ipAssetID int64, ip, host string, port int, protocol, serviceName string, taskIDs []int64) (int64, bool, error) {
+	if port <= 0 {
+		return 0, false, fmt.Errorf("service port must be positive")
+	}
+	var (
+		id      int64
+		found   bool
+		scanErr error
+	)
+	if ip != "" {
+		scanErr = tx.QueryRow(`
+SELECT id FROM assets
+WHERE type='service' AND service_type='other' AND COALESCE(ip,'')=?1 AND port=?2
+ORDER BY id LIMIT 1`, ip, port).Scan(&id)
+		found = scanErr == nil
+	} else if host != "" {
+		scanErr = tx.QueryRow(`
+SELECT id FROM assets
+WHERE type='service' AND service_type='other'
+  AND COALESCE(domain,'')=?1 AND COALESCE(ip,'')='' AND port=?2
+ORDER BY id LIMIT 1`, host, port).Scan(&id)
+		found = scanErr == nil
+	}
+	if scanErr != nil && scanErr != sql.ErrNoRows {
+		return 0, false, scanErr
+	}
+
+	if !found {
+		var companyID sql.NullInt64
+		var companySource string
+		if err := tx.QueryRow(`SELECT company_id, company_source FROM assets WHERE id=?1`, sourceAssetID).Scan(&companyID, &companySource); err != nil {
+			return 0, false, err
+		}
+		if companySource == "" {
+			companySource = "explicit"
+		}
+		if taskIDs == nil {
+			taskIDs = []int64{}
+		}
+		taskJSON, _ := json.Marshal(taskIDs)
+		domain := ""
+		if ip == "" {
+			domain = host
+		}
+		if err := tx.QueryRow(`
+INSERT INTO assets(type, company_id, company_source, task_ids, domain, ip, port,
+    service_type, service_name, source_type, detail_kind)
+VALUES ('service', ?1, ?2, ?3, ?4, ?5, ?6, 'other', ?7, 'migration', 'service')
+RETURNING id`,
+			nullableInt64(companyID), companySource, string(taskJSON), domain, ip, port, serviceName,
+		).Scan(&id); err != nil {
+			return 0, false, fmt.Errorf("insert service asset: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(`
+UPDATE assets SET
+    service_name = COALESCE(NULLIF(service_name,''), ?1),
+    detail_kind = 'service'
+WHERE id=?2`, serviceName, id); err != nil {
+			return 0, false, err
+		}
+	}
+
+	var ipAsset any
+	if ipAssetID > 0 {
+		ipAsset = ipAssetID
+	}
+	if _, err := tx.Exec(`
+INSERT INTO asset_services(asset_id, ip_asset_id, port, protocol, state, service_type, service_name)
+VALUES (?1, ?2, ?3, ?4, 'open', 'other', ?5)
+ON CONFLICT(asset_id) DO NOTHING`,
+		id, ipAsset, port, protocol, serviceName); err != nil {
+		return 0, false, fmt.Errorf("insert service detail: %w", err)
+	}
+
+	if _, err := tx.Exec(`
+INSERT OR IGNORE INTO task_asset_links(task_id, asset_id, source, source_summary, source_node_id)
+SELECT task_id, ?1, 'migration', '从资产 #' || ?2 || ' 拆分服务', source_node_id
+FROM task_asset_links WHERE asset_id=?2`, id, sourceAssetID); err != nil {
+		return 0, false, err
+	}
+	return id, !found, nil
+}
+
+// EnsureServiceAssetForEndpoint is the write-path entry used by future asset
+// upserts; backfill uses the transaction-scoped helper directly.
+func (s *AssetStore) EnsureServiceAssetForEndpoint(ipAssetID int64, port int, protocol, serviceName string, taskIDs []int64) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("asset store unavailable")
+	}
+	if ipAssetID <= 0 || port <= 0 {
+		return 0, fmt.Errorf("ip asset id and port are required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var ip string
+	if err := tx.QueryRow(`SELECT COALESCE(ip,'') FROM assets WHERE id=?1 AND type='ip'`, ipAssetID).Scan(&ip); err != nil {
+		return 0, fmt.Errorf("load ip asset %d: %w", ipAssetID, err)
+	}
+	id, _, err := ensureServiceAssetTx(tx, ipAssetID, ipAssetID, ip, "", port, protocol, serviceName, taskIDs)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func resolveIPAssetTx(tx *sql.Tx, ip, host string) (int64, string) {
+	if ip != "" {
+		var id int64
+		if err := tx.QueryRow(`SELECT id FROM assets WHERE type='ip' AND ip=?1 LIMIT 1`, ip).Scan(&id); err == nil {
+			return id, ip
+		}
+	}
+	if host == "" {
+		return 0, ""
+	}
+	var subID int64
+	if err := tx.QueryRow(`SELECT id FROM assets WHERE type='subdomain' AND domain=?1 ORDER BY id LIMIT 1`, host).Scan(&subID); err == nil {
+		var raw string
+		if err := tx.QueryRow(`SELECT COALESCE(record_value,'[]') FROM assets WHERE id=?1`, subID).Scan(&raw); err == nil {
+			var values []string
+			if json.Unmarshal([]byte(raw), &values) == nil {
+				for _, ipValue := range values {
+					var id int64
+					if err := tx.QueryRow(`SELECT id FROM assets WHERE type='ip' AND ip=?1 LIMIT 1`, ipValue).Scan(&id); err == nil {
+						return id, ipValue
+					}
+				}
+			}
+		}
+	}
+	var id int64
+	var ipValue string
+	if err := tx.QueryRow(`
+SELECT id, ip FROM assets
+WHERE type='ip' AND EXISTS (SELECT 1 FROM json_each(bound_domains) je WHERE je.value=?1)
+ORDER BY id LIMIT 1`, host).Scan(&id, &ipValue); err == nil {
+		return id, ipValue
+	}
+	return 0, ""
+}
+
+func backfillPort(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case string:
+		n, _ := strconv.Atoi(x)
+		return n
+	default:
+		return 0
+	}
+}
+
+func backfillString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
