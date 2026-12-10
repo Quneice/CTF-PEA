@@ -260,6 +260,7 @@ describe("useAssetsStore(资产库)", () => {
         return Promise.resolve(jsonResponse(200, { deleted: 2 }));
       }
       if (url === `${BASE}/api/assets/counts`) return Promise.resolve(jsonResponse(200, { root_domain: 1 }));
+      if (url.startsWith(`${BASE}/api/assets/tree?`)) return Promise.resolve(jsonResponse(200, { nodes: [], matched: 0, total: 0 }));
       if (url.startsWith(`${BASE}/api/assets?`)) return Promise.resolve(jsonResponse(200, listBody([])));
       return Promise.reject(new TypeError("unexpected " + url));
     });
@@ -268,9 +269,10 @@ describe("useAssetsStore(资产库)", () => {
     expect(bodyOf(0)).toEqual({ ids: [11, 12] });
     expect(useAssetsStore.getState().deleting).toBe(false);
     expect(useAssetsStore.getState().selected).toEqual([]);
-    // 重拉:列表 + 计数(公司不受影响)
+    // 重拉:列表 + 计数 + 资产树(页面显示的是树,不刷新会看到已删除的行)
     expect(calls().some((u) => u.startsWith(`${BASE}/api/assets?type=`))).toBe(true);
     expect(calls().filter((u) => u === `${BASE}/api/assets/counts`).length).toBe(1);
+    expect(calls().some((u) => u.startsWith(`${BASE}/api/assets/tree?`))).toBe(true);
     expect(calls().some((u) => u === `${BASE}/api/companies`)).toBe(false);
     expect(useAssetsStore.getState().counts).toEqual({ root_domain: 1 });
   });
@@ -510,6 +512,7 @@ describe("useAssetsStore(资产库)", () => {
       const url = String(input);
       if (url === `${BASE}/api/assets/counts`) return Promise.resolve(jsonResponse(200, {}));
       if (url === `${BASE}/api/companies`) return Promise.resolve(jsonResponse(200, []));
+      if (url.startsWith(`${BASE}/api/assets/tree?`)) return Promise.resolve(jsonResponse(200, { nodes: [], matched: 0, total: 0 }));
       if (String(url).includes("/api/assets/42")) return Promise.resolve(jsonResponse(200, { ok: true }));
       return Promise.resolve(listBody([rawAsset()]));
     });
@@ -517,6 +520,8 @@ describe("useAssetsStore(资产库)", () => {
 
     const ok = await useAssetsStore.getState().patchAnnotation(42, { note: "手动备注", importance: "high" });
     expect(ok).toBe(true);
+    // 标注保存后页面里的树也要刷新,否则用户仍看到旧的分类/状态。
+    expect(fetchMock.mock.calls.some(([p]) => String(p).startsWith(`${BASE}/api/assets/tree?`))).toBe(true);
     const patchCall = fetchMock.mock.calls.find(
       ([p, init]) => String(p).endsWith("/api/assets/42") && init?.method === "PATCH",
     );

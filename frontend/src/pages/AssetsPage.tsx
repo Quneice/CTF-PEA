@@ -83,7 +83,7 @@ export default function AssetsPage() {
     probeDoneRef.current = job.id;
     probeObservedRunningRef.current = false;
     push(`探活完成：存活 ${job.alive}，离线 ${job.offline}`, job.offline > 0 ? 'info' : 'success');
-    void useAssetsStore.getState().load();
+    void useAssetsStore.getState().refreshAssets();
   }, [st.probeJob?.state, st.probeJob?.id, push]);
 
   // 资产树与列表共用 type + DSL + 结构化筛选;进入树视图或筛选变化时重拉。
@@ -214,7 +214,7 @@ export default function AssetsPage() {
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             onClick={() => {
               st.clearSelection();
-              void useAssetsStore.getState().load();
+              void useAssetsStore.getState().refreshAssets();
             }}
           >
             <RefreshCw className={`h-4 w-4 ${st.loading ? 'animate-spin' : ''}`} />
@@ -409,14 +409,21 @@ export default function AssetsPage() {
               )}
             </dl>
             {/* 资产增强区块:结构化字段 / 人工标注(保存后重拉)/ 来源批次 */}
-            <AssetDetailSections asset={detail} onSaved={() => void useAssetsStore.getState().load()} />
+            <AssetDetailSections asset={detail} onSaved={() => void useAssetsStore.getState().refreshAssets()} />
             <IntelligencePanel source={{ type: 'asset', id: detail.id }} />
           </div>
         )}
       </Drawer>
 
       {/* 资产导入抽屉(引擎查询/文件导入/批次历史) */}
-      <ImportAssetsDrawer open={importOpen} onClose={() => setImportOpen(false)} />
+      <ImportAssetsDrawer
+        open={importOpen}
+        onClose={() => {
+          setImportOpen(false);
+          // 导入/回滚会增删资产,关闭抽屉时把树与计数一并刷新。
+          void useAssetsStore.getState().refreshAssets();
+        }}
+      />
 
       {/* 公司范围编辑抽屉(新建 / 追加 / 覆盖) */}
       <ScopeEditDrawer open={scopeTarget !== null} company={scopeTarget?.company ?? null} mode={scopeTarget?.mode ?? 'append'} onClose={() => setScopeTarget(null)} />
@@ -470,7 +477,15 @@ export default function AssetsPage() {
         </div>
       </Modal>
 
-      <Asset360Drawer assetId={asset360Id} open={asset360Id !== null} onClose={() => setAsset360Id(null)} />
+      <Asset360Drawer
+        assetId={asset360Id}
+        open={asset360Id !== null}
+        onClose={() => {
+          setAsset360Id(null);
+          // 360 面板里可改状态/分类/跨域方案,关闭时同步刷新表格。
+          void useAssetsStore.getState().refreshAssets();
+        }}
+      />
     </div>
   );
 }
