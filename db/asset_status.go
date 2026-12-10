@@ -20,6 +20,20 @@ type AssetStatusInput struct {
 	LastOfflineAt       string
 	LastCheckedAt       string
 	Detail              map[string]any
+	Source              string // event source; empty defaults to manual
+}
+
+// AssetStatusEvent is one persisted status/activity transition.
+type AssetStatusEvent struct {
+	ID        int64          `json:"id"`
+	AssetID   int64          `json:"asset_id"`
+	EventType string         `json:"event_type"`
+	OldValue  map[string]any `json:"old_value,omitempty"`
+	NewValue  map[string]any `json:"new_value,omitempty"`
+	Source    string         `json:"source,omitempty"`
+	CheckedAt string         `json:"checked_at,omitempty"`
+	Detail    map[string]any `json:"detail,omitempty"`
+	CreatedAt string         `json:"created_at,omitempty"`
 }
 
 // AssetStatusEventInput is one status/activity transition.
@@ -71,6 +85,94 @@ func (s *AssetStore) RecordAssetStatusEvent(in AssetStatusEventInput) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// SetAssetStatus updates the full status snapshot and appends one event. It is
+// the API-facing write; probe and annotation use the narrower projection helper.
+func (s *AssetStore) SetAssetStatus(in AssetStatusInput) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("asset store unavailable")
+	}
+	if in.AssetID <= 0 {
+		return fmt.Errorf("asset id is required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var oldOnline, oldActivity string
+	var oldScore float64
+	err = tx.QueryRow(`SELECT online_status, activity_level, activity_score FROM asset_status WHERE asset_id = ?1`, in.AssetID).
+		Scan(&oldOnline, &oldActivity, &oldScore)
+	if err == sql.ErrNoRows {
+		oldOnline, oldActivity = "unknown", "unknown"
+	} else if err != nil {
+		return err
+	}
+	if err := upsertAssetStatusTx(tx, in); err != nil {
+		return err
+	}
+	source := defaultString(in.Source, "manual")
+	if err := insertAssetStatusEventTx(tx, AssetStatusEventInput{
+		AssetID:   in.AssetID,
+		EventType: "status_updated",
+		OldValue: map[string]any{
+			"online_status":  oldOnline,
+			"activity_level": oldActivity,
+			"activity_score": oldScore,
+		},
+		NewValue: map[string]any{
+			"online_status":  defaultString(in.OnlineStatus, "unknown"),
+			"activity_level": defaultString(in.ActivityLevel, "unknown"),
+			"activity_score": in.ActivityScore,
+		},
+		Source:    source,
+		CheckedAt: in.LastCheckedAt,
+		Detail:    in.Detail,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListAssetStatusEvents returns newest-first status history.
+func (s *AssetStore) ListAssetStatusEvents(assetID int64, limit int) ([]AssetStatusEvent, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	if assetID <= 0 {
+		return nil, fmt.Errorf("asset id is required")
+	}
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 500 {
+		limit = 500
+	}
+	rows, err := s.db.Query(`
+SELECT id, asset_id, event_type, old_value, new_value, source, checked_at, detail, created_at
+FROM asset_status_events
+WHERE asset_id = ?1
+ORDER BY checked_at DESC, id DESC
+LIMIT ?2`, assetID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetStatusEvent{}
+	for rows.Next() {
+		var e AssetStatusEvent
+		var oldValue, newValue, detail string
+		if err := rows.Scan(&e.ID, &e.AssetID, &e.EventType, &oldValue, &newValue,
+			&e.Source, &e.CheckedAt, &detail, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.OldValue = decodeJSONMap(oldValue)
+		e.NewValue = decodeJSONMap(newValue)
+		e.Detail = decodeJSONMap(detail)
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 func upsertAssetStatusTx(tx *sql.Tx, in AssetStatusInput) error {

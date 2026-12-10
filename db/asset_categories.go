@@ -53,6 +53,84 @@ func ensureDefaultAssetCategoriesTx(tx *sql.Tx, companyID int64) error {
 	return nil
 }
 
+// AssetCategoryInput is one category definition. CompanyID 0 means the global
+// template set.
+type AssetCategoryInput struct {
+	CompanyID    int64
+	ParentID     int64
+	Code         string
+	Name         string
+	CategoryType string
+	Description  string
+	SortOrder    int
+}
+
+// ListAssetCategories returns global templates plus (when companyID > 0) that
+// company's own categories.
+func (s *AssetStore) ListAssetCategories(companyID int64) ([]AssetCategory, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	rows, err := s.db.Query(`
+SELECT id, company_id, parent_id, code, name, category_type, description,
+       sort_order, enabled, created_at, updated_at
+FROM asset_categories
+WHERE company_id IS NULL OR company_id = ?1
+ORDER BY sort_order, id`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetCategory{}
+	for rows.Next() {
+		var c AssetCategory
+		var company, parent sql.NullInt64
+		var enabled int
+		if err := rows.Scan(&c.ID, &company, &parent, &c.Code, &c.Name, &c.CategoryType,
+			&c.Description, &c.SortOrder, &enabled, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		c.CompanyID = nullInt64Ptr(company)
+		c.ParentID = nullInt64Ptr(parent)
+		c.Enabled = enabled != 0
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CreateAssetCategory creates or updates one category by (company, code).
+func (s *AssetStore) CreateAssetCategory(in AssetCategoryInput) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("asset store unavailable")
+	}
+	if strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.Name) == "" {
+		return 0, fmt.Errorf("category code and name are required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	id, err := ensureAssetCategoryTx(tx, in.CompanyID, in.Code, in.Name, in.CategoryType)
+	if err != nil {
+		return 0, err
+	}
+	var parent any
+	if in.ParentID > 0 {
+		parent = in.ParentID
+	}
+	if _, err := tx.Exec(`
+UPDATE asset_categories
+SET parent_id = ?1, name = ?2, description = ?3, sort_order = ?4, updated_at = CURRENT_TIMESTAMP
+WHERE id = ?5`, parent, in.Name, in.Description, in.SortOrder, id); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
 // SetAssetCategories replaces an asset's category links and mirrors the first
 // category into assets.primary_category_id for cheap list filtering.
 func (s *AssetStore) SetAssetCategories(assetID int64, categoryIDs []int64) error {

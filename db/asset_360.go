@@ -3,8 +3,12 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
+
+// ErrAssetNotFound marks a missing root asset in 360/status reads.
+var ErrAssetNotFound = errors.New("asset not found")
 
 // AssetDetails holds the typed detail row that matches an asset's detail_kind.
 // Legacy rows may have no detail row until the backfill/dual-write has run, so
@@ -255,7 +259,7 @@ func (s *AssetStore) GetAsset360(id int64) (*Asset360, error) {
 		return nil, err
 	}
 	if len(assets) == 0 {
-		return nil, fmt.Errorf("asset %d not found", id)
+		return nil, fmt.Errorf("%w: %d", ErrAssetNotFound, id)
 	}
 	a := assets[0]
 	out := &Asset360{
@@ -327,6 +331,51 @@ func (s *AssetStore) GetAsset360(id int64) (*Asset360, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// GetAssetStatus returns the current status row for one asset, or nil when the
+// asset has never been observed.
+func (s *AssetStore) GetAssetStatus(assetID int64) (*AssetStatus, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	if assetID <= 0 {
+		return nil, fmt.Errorf("asset id is required")
+	}
+	return s.loadAssetStatus(assetID)
+}
+
+// ListAssetCategoriesForAsset returns the categories linked to one asset.
+func (s *AssetStore) ListAssetCategoriesForAsset(assetID int64) ([]AssetCategory, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	if assetID <= 0 {
+		return nil, fmt.Errorf("asset id is required")
+	}
+	return s.loadAssetCategories(assetID)
+}
+
+// ListAssetDNS returns the current DNS records owned by one asset.
+func (s *AssetStore) ListAssetDNS(assetID int64) ([]AssetDNSRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	if assetID <= 0 {
+		return nil, fmt.Errorf("asset id is required")
+	}
+	return s.loadAssetDNS(assetID)
+}
+
+// ListAssetTLS returns certificates linked to one asset.
+func (s *AssetStore) ListAssetTLS(assetID int64) ([]AssetTLSCertificate, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	if assetID <= 0 {
+		return nil, fmt.Errorf("asset id is required")
+	}
+	return s.loadAssetTLS(assetID)
 }
 
 func assetDetailTable(kind string) string {

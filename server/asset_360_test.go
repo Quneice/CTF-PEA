@@ -1,0 +1,271 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Quneice/CTF-PEA/db"
+)
+
+func TestAsset360AndStatusRoutes(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	as := d.Assets()
+
+	ipID, err := as.UpsertIP(db.UpsertIPReq{IP: "10.44.0.9"})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	if err := as.UpsertAssetStatus(db.AssetStatusInput{
+		AssetID: ipID, OnlineStatus: "online", ActivityLevel: "high", ActivityScore: 80,
+		CheckMethod: "tcp", ResponseTimeMS: 5,
+	}); err != nil {
+		t.Fatalf("upsert status: %v", err)
+	}
+	if err := as.EnsureDefaultAssetCategories(0); err != nil {
+		t.Fatalf("seed categories: %v", err)
+	}
+	var catID int64
+	if err := d.QueryRow(`SELECT id FROM asset_categories WHERE COALESCE(company_id,0)=0 AND code='oa'`).Scan(&catID); err != nil {
+		t.Fatalf("load oa category: %v", err)
+	}
+	if err := as.SetAssetCategories(ipID, []int64{catID}); err != nil {
+		t.Fatalf("set categories: %v", err)
+	}
+	if _, err := as.UpsertDNSRecord(db.DNSRecordInput{
+		AssetID: ipID, RecordType: "PTR", Value: "host44.example.test", ResolvedIPAssetID: ipID,
+	}); err != nil {
+		t.Fatalf("upsert dns: %v", err)
+	}
+	certID, err := as.UpsertTLSCertificate(db.TLSCertInput{
+		SHA256: "route-cert", Subject: "CN=host44.example.test", SAN: []string{"host44.example.test"},
+	})
+	if err != nil {
+		t.Fatalf("upsert tls: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO asset_tls_links(asset_id, cert_id, role) VALUES (?1, ?2, 'served')`, ipID, certID); err != nil {
+		t.Fatalf("link tls: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/assets", s.listAssets)
+	mux.HandleFunc("GET /api/assets/{id}/360", s.getAsset360)
+	mux.HandleFunc("GET /api/assets/{id}/status", s.getAssetStatus)
+	mux.HandleFunc("PUT /api/assets/{id}/status", s.putAssetStatus)
+	mux.HandleFunc("PATCH /api/assets/{id}/status", s.putAssetStatus)
+	mux.HandleFunc("GET /api/assets/{id}/status/events", s.listAssetStatusEvents)
+	mux.HandleFunc("GET /api/assets/{id}/categories", s.listAssetCategoriesForAsset)
+	mux.HandleFunc("POST /api/assets/{id}/categories", s.setAssetCategoriesForAsset)
+	mux.HandleFunc("DELETE /api/assets/{id}/categories", s.clearAssetCategoriesForAsset)
+	mux.HandleFunc("GET /api/assets/{id}/dns", s.listAssetDNS)
+	mux.HandleFunc("GET /api/assets/{id}/tls", s.listAssetTLS)
+	mux.HandleFunc("GET /api/asset-categories", s.listAssetCategories)
+	mux.HandleFunc("POST /api/asset-categories", s.createAssetCategory)
+
+	// 360 aggregation.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/assets/%d/360", ipID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("360 status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Asset      *db.Asset                `json:"asset"`
+		Status     *db.AssetStatus          `json:"status"`
+		Categories []db.AssetCategory       `json:"categories"`
+		DNS        []db.AssetDNSRecord      `json:"dns"`
+		TLS        []db.AssetTLSCertificate `json:"tls"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode 360: %v", err)
+	}
+	if got.Asset == nil || got.Asset.ID != ipID || got.Asset.IP != "10.44.0.9" {
+		t.Fatalf("360 asset = %+v", got.Asset)
+	}
+	if got.Status == nil || got.Status.OnlineStatus != "online" {
+		t.Fatalf("360 status = %+v", got.Status)
+	}
+	if len(got.Categories) != 1 || got.Categories[0].Code != "oa" {
+		t.Fatalf("360 categories = %+v", got.Categories)
+	}
+	if len(got.DNS) != 1 || len(got.TLS) != 1 {
+		t.Fatalf("360 dns/tls = %d/%d", len(got.DNS), len(got.TLS))
+	}
+
+	// PUT/PATCH status.
+	rec = httptest.NewRecorder()
+	body := `{"online_status":"offline","activity_level":"low","activity_score":12.5,"check_method":"manual"}`
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/assets/%d/status", ipID), strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/assets/%d/status", ipID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var status db.AssetStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if status.OnlineStatus != "offline" || status.ActivityLevel != "low" || status.ActivityScore != 12.5 {
+		t.Fatalf("status after patch = %+v", status)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/assets/%d/status/events", ipID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status events = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var events []db.AssetStatusEvent
+	if err := json.Unmarshal(rec.Body.Bytes(), &events); err != nil {
+		t.Fatalf("decode events: %v", err)
+	}
+	if len(events) == 0 || events[0].AssetID != ipID {
+		t.Fatalf("status events = %+v", events)
+	}
+
+	// Per-asset categories: list, replace and clear.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/assets/%d/categories", ipID),
+		strings.NewReader(fmt.Sprintf(`{"category_ids":[%d]}`, catID))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set categories = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/assets/%d/categories", ipID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list categories = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var cats []db.AssetCategory
+	if err := json.Unmarshal(rec.Body.Bytes(), &cats); err != nil || len(cats) != 1 {
+		t.Fatalf("categories = %+v err=%v", cats, err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/assets/%d/categories", ipID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear categories = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Global category list/create.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/asset-categories?company_id=0", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list global categories = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/asset-categories",
+		strings.NewReader(`{"code":"custom_route","name":"自定义","category_type":"business_system"}`)))
+	if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+		t.Fatalf("create category = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// DNS/TLS lists.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/assets/%d/dns", ipID), nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "host44.example.test") {
+		t.Fatalf("dns = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/assets/%d/tls", ipID), nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "route-cert") {
+		t.Fatalf("tls = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Old list API keeps its shape and legacy fields.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets?type=ip", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list assets = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var list struct {
+		Assets []*db.Asset `json:"assets"`
+		Total  int         `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	var found bool
+	for _, a := range list.Assets {
+		if a.ID == ipID {
+			found = true
+			if a.IP != "10.44.0.9" || a.OnlineStatus != "offline" {
+				t.Fatalf("legacy/new fields = %q/%q", a.IP, a.OnlineStatus)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("asset %d not in list: %+v", ipID, list.Assets)
+	}
+
+	// New list filters are folded into the DSL path.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets?type=ip&online_status=offline", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("filtered list = %d body=%s", rec.Code, rec.Body.String())
+	}
+	list.Assets = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode filtered list: %v", err)
+	}
+	if len(list.Assets) != 1 || list.Assets[0].ID != ipID {
+		t.Fatalf("online_status=offline list = %+v", list.Assets)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets?type=ip&online_status=online", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty filtered list = %d body=%s", rec.Code, rec.Body.String())
+	}
+	list.Assets = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode empty filtered list: %v", err)
+	}
+	if len(list.Assets) != 0 {
+		t.Fatalf("online_status=online list = %+v", list.Assets)
+	}
+}
+
+func TestTaskAssetContextRoutes(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	as := d.Assets()
+	task, err := d.CreateTask("asset-context", "context route", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	assetID, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: "context-route.test", TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	if _, err := d.Exec(`INSERT OR IGNORE INTO task_asset_links(task_id, asset_id, source, source_summary)
+VALUES (?1, ?2, 'test', 'route fixture')`, task.ID, assetID); err != nil {
+		t.Fatalf("link task asset: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/tasks/{id}/asset-context", s.getTaskAssetContext)
+	mux.HandleFunc("PATCH /api/tasks/{id}/asset-context", s.patchTaskAssetContext)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/tasks/%d/asset-context", task.ID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get context = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var items []db.TaskAssetContext
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 1 {
+		t.Fatalf("context items = %+v err=%v", items, err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/tasks/%d/asset-context", task.ID),
+		strings.NewReader(fmt.Sprintf(`{"asset_id":%d,"network_position":"internal","engagement_state":"controlled"}`, assetID))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch context = %d body=%s", rec.Code, rec.Body.String())
+	}
+	items = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 1 {
+		t.Fatalf("patched context = %+v err=%v", items, err)
+	}
+	if items[0].NetworkPosition != "internal" || items[0].EngagementState != "controlled" {
+		t.Fatalf("patched fields = %+v", items[0])
+	}
+}
