@@ -677,6 +677,8 @@ export interface AssetTreeNode {
   summary?: string;
   services?: number;
   endpoints?: number;
+  /** 当前筛选命中的资产;上下文祖先/结构性后代为 false。 */
+  matched?: boolean;
 }
 
 /** 网络分段下拉选项(GET /api/network/options)。 */

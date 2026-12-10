@@ -79,6 +79,22 @@ describe("AssetLibraryTree pagination and labels", () => {
     expect(screen.getAllByRole("cell")).toHaveLength(screen.getAllByRole("columnheader").length);
   });
 
+  it("selects every filtered asset, not just the current page", () => {
+    const onToggleSelectAll = vi.fn();
+    render(
+      tree({
+        nodes: [
+          { key: "a:1", kind: "ip", label: "10.0.0.1", assetId: 1, matched: true },
+          { key: "a:2", kind: "ip", label: "10.0.0.2", assetId: 2, matched: false },
+          { key: "a:3", kind: "ip", label: "10.0.0.3", assetId: 3, matched: true },
+        ],
+        onToggleSelectAll,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "全选筛选结果 (2)" }));
+    expect(onToggleSelectAll).toHaveBeenCalledWith([1, 3]);
+  });
+
   it("reports keyword edits to the page so the probe scope can follow", () => {
     const onKeywordChange = vi.fn();
     render(tree({ nodes: roots(2), keyword: "", onKeywordChange }));

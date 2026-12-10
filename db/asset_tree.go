@@ -45,6 +45,10 @@ type AssetTreeNode struct {
 	AccessPathCount   int     `json:"access_path_count,omitempty"`
 	// Summary is a compact, type-specific secondary row (ICP/record/ports/tech…).
 	Summary string `json:"summary,omitempty"`
+	// Matched marks assets that satisfy the active filter. Ancestors shown for
+	// context and structural descendants (type-only subtree expansion) are false,
+	// so "select all filtered results" never picks context-only rows.
+	Matched bool `json:"matched,omitempty"`
 
 	// Subtree counts (descendants only) for expandable rows.
 	Services  int `json:"services,omitempty"`
@@ -152,6 +156,8 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 
 	visible := map[string]bool{}
 	matched := 0
+	// matchedIDs stays nil for an unfiltered tree: every node is a match.
+	var matchedIDs map[int64]bool
 	if dsl == "" && typ == "" {
 		for key := range nodes {
 			visible[key] = true
@@ -162,6 +168,7 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 		if err != nil {
 			return nil, err
 		}
+		matchedIDs = ids
 		matched = len(ids)
 		for id := range ids {
 			key := assetKey(id)
@@ -237,6 +244,7 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			Key: key, Parent: parentOf[key], Kind: n.Kind, Label: n.Label,
 			AssetID: n.AssetID, CompanyID: n.CompanyID,
 			Services: svc, Endpoints: ep,
+			Matched: n.AssetID > 0 && (matchedIDs == nil || matchedIDs[n.AssetID]),
 		}
 		if meta, ok := metaByID[n.AssetID]; ok {
 			node.Status = meta.status

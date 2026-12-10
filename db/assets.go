@@ -516,7 +516,10 @@ func (s *AssetStore) RecordAssetProbe(id int64, p AssetProbeInfo) error {
 		return err
 	}
 	if s.tx != nil {
-		return recordAssetProbeTx(s.tx, id, p, string(raw))
+		if err := recordAssetProbeTx(s.tx, id, p, string(raw)); err != nil {
+			return err
+		}
+		return reconcileProbeHostsTx(s.tx, id, p.At)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -524,6 +527,12 @@ func (s *AssetStore) RecordAssetProbe(id int64, p AssetProbeInfo) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	if err := recordAssetProbeTx(tx, id, p, string(raw)); err != nil {
+		return err
+	}
+	// A live service proves its host reachable, and a host whose child is
+	// online must not stay offline. Re-derive every affected host in the same
+	// transaction so the tree and the status filters agree.
+	if err := reconcileProbeHostsTx(tx, id, p.At); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -555,22 +564,44 @@ WHERE id = ?1`
 }
 
 // RecordAssetProbes writes a batch in one transaction. Probe jobs use this to
-// avoid one fsync per asset while scanning tens of thousands of rows.
+// avoid one fsync per asset while scanning tens of thousands of rows. Host
+// reconciliation runs once per affected host after all results are written, so
+// the batch outcome does not depend on result order (a host probe and its
+// service probe can land in the same batch).
 func (s *AssetStore) RecordAssetProbes(items []AssetProbeResult) error {
 	if len(items) == 0 {
 		return nil
 	}
-	if s.tx != nil {
+	return s.RunInTx(func(tx *AssetStore) error {
+		hosts := map[int64]string{}
 		for _, it := range items {
-			if err := s.RecordAssetProbe(it.ID, it.Info); err != nil {
+			if it.ID <= 0 {
+				return fmt.Errorf("asset id is required")
+			}
+			if it.Info.Status != "alive" && it.Info.Status != "offline" {
+				return fmt.Errorf("probe status 只接受 alive|offline,收到 %q", it.Info.Status)
+			}
+			raw, err := json.Marshal(it.Info)
+			if err != nil {
 				return err
 			}
+			if err := recordAssetProbeTx(tx.tx, it.ID, it.Info, string(raw)); err != nil {
+				return err
+			}
+			ids, err := probeAffectedHostIDsTx(tx.tx, it.ID)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if at := it.Info.At; at != "" {
+					hosts[id] = at
+				} else if _, ok := hosts[id]; !ok {
+					hosts[id] = ""
+				}
+			}
 		}
-		return nil
-	}
-	return s.RunInTx(func(tx *AssetStore) error {
-		for _, it := range items {
-			if err := tx.RecordAssetProbe(it.ID, it.Info); err != nil {
+		for id, at := range hosts {
+			if err := reconcileProbeHostTx(tx.tx, id, at); err != nil {
 				return err
 			}
 		}

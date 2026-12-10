@@ -17,6 +17,7 @@ import {
   buildAssetLibraryTree,
   filterAssetLibraryTree,
   flattenTreeRows,
+  selectAllFilteredAssetIds,
   type TreeNode,
 } from '@/lib/assetTree';
 import Pagination from '@/components/common/Pagination';
@@ -272,6 +273,13 @@ export default function AssetLibraryTree({
     [pageRows],
   );
   const allSelected = allAssetIds.length > 0 && allAssetIds.every((id) => selectedIds.includes(id));
+  // 跨分页的全量筛选结果:服务端标记的命中项;树内搜索时取标签直接命中的行。
+  const filteredAssetIds = useMemo(
+    () => selectAllFilteredAssetIds(nodes, keyword),
+    [nodes, keyword],
+  );
+  const allFilteredSelected =
+    filteredAssetIds.length > 0 && filteredAssetIds.every((id) => selectedIds.includes(id));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -285,6 +293,15 @@ export default function AssetLibraryTree({
           />
           全选本页
         </label>
+        <button
+          type="button"
+          onClick={() => onToggleSelectAll(filteredAssetIds)}
+          disabled={filteredAssetIds.length === 0}
+          className="rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+          title="跨分页选中当前筛选命中的全部资产(不含仅作上下文显示的父行)"
+        >
+          {allFilteredSelected ? "取消全选筛选结果" : `全选筛选结果 (${filteredAssetIds.length})`}
+        </button>
         <label className="relative w-64">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input

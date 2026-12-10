@@ -109,3 +109,67 @@ func TestBuildAssetTreeIPHierarchyAndNetwork(t *testing.T) {
 		t.Fatal("segment filter should keep the matching IP")
 	}
 }
+
+func TestBuildAssetTreeMarksFilteredMatches(t *testing.T) {
+	d := openNetworkTestDB(t)
+	as := d.Assets()
+	if _, err := as.UpsertRootDomain(UpsertRootDomainReq{Domain: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertSubdomain(UpsertSubdomainReq{Domain: "app.marks.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	svcID, err := as.UpsertHTTPService(UpsertHTTPServiceReq{URL: "https://app.marks.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	typed, err := d.BuildAssetTree("", "root_domain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundRoot, foundSvc := false, false
+	for _, n := range typed.Nodes {
+		if n.Kind == "root_domain" && n.AssetID > 0 {
+			foundRoot = true
+			if !n.Matched {
+				t.Fatalf("type-filtered root should be marked matched: %+v", n)
+			}
+		}
+		if n.Kind == "service" && n.AssetID == svcID {
+			foundSvc = true
+			if n.Matched {
+				t.Fatalf("structural descendant must not be marked matched: %+v", n)
+			}
+		}
+	}
+	if !foundRoot || !foundSvc {
+		t.Fatalf("tree missing nodes: root=%v service=%v", foundRoot, foundSvc)
+	}
+
+	filtered, err := d.BuildAssetTree(`domain==app.marks.example.com`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svcMatched, rootMatched, subMatched := false, false, false
+	for _, n := range filtered.Nodes {
+		switch n.Kind {
+		case "service":
+			if n.AssetID == svcID {
+				svcMatched = n.Matched
+			}
+		case "subdomain":
+			subMatched = n.Matched
+		case "root_domain":
+			if n.AssetID > 0 {
+				rootMatched = n.Matched
+			}
+		}
+	}
+	if !svcMatched || !subMatched {
+		t.Fatalf("DSL matches not marked: service=%v subdomain=%v", svcMatched, subMatched)
+	}
+	if rootMatched {
+		t.Fatal("ancestor shown for context must not be marked matched")
+	}
+}

@@ -55,6 +55,21 @@ export function filterAssetLibraryTree(nodes: TreeNode[], keyword: string): Tree
 }
 
 /**
+ * 「全选筛选结果」:只取服务端标记为命中的资产(跨分页),不会把树上作为
+ * 上下文显示的祖先/结构性后代一起选中。树内搜索优先,只取标签直接命中的行。
+ */
+export function selectAllFilteredAssetIds(nodes: AssetTreeNode[], keyword: string): number[] {
+  const kw = keyword.trim().toLowerCase();
+  const out: number[] = [];
+  for (const n of nodes) {
+    if (!n.assetId) continue;
+    const matched = kw ? n.label.toLowerCase().includes(kw) : n.matched === true;
+    if (matched) out.push(n.assetId);
+  }
+  return out;
+}
+
+/**
  * 当前树内搜索实际展示的资产 id(跨分页全量)。
  * 探活用它把范围收窄到用户眼前看到的目标,而不是整个页签。
  */

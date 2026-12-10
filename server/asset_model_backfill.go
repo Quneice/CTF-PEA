@@ -51,6 +51,13 @@ func (s *Server) startAssetModelBackfills() {
 			log.Printf("[asset-backfill] ops failed: %v", err)
 			return
 		}
+		// Repair historical host/child status conflicts (an "offline" IP with a
+		// live service beneath it) left by older probe writebacks.
+		if n, err := pg.Assets().ReconcileProbeHosts(); err != nil {
+			log.Printf("[asset-backfill] probe host reconcile failed: %v", err)
+		} else {
+			log.Printf("[asset-backfill] reconciled %d host assets", n)
+		}
 		log.Printf("[asset-backfill] asset model v2 backfill complete")
 	}()
 }

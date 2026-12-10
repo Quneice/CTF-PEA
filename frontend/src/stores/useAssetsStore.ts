@@ -214,6 +214,7 @@ interface RawAssetTreeNode {
   foothold_count?: number;
   access_path_count?: number;
   summary?: string;
+  matched?: boolean;
 }
 
 function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
@@ -245,6 +246,7 @@ function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
     footholdCount: raw.foothold_count,
     accessPathCount: raw.access_path_count,
     summary: raw.summary || undefined,
+    matched: raw.matched || undefined,
   };
 }
 
