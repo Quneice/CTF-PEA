@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -158,6 +159,68 @@ func TestAssetProbeJobEndpoint(t *testing.T) {
 	}
 	if status[aliveID] != "alive" || status[offlineID] != "offline" {
 		t.Fatalf("asset status = %#v", status)
+	}
+}
+
+func TestAssetProbeDSLScopeOnlyProbesMatches(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	s.ctx = context.Background()
+	as := d.Assets()
+	aliveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer aliveSrv.Close()
+	matchedID, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: aliveSrv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/assets/probe", s.startAssetProbe)
+	mux.HandleFunc("GET /api/assets/probe", s.getAssetProbe)
+	body, _ := json.Marshal(map[string]any{"type": "service", "dsl": "id==" + strconv.FormatInt(matchedID, 10)})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/assets/probe", bytes.NewReader(body)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var final assetProbeSnapshot
+	for time.Now().Before(deadline) {
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/probe", nil))
+		var got struct {
+			Job assetProbeSnapshot `json:"job"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		final = got.Job
+		if final.State != "running" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if final.State != "done" || final.Total != 1 || final.Done != 1 || final.Alive != 1 {
+		t.Fatalf("final job = %+v", final)
+	}
+	assets, err := as.GetByIDs([]int64{matchedID, otherID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := map[int64]string{}
+	for _, a := range assets {
+		status[a.ID] = a.AssetStatus
+	}
+	if status[matchedID] != "alive" {
+		t.Fatalf("matched asset status = %q, want alive", status[matchedID])
+	}
+	if status[otherID] != "" {
+		t.Fatalf("out-of-scope asset was probed: status = %q", status[otherID])
 	}
 }
 

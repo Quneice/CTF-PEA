@@ -79,6 +79,13 @@ describe("AssetLibraryTree pagination and labels", () => {
     expect(screen.getAllByRole("cell")).toHaveLength(screen.getAllByRole("columnheader").length);
   });
 
+  it("reports keyword edits to the page so the probe scope can follow", () => {
+    const onKeywordChange = vi.fn();
+    render(tree({ nodes: roots(2), keyword: "", onKeywordChange }));
+    fireEvent.change(screen.getByPlaceholderText("树内搜索标签…"), { target: { value: "10.0" } });
+    expect(onKeywordChange).toHaveBeenCalledWith("10.0");
+  });
+
   it("flattenTreeRows respects collapsed nodes", () => {
     const roots = [
       {

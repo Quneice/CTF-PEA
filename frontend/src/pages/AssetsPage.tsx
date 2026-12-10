@@ -15,8 +15,9 @@ import Modal from '@/components/common/Modal';
 import Tabs from '@/components/common/Tabs';
 import IntelligencePanel from '@/components/intelligence/IntelligencePanel';
 import { formatDate } from '@/lib/formatters';
+import { buildProbeScope, type ProbeScope } from '@/lib/assetProbeScope';
 import type { Asset, AssetKind, Company } from '@/lib/types';
-import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type AssetProbeRequest, type ScopeWriteMode } from '@/stores/useAssetsStore';
+import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type ScopeWriteMode } from '@/stores/useAssetsStore';
 import { useAssetCategoriesStore } from '@/stores/useAssetCategoriesStore';
 import { useToastStore } from '@/stores/useToastStore';
 
@@ -55,7 +56,9 @@ export default function AssetsPage() {
   const [assetDeleteIds, setAssetDeleteIds] = useState<number[] | null>(null);
   const [companyDeleteTarget, setCompanyDeleteTarget] = useState<Company | null>(null);
   const [deleteCompanyAssets, setDeleteCompanyAssets] = useState(false);
-  const [probeConfirm, setProbeConfirm] = useState<(AssetProbeRequest & { label: string }) | null>(null);
+  const [probeConfirm, setProbeConfirm] = useState<ProbeScope | null>(null);
+  // 树内搜索是纯前端标签过滤,提升到页面才能让探活只覆盖当前可见目标。
+  const [treeKeyword, setTreeKeyword] = useState('');
   const probeDoneRef = useRef<string | null>(null);
   const probeObservedRunningRef = useRef(false);
 
@@ -142,27 +145,28 @@ export default function AssetsPage() {
   };
 
   const requestProbe = () => {
-    if (st.selected.length > 0) {
-      setProbeConfirm({ ids: [...st.selected], label: `已选 ${st.selected.length} 项资产` });
-      return;
-    }
-    if (isCompanyTab) {
-      setProbeConfirm({ all: true, label: '全部资产' });
-      return;
-    }
-    setProbeConfirm({
-      type: st.kind,
-      dsl: st.appliedDsl || undefined,
-      label: st.appliedDsl ? `当前搜索命中的${ASSET_KIND_LABEL[st.kind]}资产` : `当前「${ASSET_KIND_LABEL[st.kind]}」页签的全部资产`,
+    const scope = buildProbeScope({
+      selected: st.selected,
+      isCompanyTab,
+      kind: st.kind,
+      appliedDsl: st.appliedDsl,
+      filters: st.filters,
+      matched: st.treeMatched,
+      treeKeyword,
+      treeNodes: st.treeNodes,
     });
+    if (!scope) {
+      push('当前树内搜索没有命中可探活的资产', 'info');
+      return;
+    }
+    setProbeConfirm(scope);
   };
 
   const confirmProbe = async () => {
-    const req = probeConfirm;
+    const scope = probeConfirm;
     setProbeConfirm(null);
-    if (!req) return;
-    const body: AssetProbeRequest = { ids: req.ids, type: req.type, dsl: req.dsl, all: req.all };
-    const ok = await useAssetsStore.getState().startProbe(body);
+    if (!scope) return;
+    const ok = await useAssetsStore.getState().startProbe(scope.request);
     if (!ok) push(useAssetsStore.getState().probeError || '探活启动失败', 'error');
     else push('探活任务已启动，结果会实时写回资产状态', 'info');
   };
@@ -342,6 +346,8 @@ export default function AssetsPage() {
             onToggleSelect={st.toggleSelect}
             onToggleSelectAll={st.toggleSelectAll}
             onOpenDetail={(id) => void openDetail(id)}
+            keyword={treeKeyword}
+            onKeywordChange={setTreeKeyword}
           />
         </section>
       )}

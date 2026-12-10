@@ -13,8 +13,16 @@ import {
 } from 'lucide-react';
 import type { AssetTreeNode } from '@/lib/types';
 import { formatDate } from '@/lib/formatters';
+import {
+  buildAssetLibraryTree,
+  filterAssetLibraryTree,
+  flattenTreeRows,
+  type TreeNode,
+} from '@/lib/assetTree';
 import Pagination from '@/components/common/Pagination';
 import AssetStatusBadge from './AssetStatusBadge';
+
+export { buildAssetLibraryTree, flattenTreeRows } from '@/lib/assetTree';
 
 // 资产库树:company/root_domain/ip/app → subdomain → service → endpoint。
 // 后端返回扁平节点(parent key),这里组装成可折叠树;IP 优先作为 service 的父
@@ -41,58 +49,6 @@ const KIND_LABEL: Record<string, string> = {
 
 /** 每页渲染的树行数;大资产库只挂载这一页 DOM,避免一次性铺开数万行。 */
 const TREE_PAGE_SIZE = 200;
-
-interface TreeNode extends AssetTreeNode {
-  children: TreeNode[];
-  depth: number;
-}
-
-/** 扁平节点 → 森林(导出供单测)。 */
-export function buildAssetLibraryTree(nodes: AssetTreeNode[]): TreeNode[] {
-  const byKey = new Map<string, TreeNode>();
-  const roots: TreeNode[] = [];
-  for (const n of nodes) {
-    byKey.set(n.key, { ...n, children: [], depth: 0 });
-  }
-  for (const n of nodes) {
-    const cur = byKey.get(n.key)!;
-    const parent = n.parent ? byKey.get(n.parent) : undefined;
-    if (parent && parent !== cur) parent.children.push(cur);
-    else roots.push(cur);
-  }
-  const setDepth = (n: TreeNode, d: number) => {
-    n.depth = d;
-    for (const c of n.children) setDepth(c, d + 1);
-  };
-  for (const r of roots) setDepth(r, 0);
-  return roots;
-}
-
-/** 展开状态下的可见行(扁平平铺,供分页渲染)。 */
-export function flattenTreeRows(list: TreeNode[], isOpen: (node: TreeNode) => boolean): TreeNode[] {
-  const out: TreeNode[] = [];
-  const walk = (nodes: TreeNode[]) => {
-    for (const node of nodes) {
-      out.push(node);
-      if (isOpen(node)) walk(node.children);
-    }
-  };
-  walk(list);
-  return out;
-}
-
-function filterTree(nodes: TreeNode[], keyword: string): TreeNode[] {
-  const kw = keyword.trim().toLowerCase();
-  if (!kw) return nodes;
-  const out: TreeNode[] = [];
-  for (const n of nodes) {
-    const children = filterTree(n.children, kw);
-    if (n.label.toLowerCase().includes(kw) || children.length > 0) {
-      out.push({ ...n, children });
-    }
-  }
-  return out;
-}
 
 function collectKeys(nodes: TreeNode[], into = new Set<string>()): Set<string> {
   for (const n of nodes) {
@@ -255,6 +211,8 @@ export default function AssetLibraryTree({
   onToggleSelect,
   onToggleSelectAll,
   onOpenDetail,
+  keyword: controlledKeyword,
+  onKeywordChange,
 }: {
   nodes: AssetTreeNode[];
   loading: boolean;
@@ -265,12 +223,17 @@ export default function AssetLibraryTree({
   onToggleSelect: (id: number) => void;
   onToggleSelectAll: (ids: number[]) => void;
   onOpenDetail: (id: number) => void;
+  /** 受控搜索词:页面需要据此把探活范围收窄到树内命中行 */
+  keyword?: string;
+  onKeywordChange?: (value: string) => void;
 }) {
-  const [keyword, setKeyword] = useState('');
+  const [localKeyword, setLocalKeyword] = useState('');
+  const keyword = controlledKeyword ?? localKeyword;
+  const setKeyword = onKeywordChange ?? setLocalKeyword;
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   const roots = useMemo(() => buildAssetLibraryTree(nodes), [nodes]);
-  const visible = useMemo(() => filterTree(roots, keyword), [roots, keyword]);
+  const visible = useMemo(() => filterAssetLibraryTree(roots, keyword), [roots, keyword]);
   const searching = keyword.trim() !== '';
   const searchKeys = useMemo(() => (searching ? collectKeys(visible) : null), [searching, visible]);
 
