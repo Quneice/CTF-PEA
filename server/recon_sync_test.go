@@ -182,6 +182,16 @@ func TestReconSyncAutoIngestsAssets(t *testing.T) {
 	if err := s.m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='subdomain' AND domain='api.example.test'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("subdomain count = %d err=%v, want 1", n, err)
 	}
+	// 私网目标自动归一为内网,资产页内网筛选/拓扑能看到。
+	for _, q := range []string{
+		`SELECT count(*) FROM assets WHERE type='ip' AND ip='10.99.88.77' AND network_position='internal'`,
+		`SELECT count(*) FROM assets WHERE type='service' AND url='http://10.99.88.77:8080' AND network_position='internal'`,
+		`SELECT count(*) FROM assets WHERE type='endpoint' AND url='http://10.99.88.77:8080/admin' AND network_position='internal'`,
+	} {
+		if err := s.m.pg.QueryRow(q).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("internal position query failed: n=%d err=%v q=%s", n, err, q)
+		}
+	}
 }
 
 func TestReconSyncOnceServerError(t *testing.T) {

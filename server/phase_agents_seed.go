@@ -33,18 +33,18 @@ var phaseAgentToolKeys = map[string][]string{
 	"vuln_test": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
 		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
-		"report_finding", "list_network_map",
+		"report_finding", "register_network_segment", "list_network_map",
 	},
 	"exploit": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
 		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
-		"report_finding", "record_intelligence", "register_pivot", "upsert_host_access",
+		"report_finding", "record_intelligence", "register_network_segment", "register_pivot", "upsert_host_access",
 		"list_network_map",
 	},
 	"privesc": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
 		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
-		"report_finding", "record_intelligence", "upsert_host_access", "list_network_map",
+		"report_finding", "record_intelligence", "register_network_segment", "upsert_host_access", "list_network_map",
 	},
 	"lateral": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
@@ -140,7 +140,7 @@ func (s *Server) seedCleanupApprovalTool() error {
 // seedPhaseAgentToolBindings backfills tools.agents for existing DBs. Fresh DBs
 // already get the same bindings from BuiltinToolSeeds.
 func (s *Server) seedPhaseAgentToolBindings() error {
-	const flag = "phase_agents_tool_bindings_v1"
+	const flag = "phase_agents_tool_bindings_v2" // v2: 内网资产登记工具（分段/跳板）覆盖验证/利用/提权阶段
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return nil
 	}

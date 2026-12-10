@@ -130,8 +130,31 @@ type assetInputItem struct {
 	Params []map[string]any `json:"params"`
 
 	// ---- 内网资产模型关联 ----
-	SegmentID  *int64 `json:"segment_id"`
-	ViaPivotID *int64 `json:"via_pivot_id"`
+	SegmentID       *int64 `json:"segment_id"`
+	ViaPivotID      *int64 `json:"via_pivot_id"`
+	NetworkPosition string `json:"network_position"` // external|internal|unknown
+}
+
+// assetInputPrivateHost reports whether any host identity of the item is a
+// private/loopback/link-local IP. AI-registered internal targets often omit a
+// segment id; this inference keeps them visible in the internal-network filter.
+func assetInputPrivateHost(item assetInputItem) bool {
+	hosts := []string{item.IP, item.ServiceIP, item.Domain}
+	if raw := strings.TrimSpace(item.URL); raw != "" {
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		if u, err := url.Parse(raw); err == nil {
+			hosts = append(hosts, u.Hostname())
+		}
+	}
+	for _, h := range hosts {
+		ip := net.ParseIP(strings.TrimSpace(h))
+		if ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+			return true
+		}
+	}
+	return false
 }
 
 // insertAssets is the unified insert_assets agent tool.
@@ -216,6 +239,11 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					// 内网资产模型关联（可选）
 					"segment_id":   idp("所属网络分段 id（可选；由 register_network_segment 返回）"),
 					"via_pivot_id": idp("经哪个跳板发现/访问（可选；由 register_pivot 返回）"),
+					"network_position": map[string]any{
+						"type":        "string",
+						"enum":        []string{"external", "internal", "unknown"},
+						"description": "网络位置（可选）：内网目标填 internal，外网/边界填 external；省略时由 segment_id 的 layer、via_pivot_id 或私网 IP 自动推断",
+					},
 				}, "type"),
 			},
 		}, "assets"),
@@ -408,6 +436,17 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				if item.SegmentID != nil || item.ViaPivotID != nil {
 					if err := t.as.Network().SetAssetNetwork(id, item.SegmentID, item.ViaPivotID); err != nil {
 						errs = append(errs, errEntry{Index: i, Error: "资产已保存，网络关联回写失败：" + err.Error()})
+					}
+				}
+				// 显式位置优先;没有 segment/pivot 时用私网 IP 兜底,避免 AI 未填
+				// 关联字段的内网资产停留在 network_position=unknown。
+				position := strings.TrimSpace(item.NetworkPosition)
+				if position == "" && item.SegmentID == nil && item.ViaPivotID == nil && assetInputPrivateHost(item) {
+					position = "internal"
+				}
+				if position != "" {
+					if err := t.as.Network().SetAssetNetworkPosition(id, position); err != nil {
+						errs = append(errs, errEntry{Index: i, Error: "资产已保存，网络位置回写失败：" + err.Error()})
 					}
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})

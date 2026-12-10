@@ -311,6 +311,9 @@ func workerSystem(agentKey, proxyAddr, caCert, dataDir, runDir string) string {
 	if agentKey == PhaseRecon {
 		body += reconAssetWritebackBlock
 	}
+	if internalAssetAgent(agentKey) {
+		body += internalAssetRegistrationBlock
+	}
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.

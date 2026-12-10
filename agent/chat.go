@@ -94,6 +94,9 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 		// asset-library writeback rule.
 		sys += reconAssetWritebackBlock
 	}
+	if internalAssetAgent(agentKey) {
+		sys += internalAssetRegistrationBlock
+	}
 	return sys
 }
 

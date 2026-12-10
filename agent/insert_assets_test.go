@@ -448,3 +448,58 @@ func TestInsertAssetsRejectsHostnameIPPerItem(t *testing.T) {
 		t.Fatalf("rejected hostname still stored in assets.ip (%d rows)", stored)
 	}
 }
+
+// 内网资产登记的规范化:私网 IP 自动标 internal;显式 network_position 优先;
+// 带 segment_id 时按分段 layer 归一并回写网络关联。
+func TestInsertAssetsInternalNetworkPosition(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	defer d.Exec(`DELETE FROM assets WHERE ip IN ('10.250.9.9','203.0.113.77','10.250.9.10')`)
+
+	out := callInsertAssets(t, ts, map[string]any{"assets": []any{
+		map[string]any{"type": "ip", "ip": "10.250.9.9"},
+	}})
+	if errs, _ := out["errors"].([]any); len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	var pos string
+	if err := d.QueryRow(`SELECT network_position FROM assets WHERE type='ip' AND ip='10.250.9.9'`).Scan(&pos); err != nil {
+		t.Fatal(err)
+	}
+	if pos != "internal" {
+		t.Fatalf("private IP position = %q, want internal", pos)
+	}
+
+	out = callInsertAssets(t, ts, map[string]any{"assets": []any{
+		map[string]any{"type": "ip", "ip": "203.0.113.77", "network_position": "external"},
+	}})
+	if errs, _ := out["errors"].([]any); len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if err := d.QueryRow(`SELECT network_position FROM assets WHERE type='ip' AND ip='203.0.113.77'`).Scan(&pos); err != nil {
+		t.Fatal(err)
+	}
+	if pos != "external" {
+		t.Fatalf("explicit position = %q, want external", pos)
+	}
+
+	segID, err := d.Assets().Network().UpsertSegment(db.SegmentReq{CIDR: "10.250.9.0/24", Layer: "internal", Label: "测试内网"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = callInsertAssets(t, ts, map[string]any{"assets": []any{
+		map[string]any{"type": "ip", "ip": "10.250.9.10", "segment_id": segID},
+	}})
+	if errs, _ := out["errors"].([]any); len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	var seg, via interface{}
+	if err := d.QueryRow(`SELECT network_position, segment_id, via_pivot_id FROM assets WHERE type='ip' AND ip='10.250.9.10'`).Scan(&pos, &seg, &via); err != nil {
+		t.Fatal(err)
+	}
+	if pos != "internal" || seg == nil {
+		t.Fatalf("segment insert position=%q segment=%v, want internal + segment", pos, seg)
+	}
+}

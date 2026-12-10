@@ -48,6 +48,29 @@ func (s *Server) ingestReconAssets(toolID, target string, summary map[string]any
 	}
 }
 
+// reconHostPrivate reports whether any host identity is a private/loopback/
+// link-local IP, so sidecar-discovered internal targets are tagged internal even
+// when the job carries no segment/pivot metadata.
+func reconHostPrivate(hosts ...string) bool {
+	for _, h := range hosts {
+		h = reconHostOnly(h)
+		ip := net.ParseIP(h)
+		if ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+			return true
+		}
+	}
+	return false
+}
+
+func markInternalIfPrivate(as *db.AssetStore, id int64, hosts ...string) {
+	if id <= 0 || !reconHostPrivate(hosts...) {
+		return
+	}
+	if err := as.Network().SetAssetNetworkPosition(id, "internal"); err != nil {
+		log.Printf("[recon-ingest] mark internal asset %d: %v", id, err)
+	}
+}
+
 func reconRowMap(v any) map[string]any {
 	m, _ := v.(map[string]any)
 	return m
@@ -141,9 +164,12 @@ func ingestPortScan(as *db.AssetStore, fallbackTarget string, summary map[string
 	}
 
 	for host, ports := range portsByHost {
-		if _, err := as.UpsertIP(db.UpsertIPReq{IP: host, OpenPorts: ports}); err != nil {
+		id, err := as.UpsertIP(db.UpsertIPReq{IP: host, OpenPorts: ports})
+		if err != nil {
 			log.Printf("[recon-ingest] port-scan ip %s: %v", host, err)
+			continue
 		}
+		markInternalIfPrivate(as, id, host)
 	}
 	for _, r := range svcRows {
 		scheme := r.scheme
@@ -153,9 +179,12 @@ func ingestPortScan(as *db.AssetStore, fallbackTarget string, summary map[string
 		switch {
 		case scheme == "http" || scheme == "https":
 			url := scheme + "://" + net.JoinHostPort(r.host, strconv.Itoa(r.port))
-			if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: url, IP: r.ip}); err != nil {
+			id, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: url, IP: r.ip})
+			if err != nil {
 				log.Printf("[recon-ingest] port-scan http %s: %v", url, err)
+				continue
 			}
+			markInternalIfPrivate(as, id, r.host, r.ip)
 		case r.svc != "":
 			req := db.UpsertOtherServiceReq{Port: r.port, ServiceName: r.svc}
 			if r.ip != "" {
@@ -163,9 +192,12 @@ func ingestPortScan(as *db.AssetStore, fallbackTarget string, summary map[string
 			} else {
 				req.Domain = r.host
 			}
-			if _, err := as.UpsertOtherService(req); err != nil {
+			id, err := as.UpsertOtherService(req)
+			if err != nil {
 				log.Printf("[recon-ingest] port-scan %s:%d/%s: %v", r.host, r.port, r.svc, err)
+				continue
 			}
+			markInternalIfPrivate(as, id, r.host, r.ip)
 		}
 	}
 }
@@ -205,9 +237,12 @@ func ingestDirEnum(as *db.AssetStore, target string, summary map[string]any) {
 		if parsed, err := neturl.Parse(u); err != nil || parsed.Host == "" {
 			continue
 		}
-		if _, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: u, Method: "GET"}); err != nil {
+		id, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: u, Method: "GET"})
+		if err != nil {
 			log.Printf("[recon-ingest] dir-enum %s: %v", u, err)
+			continue
 		}
+		markInternalIfPrivate(as, id, base)
 	}
 }
 
@@ -228,9 +263,12 @@ func ingestWebFingerprint(as *db.AssetStore, target string, summary map[string]a
 			}
 		}
 	}
-	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: target, Technologies: techs}); err != nil {
+	id, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: target, Technologies: techs})
+	if err != nil {
 		log.Printf("[recon-ingest] web-fingerprint %s: %v", target, err)
+		return
 	}
+	markInternalIfPrivate(as, id, target)
 }
 
 func ingestSubdomainEnum(as *db.AssetStore, summary map[string]any) {
@@ -263,9 +301,12 @@ func ingestJSFinder(as *db.AssetStore, summary map[string]any) {
 			if err != nil || parsed.Host == "" || !strings.Contains(u, "://") {
 				continue
 			}
-			if _, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: u, Method: "GET"}); err != nil {
+			id, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: u, Method: "GET"})
+			if err != nil {
 				log.Printf("[recon-ingest] jsfinder %s: %v", u, err)
+				continue
 			}
+			markInternalIfPrivate(as, id, u)
 		}
 	}
 	if subs, ok := summary["subdomains"].([]any); ok {
@@ -290,7 +331,10 @@ func ingestHTTPHeaders(as *db.AssetStore, target string, summary map[string]any)
 	if code := reconIntValue(summary["status_code"]); code > 0 {
 		req.StatusCode = &code
 	}
-	if _, err := as.UpsertHTTPService(req); err != nil {
+	id, err := as.UpsertHTTPService(req)
+	if err != nil {
 		log.Printf("[recon-ingest] http-headers %s: %v", target, err)
+		return
 	}
+	markInternalIfPrivate(as, id, target)
 }

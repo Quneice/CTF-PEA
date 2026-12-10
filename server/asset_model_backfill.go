@@ -26,6 +26,12 @@ func (s *Server) startAssetModelBackfills() {
 		} else {
 			log.Printf("[asset-backfill] reconciled %d host assets", n)
 		}
+		// 修复历史内网资产:segment/pivot 已关联但 network_position 仍是 unknown。
+		if n, err := pg.NormalizeAssetNetworkPositions(); err != nil {
+			log.Printf("[asset-backfill] network position normalize failed: %v", err)
+		} else if n > 0 {
+			log.Printf("[asset-backfill] normalized %d asset network positions", n)
+		}
 		for {
 			report, err := pg.BackfillAssetModelV2(ctx, 500)
 			if err != nil {
