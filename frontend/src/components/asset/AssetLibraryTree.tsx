@@ -17,6 +17,7 @@ import {
   buildAssetLibraryTree,
   filterAssetLibraryTree,
   flattenTreeRows,
+  isTreeHit,
   selectAllFilteredAssetIds,
   type TreeNode,
 } from '@/lib/assetTree';
@@ -73,6 +74,7 @@ function TreeRow({
   node,
   open,
   selected,
+  hit,
   onToggle,
   onToggleSelect,
   onOpenDetail,
@@ -80,6 +82,8 @@ function TreeRow({
   node: TreeNode;
   open: boolean;
   selected: boolean;
+  /** 是否命中当前筛选;false 表示仅为展示层级而带出的上下文行 */
+  hit: boolean;
   onToggle: () => void;
   onToggleSelect: (id: number) => void;
   onOpenDetail: (id: number) => void;
@@ -104,7 +108,7 @@ function TreeRow({
   const networkText = network === "internal" ? "内网" : network === "external" ? "外网" : network;
   const networkLabel = [networkText, node.pivotKind ? "跳板" : ""].filter(Boolean).join(" · ");
   return (
-    <tr className="border-t border-slate-100 align-middle hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50">
+    <tr className={`border-t border-slate-100 align-middle hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50 ${hit ? "" : "opacity-60"}`}>
       <td className="px-2 py-1.5">
         <div className="flex min-w-0 items-center gap-1" style={{ paddingLeft: `${node.depth * 14}px` }}>
           {node.assetId ? (
@@ -144,6 +148,14 @@ function TreeRow({
           >
             {node.label}
           </button>
+          {!hit && node.assetId ? (
+            <span
+              className="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[9px] text-slate-400 dark:bg-slate-800 dark:text-slate-500"
+              title="上下文行:仅用于展示层级,不计入当前筛选结果,也不会被全选选中"
+            >
+              上下文
+            </span>
+          ) : null}
         </div>
       </td>
       <td className="px-2 py-1.5">
@@ -268,11 +280,12 @@ export default function AssetLibraryTree({
     () => flatRows.slice((currentPage - 1) * TREE_PAGE_SIZE, currentPage * TREE_PAGE_SIZE),
     [flatRows, currentPage],
   );
-  const allAssetIds = useMemo(
-    () => pageRows.flatMap((node) => (node.assetId ? [node.assetId] : [])),
-    [pageRows],
+  // 本页只选命中筛选的行;作为上下文展示的在线父行不能被批量选中。
+  const pageHitIds = useMemo(
+    () => pageRows.filter((node) => isTreeHit(node, keyword)).flatMap((node) => (node.assetId ? [node.assetId] : [])),
+    [pageRows, keyword],
   );
-  const allSelected = allAssetIds.length > 0 && allAssetIds.every((id) => selectedIds.includes(id));
+  const allSelected = pageHitIds.length > 0 && pageHitIds.every((id) => selectedIds.includes(id));
   // 跨分页的全量筛选结果:服务端标记的命中项;树内搜索时取标签直接命中的行。
   const filteredAssetIds = useMemo(
     () => selectAllFilteredAssetIds(nodes, keyword),
@@ -288,10 +301,11 @@ export default function AssetLibraryTree({
           <input
             type="checkbox"
             checked={allSelected}
-            onChange={() => onToggleSelectAll(allAssetIds)}
+            onChange={() => onToggleSelectAll(pageHitIds)}
             aria-label="全选本页资产"
+            title="只选中本页命中筛选的资产,不含上下文父行"
           />
-          全选本页
+          全选本页命中
         </label>
         <button
           type="button"
@@ -380,6 +394,7 @@ export default function AssetLibraryTree({
                   node={node}
                   open={searchKeys ? true : expanded.has(node.key)}
                   selected={node.assetId ? selectedIds.includes(node.assetId) : false}
+                  hit={isTreeHit(node, keyword)}
                   onToggle={() => toggle(node.key)}
                   onToggleSelect={onToggleSelect}
                   onOpenDetail={onOpenDetail}

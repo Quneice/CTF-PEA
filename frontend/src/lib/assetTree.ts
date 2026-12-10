@@ -55,16 +55,23 @@ export function filterAssetLibraryTree(nodes: TreeNode[], keyword: string): Tree
 }
 
 /**
+ * 行是否属于当前筛选/搜索的命中项。为了展示层级而带出的祖先(例如筛离线
+ * 服务时出现的在线 IP)不算命中,批量删除绝不能选中它们。
+ */
+export function isTreeHit(node: AssetTreeNode, keyword: string): boolean {
+  if (!node.assetId) return false;
+  const kw = keyword.trim().toLowerCase();
+  return kw ? node.label.toLowerCase().includes(kw) : node.matched === true;
+}
+
+/**
  * 「全选筛选结果」:只取服务端标记为命中的资产(跨分页),不会把树上作为
  * 上下文显示的祖先/结构性后代一起选中。树内搜索优先,只取标签直接命中的行。
  */
 export function selectAllFilteredAssetIds(nodes: AssetTreeNode[], keyword: string): number[] {
-  const kw = keyword.trim().toLowerCase();
   const out: number[] = [];
   for (const n of nodes) {
-    if (!n.assetId) continue;
-    const matched = kw ? n.label.toLowerCase().includes(kw) : n.matched === true;
-    if (matched) out.push(n.assetId);
+    if (n.assetId && isTreeHit(n, keyword)) out.push(n.assetId);
   }
   return out;
 }

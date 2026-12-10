@@ -79,6 +79,22 @@ describe("AssetLibraryTree pagination and labels", () => {
     expect(screen.getAllByRole("cell")).toHaveLength(screen.getAllByRole("columnheader").length);
   });
 
+  it("page select-all skips context ancestors that do not match the filter", () => {
+    const onToggleSelectAll = vi.fn();
+    render(
+      tree({
+        nodes: [
+          { key: "a:1", kind: "ip", label: "10.0.0.1", assetId: 1, matched: false },
+          { key: "a:2", parent: "a:1", kind: "service", label: "http://10.0.0.1:80", assetId: 2, matched: true },
+        ],
+        onToggleSelectAll,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "10.0.0.1" })); // 展开 IP 才看得到子服务
+    fireEvent.click(screen.getByLabelText("全选本页资产"));
+    expect(onToggleSelectAll).toHaveBeenCalledWith([2]);
+  });
+
   it("selects every filtered asset, not just the current page", () => {
     const onToggleSelectAll = vi.fn();
     render(
