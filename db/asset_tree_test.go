@@ -173,3 +173,48 @@ func TestBuildAssetTreeMarksFilteredMatches(t *testing.T) {
 		t.Fatal("ancestor shown for context must not be marked matched")
 	}
 }
+
+func TestBuildAssetTreePrivilegeSummary(t *testing.T) {
+	d := openNetworkTestDB(t)
+	as := d.Assets()
+	ipID, err := as.UpsertIP(UpsertIPReq{IP: "10.77.66.55"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := d.BuildAssetTree("", "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range tree.Nodes {
+		if n.AssetID == ipID && n.PrivilegeSummary != "" {
+			t.Fatalf("no privilege yet, summary = %q", n.PrivilegeSummary)
+		}
+	}
+	task, err := d.CreateTask("权限摘要测试", "测试目标", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertAssetPrivilege(AssetPrivilegeInput{
+		TaskID: task.ID, AssetID: ipID, Account: "root", PrivilegeLevel: "root",
+		AccessMethod: "ssh(定时任务 RCE)", Status: "active",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tree, err = d.BuildAssetTree("", "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range tree.Nodes {
+		if n.AssetID != ipID {
+			continue
+		}
+		found = true
+		if !strings.Contains(n.PrivilegeSummary, "root") || !strings.Contains(n.PrivilegeSummary, "RCE") {
+			t.Fatalf("privilege summary = %q, want account/level/method", n.PrivilegeSummary)
+		}
+	}
+	if !found {
+		t.Fatal("ip node missing from tree")
+	}
+}

@@ -79,6 +79,27 @@ describe("AssetLibraryTree pagination and labels", () => {
     expect(screen.getAllByRole("cell")).toHaveLength(screen.getAllByRole("columnheader").length);
   });
 
+  it("shows the acquired privilege and exploitation method on the asset row", () => {
+    render(
+      tree({
+        nodes: [
+          {
+            key: "a:1",
+            kind: "ip",
+            label: "1.116.37.233",
+            assetId: 1,
+            privilegeCount: 2,
+            privilegeSummary: "root@root · ssh(定时任务 RCE)",
+            footholdCount: 1,
+            accessPathCount: 1,
+          },
+        ],
+      }),
+    );
+    expect(screen.getByText(/权限 root@root/)).toBeTruthy();
+    expect(screen.getByText(/据 1/)).toBeTruthy();
+  });
+
   it("page select-all skips context ancestors that do not match the filter", () => {
     const onToggleSelectAll = vi.fn();
     render(

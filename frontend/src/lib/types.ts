@@ -674,6 +674,8 @@ export interface AssetTreeNode {
   privilegeCount?: number;
   footholdCount?: number;
   accessPathCount?: number;
+  /** 最强有效权限摘要,如 root@root · ssh(定时任务 RCE) */
+  privilegeSummary?: string;
   summary?: string;
   services?: number;
   endpoints?: number;

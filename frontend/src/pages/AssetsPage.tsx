@@ -4,6 +4,7 @@ import Asset360Drawer from '@/components/asset/Asset360Drawer';
 import AssetDetailSections from '@/components/asset/AssetDetailSections';
 import AssetFilterBar from '@/components/asset/AssetFilterBar';
 import AssetLibraryTree from '@/components/asset/AssetLibraryTree';
+import PrivilegeFootholdPanel from '@/components/asset/PrivilegeFootholdPanel';
 import CompanyCard from '@/components/asset/CompanyCard';
 import ImportAssetsDrawer from '@/components/asset/ImportAssetsDrawer';
 import DslSearch from '@/components/asset/DslSearch';
@@ -18,6 +19,7 @@ import { formatDate } from '@/lib/formatters';
 import { buildProbeScope, type ProbeScope } from '@/lib/assetProbeScope';
 import type { Asset, AssetKind, Company } from '@/lib/types';
 import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type ScopeWriteMode } from '@/stores/useAssetsStore';
+import { useAsset360Store } from '@/stores/useAsset360Store';
 import { useAssetCategoriesStore } from '@/stores/useAssetCategoriesStore';
 import { useToastStore } from '@/stores/useToastStore';
 
@@ -48,6 +50,8 @@ export default function AssetsPage() {
   const push = useToastStore((s) => s.push);
   const st = useAssetsStore();
   const categories = useAssetCategoriesStore((s) => s.catalog);
+  const asset360 = useAsset360Store((s) => s.data);
+  const asset360AssetId = useAsset360Store((s) => s.assetId);
   const [tab, setTab] = useState<string>('company');
   const [scopeTarget, setScopeTarget] = useState<{ company: Company | null; mode: ScopeWriteMode } | null>(null);
   const [detail, setDetail] = useState<Asset | null>(null);
@@ -175,8 +179,13 @@ export default function AssetsPage() {
 
   const openDetail = async (id: number) => {
     const asset = await useAssetsStore.getState().fetchAsset(id);
-    if (asset) setDetail(asset);
-    else push('资产详情加载失败', 'error');
+    if (asset) {
+      setDetail(asset);
+      // 详情抽屉直接展示权限/据点与利用方式,不用再进 360 才能看到。
+      void useAsset360Store.getState().load(id);
+    } else {
+      push('资产详情加载失败', 'error');
+    }
   };
 
   return (
@@ -363,6 +372,11 @@ export default function AssetsPage() {
             >
               查看 360 运营视图
             </button>
+            {asset360AssetId === detail.id && asset360 && (asset360.privileges.length > 0 || asset360.footholds.length > 0) ? (
+              <section className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 dark:border-amber-900/60 dark:bg-amber-950/20">
+                <PrivilegeFootholdPanel privileges={asset360.privileges} footholds={asset360.footholds} />
+              </section>
+            ) : null}
             <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
               <dt className="text-slate-400 dark:text-slate-500">类型</dt>
               <dd className="text-slate-600 dark:text-slate-300">{ASSET_KIND_LABEL[detail.kind]}</dd>

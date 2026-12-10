@@ -43,6 +43,10 @@ type AssetTreeNode struct {
 	PrivilegeCount    int     `json:"privilege_count,omitempty"`
 	FootholdCount     int     `json:"foothold_count,omitempty"`
 	AccessPathCount   int     `json:"access_path_count,omitempty"`
+	// PrivilegeSummary is the strongest active privilege, e.g.
+	// "root@root · ssh(定时任务 RCE)", so the asset table can show that an
+	// asset is owned and by what method without opening the 360 drawer.
+	PrivilegeSummary string `json:"privilege_summary,omitempty"`
 	// Summary is a compact, type-specific secondary row (ICP/record/ports/tech…).
 	Summary string `json:"summary,omitempty"`
 	// Matched marks assets that satisfy the active filter. Ancestors shown for
@@ -80,6 +84,7 @@ type assetTreeMeta struct {
 	privilegeCount    int
 	footholdCount     int
 	accessPathCount   int
+	privilegeSummary  string
 	icp               string
 	cSegment          string
 	recordType        string
@@ -108,6 +113,14 @@ func (d *DB) BuildAssetTree(dsl, typ string) (*AssetTree, error) {
        COALESCE(a.network_position,'unknown'), COALESCE(a.primary_category_id,0),
        COALESCE(cat.name,''), COALESCE(a.privilege_count,0), COALESCE(a.foothold_count,0),
        COALESCE(a.access_path_count,0),
+       COALESCE((SELECT p.account || '@' || p.privilege_level ||
+           CASE WHEN COALESCE(p.access_method,'') <> '' THEN ' · ' || p.access_method ELSE '' END
+         FROM asset_privileges p
+         WHERE p.asset_id = a.id AND p.status='active'
+         ORDER BY CASE p.privilege_level
+             WHEN 'domain_admin' THEN 6 WHEN 'root' THEN 5 WHEN 'system' THEN 4
+             WHEN 'admin' THEN 3 WHEN 'user' THEN 2 ELSE 1 END DESC, p.id DESC
+         LIMIT 1), ''),
        COALESCE(a.icp,''), COALESCE(a.c_segment,''), COALESCE(a.record_type,''),
        COALESCE(a.record_value,'[]'), COALESCE(a.status_code,0), COALESCE(a.page_title,''),
        COALESCE(a.technologies,'[]'), COALESCE(a.bundle_id,''), COALESCE(a.app_icp,''),
@@ -132,7 +145,7 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			&meta.pivotID, &meta.pivotKind, &meta.pivotStatus,
 			&meta.detailKind, &meta.onlineStatus, &meta.activityLevel, &meta.activityScore,
 			&meta.networkPosition, &meta.primaryCategoryID, &meta.categoryName,
-			&meta.privilegeCount, &meta.footholdCount, &meta.accessPathCount,
+			&meta.privilegeCount, &meta.footholdCount, &meta.accessPathCount, &meta.privilegeSummary,
 			&meta.icp, &meta.cSegment, &meta.recordType, &meta.recordValue,
 			&meta.statusCode, &meta.pageTitle, &meta.technologies, &meta.bundleID,
 			&meta.appICP, &meta.openPorts, &meta.boundDomains, &meta.params); err != nil {
@@ -271,6 +284,7 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			node.PrivilegeCount = meta.privilegeCount
 			node.FootholdCount = meta.footholdCount
 			node.AccessPathCount = meta.accessPathCount
+			node.PrivilegeSummary = truncateTreeSummary(meta.privilegeSummary, 90)
 			node.Summary = assetTreeSummary(&node, byID[n.AssetID], meta)
 		}
 		out = append(out, node)

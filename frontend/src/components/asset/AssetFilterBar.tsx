@@ -125,7 +125,7 @@ export default function AssetFilterBar({
           checked={filters.hasPrivilege}
           onChange={(e) => onChange({ hasPrivilege: e.target.checked })}
         />
-        有权限
+        已获权限
       </label>
       <label className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
         <input

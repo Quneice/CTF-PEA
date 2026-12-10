@@ -97,8 +97,10 @@ function TreeRow({
   ]
     .filter(Boolean)
     .join(" · ");
+  // 已获权限优先展示账号/级别/利用方式;有摘要时不再重复「权 N」计数。
+  const privilegeLabel = node.privilegeSummary ? `权限 ${node.privilegeSummary}` : "";
   const ops = [
-    node.privilegeCount ? `权 ${node.privilegeCount}` : "",
+    !node.privilegeSummary && node.privilegeCount ? `权 ${node.privilegeCount}` : "",
     node.footholdCount ? `据 ${node.footholdCount}` : "",
     node.accessPathCount ? `路 ${node.accessPathCount}` : "",
   ]
@@ -190,7 +192,22 @@ function TreeRow({
         </span>
       </td>
       <td className="px-2 py-1.5">
-        <span className="block truncate text-[10px] tabular-nums text-slate-500 dark:text-slate-400">{ops || "—"}</span>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {privilegeLabel ? (
+            <span
+              className="block truncate rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+              title={privilegeLabel}
+            >
+              {privilegeLabel}
+            </span>
+          ) : null}
+          <span
+            className="block truncate text-[10px] tabular-nums text-slate-500 dark:text-slate-400"
+            title={ops || undefined}
+          >
+            {ops || (privilegeLabel ? "" : "—")}
+          </span>
+        </div>
       </td>
       <td className="px-2 py-1.5">
         <span className="block truncate text-[10px] text-slate-400" title={node.lastSeen}>
@@ -353,14 +370,14 @@ export default function AssetLibraryTree({
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
         <table className="w-full min-w-[980px] table-fixed border-collapse text-sm">
           <colgroup>
-            <col className="w-[25%]" />
-            <col className="w-[27%]" />
+            <col className="w-[24%]" />
+            <col className="w-[24%]" />
             <col className="w-[8%]" />
             <col className="w-[9%]" />
             <col className="w-[7%]" />
+            <col className="w-[14%]" />
             <col className="w-[9%]" />
-            <col className="w-[9%]" />
-            <col className="w-[6%]" />
+            <col className="w-[5%]" />
           </colgroup>
           <thead className="sticky top-0 z-10 bg-slate-50 text-left text-[11px] text-slate-500 dark:bg-slate-900 dark:text-slate-400">
             <tr>
