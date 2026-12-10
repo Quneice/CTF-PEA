@@ -17,6 +17,15 @@ func (s *Server) startAssetModelBackfills() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 		pg := s.m.pg
+		// Repair historical host/child status conflicts (an "offline" IP with a
+		// live service beneath it) left by older probe writebacks. Run it first
+		// and independently of the backfills: it is fast (set-based) and must
+		// still happen when a later migration phase fails.
+		if n, err := pg.Assets().ReconcileProbeHosts(); err != nil {
+			log.Printf("[asset-backfill] probe host reconcile failed: %v", err)
+		} else {
+			log.Printf("[asset-backfill] reconciled %d host assets", n)
+		}
 		for {
 			report, err := pg.BackfillAssetModelV2(ctx, 500)
 			if err != nil {
@@ -50,13 +59,6 @@ func (s *Server) startAssetModelBackfills() {
 		if _, err := pg.BackfillAssetOps(ctx, 500); err != nil {
 			log.Printf("[asset-backfill] ops failed: %v", err)
 			return
-		}
-		// Repair historical host/child status conflicts (an "offline" IP with a
-		// live service beneath it) left by older probe writebacks.
-		if n, err := pg.Assets().ReconcileProbeHosts(); err != nil {
-			log.Printf("[asset-backfill] probe host reconcile failed: %v", err)
-		} else {
-			log.Printf("[asset-backfill] reconciled %d host assets", n)
 		}
 		log.Printf("[asset-backfill] asset model v2 backfill complete")
 	}()

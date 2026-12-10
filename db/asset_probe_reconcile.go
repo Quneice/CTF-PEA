@@ -121,54 +121,75 @@ func probeAffectedHostIDsTx(tx *sql.Tx, assetID int64) ([]int64, error) {
 	return out, nil
 }
 
-// ReconcileProbeHosts re-derives the online status of every host asset from
-// its children and its own probe evidence. Startup calls it to repair rows
-// written before the hierarchy rule existed, without waiting for a re-probe.
+// ReconcileProbeHosts repairs the legacy inconsistency where a host asset is
+// offline while a service/endpoint/app beneath it is online. It is set-based:
+// three joins find the affected hosts from the (small) set of online children,
+// instead of running per-host child existence queries across the whole library.
+// Startup calls it so historical rows are fixed without several minutes of
+// scanning or a re-probe.
 func (s *AssetStore) ReconcileProbeHosts() (int, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("asset store unavailable")
 	}
-	rows, err := s.db.Query(`SELECT id FROM assets WHERE type IN ('ip','subdomain','root_domain')`)
-	if err != nil {
-		return 0, err
+	var tx *sql.Tx
+	var err error
+	if s.tx != nil {
+		tx = s.tx
+	} else {
+		tx, err = s.db.Begin()
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback() //nolint:errcheck
 	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+	queries := []string{
+		`SELECT DISTINCT h.id
+FROM assets c JOIN assets h ON h.type='ip' AND (h.ip = c.ip OR h.ip = c.domain)
+WHERE c.type IN ('service','endpoint','app') AND c.online_status='online'
+  AND h.online_status<>'online' AND COALESCE(h.ip,'')<>''`,
+		`SELECT DISTINCT h.id
+FROM assets c JOIN assets h ON h.type='subdomain' AND h.domain = c.domain
+WHERE c.type IN ('service','endpoint','app') AND c.online_status='online'
+  AND h.online_status<>'online' AND COALESCE(h.domain,'')<>''`,
+		`SELECT DISTINCT h.id
+FROM assets c JOIN assets h ON h.type='root_domain' AND h.domain = c.root_domain
+WHERE c.type IN ('service','endpoint','app') AND c.online_status='online'
+  AND h.online_status<>'online' AND COALESCE(h.root_domain,'')<>''`,
+	}
+	ids := map[int64]bool{}
+	for _, q := range queries {
+		rows, err := tx.Query(q)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			ids[id] = true
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
 		rows.Close()
-		return 0, err
 	}
-	rows.Close()
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	apply := func(tx *sql.Tx) error {
-		for _, id := range ids {
-			if err := reconcileProbeHostTx(tx, id, ""); err != nil {
-				return err
-			}
+	for id := range ids {
+		if err := applyAssetOnlineStatusTx(tx, id, "online", "probe", "child", 0, ""); err != nil {
+			return 0, err
 		}
-		return nil
+		if _, err := tx.Exec(`UPDATE assets SET asset_status='alive' WHERE id=?1`, id); err != nil {
+			return 0, err
+		}
 	}
-	if s.tx != nil {
-		return len(ids), apply(s.tx)
+	if s.tx == nil {
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := apply(tx); err != nil {
-		return 0, err
-	}
-	return len(ids), tx.Commit()
+	return len(ids), nil
 }
 
 // reconcileProbeHostsTx re-derives every host affected by one probe write.
