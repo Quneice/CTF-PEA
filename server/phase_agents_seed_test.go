@@ -295,3 +295,48 @@ func TestPhaseSkillCatalogCoversBundledSkills(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsurePhaseMCPGroupListener(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if _, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	groupID, err := d.SaveMCP(&db.MCPServer{
+		Name: pentestToolsMCPName + " · 漏洞利用", Transport: "http", URL: "http://127.0.0.1:1",
+		Enabled: true, ToolFilter: []string{"pentest_jndi"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSetting("phase_agents_mcp_groups_v1", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range rows {
+		if m.ID == groupID {
+			found = true
+			has := false
+			for _, tool := range m.ToolFilter {
+				if tool == "pentest_listener" {
+					has = true
+				}
+			}
+			if !has {
+				t.Fatalf("listener not added: %#v", m.ToolFilter)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("exploit group missing")
+	}
+	if v, _, _ := d.GetSetting("phase_agents_mcp_groups_listener_v1"); v != "true" {
+		t.Fatalf("migration flag = %q", v)
+	}
+}

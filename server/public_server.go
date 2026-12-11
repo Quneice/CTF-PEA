@@ -177,8 +177,9 @@ func (s *Server) putPublicServerSettings(w http.ResponseWriter, r *http.Request)
 // future tools with ssh_host/lhost/server_addr work without editing this map;
 // this map only covers the manual /tools/{id}/run proxy.
 var publicServerToolFields = map[string][]string{
-	"pentest.tunnel.frp": {"ssh_host", "ssh_port", "ssh_user", "ssh_pass", "server_addr", "custom_domain"},
-	"web.jndi":           {"ssh_host", "ssh_port", "ssh_user", "ssh_pass", "lhost"},
+	"pentest.tunnel.frp":      {"ssh_host", "ssh_port", "ssh_user", "ssh_pass", "server_addr", "custom_domain"},
+	"pentest.tunnel.listener": {"ssh_host", "ssh_port", "ssh_user", "ssh_pass"},
+	"web.jndi":                {"ssh_host", "ssh_port", "ssh_user", "ssh_pass", "lhost"},
 }
 
 // allPublicServerFields is also used as a fallback for future GUI tools: if a

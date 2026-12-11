@@ -69,7 +69,7 @@ var phaseAgentMCPTools = map[string][]string{
 	},
 	"vuln_test": {
 		"pentest_http_headers", "pentest_web_fingerprint", "pentest_dir_enum",
-		"pentest_sqlmap", "pentest_ssti_jinja2", "pentest_packer_fuzzer",
+		"pentest_sqlmap", "pentest_ssti_jinja2", "pentest_packer_fuzzer", "pentest_listener",
 		"pentest_service_conn", "pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
 		"pentest_ssti_angularjs", "pentest_ssti_django", "pentest_ssti_ejs",
 		"pentest_ssti_erb", "pentest_ssti_fingerprint", "pentest_ssti_freemarker",
@@ -80,14 +80,14 @@ var phaseAgentMCPTools = map[string][]string{
 		"pentest_ssti_velocity",
 	},
 	"exploit": {
-		"pentest_jndi", "pentest_frp", "pentest_service_conn",
+		"pentest_jndi", "pentest_frp", "pentest_listener", "pentest_service_conn",
 		"pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
 	},
 	"privesc": {
-		"pentest_service_conn", "pentest_get_job", "pentest_read_artifact",
+		"pentest_listener", "pentest_service_conn", "pentest_get_job", "pentest_read_artifact",
 	},
 	"lateral": {
-		"pentest_frp", "pentest_port_scan", "pentest_service_conn",
+		"pentest_frp", "pentest_listener", "pentest_port_scan", "pentest_service_conn",
 		"pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
 	},
 	"cleanup": {
@@ -320,6 +320,9 @@ func (s *Server) seedPhaseAgentMCPGroups() error {
 	// The sidecar listens on a fresh port each boot; keep existing group rows
 	// pointed at the current main endpoint even after the one-shot seed flag is set.
 	s.syncPhaseMCPGroupEndpoints(main, byName)
+	if err := s.ensurePhaseMCPGroupListener(); err != nil {
+		return err
+	}
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return nil
 	}
@@ -360,6 +363,51 @@ WHERE agent_id=?1 AND resource_kind='mcp' AND resource_id=?2`, a.ID, main.ID); e
 		}
 	}
 	return s.m.pg.SetSetting(flag, "true")
+}
+
+// ensurePhaseMCPGroupListener adds the generic reverse-shell listener to
+// existing phase groups created before that tool existed. It only runs once;
+// user-edited filters are otherwise left alone.
+func (s *Server) ensurePhaseMCPGroupListener() error {
+	const flag = "phase_agents_mcp_groups_listener_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	rows, err := s.m.pg.ListMCP()
+	if err != nil {
+		return err
+	}
+	byName := map[string]*db.MCPServer{}
+	for _, m := range rows {
+		byName[m.Name] = m
+	}
+	for phase, defaults := range phaseAgentMCPTools {
+		if !containsString(defaults, "pentest_listener") {
+			continue
+		}
+		label := phaseAgentMCPGroupLabels[phase]
+		if label == "" {
+			label = phase
+		}
+		g := byName[pentestToolsMCPName+" · "+label]
+		if g == nil || len(g.ToolFilter) == 0 || containsString(g.ToolFilter, "pentest_listener") {
+			continue
+		}
+		g.ToolFilter = append(g.ToolFilter, "pentest_listener")
+		if _, err := s.m.pg.SaveMCP(g); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 // syncPhaseMCPGroupEndpoints follows the main Pentest Tools endpoint (URL, args,
