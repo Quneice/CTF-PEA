@@ -257,6 +257,31 @@ export function patchAssetAnnotation(id: number, ann: import("./types").AssetAnn
 }
 
 /** 搜索引擎凭据(GET 脱敏形态,由调用方维护未改动字段)。 */
+export interface PublicServerSettings {
+  configured: boolean;
+  host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_password_set: boolean;
+  domain: string;
+  label: string;
+}
+
+export function getPublicServerSettings(): Promise<PublicServerSettings> {
+  return api<PublicServerSettings>("/api/settings/public-server");
+}
+
+export function savePublicServerSettings(body: {
+  host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_password?: string | null;
+  domain: string;
+  label?: string;
+}): Promise<PublicServerSettings> {
+  return api<PublicServerSettings>("/api/settings/public-server", { method: "PUT", body: JSON.stringify(body) });
+}
+
 export function getSearchEngineSettings(): Promise<Record<string, Record<string, unknown>>> {
   return api<Record<string, Record<string, unknown>>>("/api/settings/search-engines");
 }

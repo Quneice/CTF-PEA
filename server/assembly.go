@@ -77,6 +77,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		{
 			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
 			want := idSet(mcpIDs)
+			publicCfg := publicServerConfigFromDB(pg)
 			all, _ := pg.ListMCP()
 			for _, m := range all {
 				if !m.Enabled {
@@ -106,6 +107,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
 					continue
 				}
+				// Public-server defaults: FRP/JNDI/future relay tools get the
+				// configured SSH/callback host when their relay params are blank.
+				ts = wrapPublicServerTools(ts, publicCfg)
 				// Server-level tool filter: a grouped MCP entry only exposes its
 				// own subset even though every group talks to the same endpoint.
 				ts = filterMCPTools(m.Name, ts, m.ToolFilter)

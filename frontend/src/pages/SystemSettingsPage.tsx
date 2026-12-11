@@ -6,6 +6,7 @@ import EgressIpBanner from '@/components/settings/EgressIpBanner';
 import McpServerCard from '@/components/settings/McpServerCard';
 import ProxyCard from '@/components/settings/ProxyCard';
 import ProxyPoolCard from '@/components/settings/ProxyPoolCard';
+import PublicServerCard from '@/components/settings/PublicServerCard';
 import PythonCard from '@/components/settings/PythonCard';
 import SearchEngineCard from '@/components/settings/SearchEngineCard';
 import UpdateDisabledCard from '@/components/settings/UpdateDisabledCard';
@@ -51,6 +52,7 @@ export default function SystemSettingsPage() {
         <WebSearchCard />
         <SearchEngineCard />
         <ConcurrencyCard />
+        <PublicServerCard />
         <PythonCard />
         <McpServerCard />
         <UpdateDisabledCard />
