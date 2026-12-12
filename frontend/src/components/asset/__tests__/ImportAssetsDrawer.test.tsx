@@ -153,6 +153,64 @@ describe("ImportAssetsDrawer", () => {
     await waitFor(() => expect(screen.getByText("https://picked.example.io/")).toBeDefined());
   });
 
+  it("公司下拉:打开抽屉拉取公司列表,选择后写入 store companyId", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input).endsWith("/companies")) {
+        return Promise.resolve(
+          jsonResponse(200, [
+            { id: 3, name: "Alpha 公司", nkey: "alpha", scope: [], asset_count: 0, created_at: "2026-12-03" },
+            { id: 9, name: "Beta 公司", nkey: "beta", scope: [], asset_count: 0, created_at: "2026-12-03" },
+          ]),
+        );
+      }
+      return Promise.resolve(jsonResponse(200, {}));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderDrawer();
+    const sel = await waitFor(() => screen.getByLabelText("导入到公司")) as HTMLSelectElement;
+    await waitFor(() => expect(sel.textContent).toContain("Beta 公司"));
+    fireEvent.change(sel, { target: { value: "9" } });
+    expect(useAssetImportStore.getState().companyId).toBe(9);
+  });
+
+  it("预览表分页:150 条按页渲染,可翻页", () => {
+    const pool = Array.from({ length: 150 }, (_, i) => ({
+      ...record,
+      ip: `10.0.${Math.floor(i / 256) % 256}.${i % 250}`,
+      url: `https://h${i}.example.io/`,
+    }));
+    useAssetImportStore.setState({ records: pool });
+
+    renderDrawer();
+    expect(screen.getByText("https://h0.example.io/")).toBeDefined();
+    expect(screen.queryByText("https://h149.example.io/")).toBeNull();
+
+    // 第 1 → 第 2 页(50..99)
+    fireEvent.click(screen.getByRole("button", { name: /下一页/ }));
+    expect(screen.getByText("https://h50.example.io/")).toBeDefined();
+    expect(screen.queryByText("https://h0.example.io/")).toBeNull();
+    // 第 2 → 第 3 页(100..149)
+    fireEvent.click(screen.getByRole("button", { name: /下一页/ }));
+    expect(screen.getByText("https://h149.example.io/")).toBeDefined();
+    // 上一页回第 2 页
+    fireEvent.click(screen.getByRole("button", { name: /上一页/ }));
+    expect(screen.getByText("https://h50.example.io/")).toBeDefined();
+  });
+
+  it("导入中显示分块进度,导入完成恢复", () => {
+    useAssetImportStore.setState({
+      records: [record],
+      selectedIds: ["engine:0"],
+      importing: true,
+      importProgress: { done: 2000, total: 5000 },
+    });
+    renderDrawer();
+    const btn = screen.getByRole("button", { name: /导入/ }) as HTMLButtonElement;
+    expect(btn.textContent).toContain("2000/5000");
+    expect(btn.disabled).toBe(true);
+  });
+
   it("历史 tab:渲染批次并经确认后回滚", async () => {
     let rolled = false;
     const batchRow = { id: 1, batch_key: "imp_1", name: "FOFA domain=x", source_type: "engine", engine: "fofa", imported: 3, updated: 1, failed: 0, created_at: "2026-12-03T10:00:00Z" };

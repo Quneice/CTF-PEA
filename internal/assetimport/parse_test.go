@@ -147,6 +147,34 @@ func TestParseFofaCSV(t *testing.T) {
 	}
 }
 
+// TestParseCSVBeyondOldCap:文件导入 10 万条口径——超过旧解析层上限(1000)
+// 的文件必须完整解析且不置 truncated(2026-12-04 用户反馈:1.3 万行 CSV 被
+// 截断报「超出上限」)。真实截断只允许发生在与 server 预览 cap(10 万)对齐处。
+func TestParseCSVBeyondOldCap(t *testing.T) {
+	header, err := os.ReadFile("testdata/fofa_export.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(header), "\r\n"), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("unexpected testdata shape: %d lines", len(lines))
+	}
+	rows := []string{lines[0]}
+	for i := 0; i < 1500; i++ {
+		rows = append(rows, lines[1+i%2])
+	}
+	records, _, truncated, err := ParseFile([]byte(strings.Join(rows, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if truncated {
+		t.Fatalf("1500 rows must not be truncated under the 100k cap")
+	}
+	if len(records) != 1500 {
+		t.Fatalf("records: %d, want 1500", len(records))
+	}
+}
+
 func TestParseGB18030CSV(t *testing.T) {
 	b, err := os.ReadFile("testdata/gb18030.csv")
 	if err != nil {
@@ -180,6 +208,10 @@ func TestParseExplicitFormat(t *testing.T) {
 }
 
 func TestParseSizeCap(t *testing.T) {
+	oldCap := maxParseBytes
+	maxParseBytes = 1 << 20 // 1MB
+	defer func() { maxParseBytes = oldCap }()
+
 	huge := make([]byte, maxParseBytes+1)
 	if _, _, _, err := ParseFile(huge); err == nil {
 		t.Fatal("oversize must be rejected")
@@ -191,20 +223,25 @@ func TestParseSizeCap(t *testing.T) {
 	_ = bytes.MinRead
 }
 
-// TestParseTruncatedFlag(终审 Important#6):超过 1000 条静默截断必须上报,
-// 否则用户导入大导出文件时不知道丢了记录。
+// TestParseTruncatedFlag(终审 Important#6):超限静默截断必须上报,否则用户
+// 导入大导出文件时不知道丢了记录。上限可注入后收缩验证截断语义本身
+// (100k 全量截断由 TestParseCSVBeyondOldCap 反向覆盖:不得到处乱截)。
 func TestParseTruncatedFlag(t *testing.T) {
+	oldCap := maxParseRecords
+	maxParseRecords = 50
+	defer func() { maxParseRecords = oldCap }()
+
 	var buf strings.Builder
 	buf.WriteString("host,ip,port,protocol,domain,title\n")
-	for i := 0; i < 1001; i++ {
+	for i := 0; i < 51; i++ {
 		fmt.Fprintf(&buf, "h%d.example.io,203.0.113.%d,443,https,example.io,T%d\n", i, i%250+1, i)
 	}
 	records, _, truncated, err := ParseFile([]byte(buf.String()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 1000 {
-		t.Fatalf("records capped at 1000: %d", len(records))
+	if len(records) != 50 {
+		t.Fatalf("records capped at 50: %d", len(records))
 	}
 	if !truncated {
 		t.Fatal("over-cap parse must report truncated=true")

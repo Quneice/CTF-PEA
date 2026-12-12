@@ -224,11 +224,13 @@ export async function parseImportFile(
   return body as { records: import("./types").EngineRecord[]; detected_format: import("./types").DetectedFormat; truncated: boolean; warnings: string[] };
 }
 
-/** 预览确认后的批量入库。 */
+/** 预览确认后的批量入库(分块提交时后续块带 batch_key 并入同一批次)。 */
 export function importAssets(body: {
   records: import("./types").EngineRecord[];
   source: { type: string; engine?: string; query?: string; file_name?: string };
   task_id?: number;
+  company_id?: number;
+  batch_key?: string;
 }): Promise<ImportCommitResult> {
   return api<ImportCommitResult>("/api/asset-imports/import", { method: "POST", body: JSON.stringify(body) });
 }

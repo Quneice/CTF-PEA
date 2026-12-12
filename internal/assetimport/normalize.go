@@ -43,11 +43,20 @@ func NormalizeRecord(r *EngineRecord) {
 		if err == nil && len(b) <= maxExtraBytes {
 			break
 		}
+		// 从最大的非高优先级键开始丢(曾按 map 随机迭代选键,会先丢掉
+		// protocol 一类小键,徒损信息且令测试抖动)。cert/icp 保留。
 		dropKey := ""
-		for k := range r.Extra {
-			if k != priorityExtraKey && k != "icp" {
-				dropKey = k
-				break
+		var dropSize int
+		for k, v := range r.Extra {
+			if k == priorityExtraKey || k == "icp" {
+				continue
+			}
+			vb, err := json.Marshal(v)
+			if err != nil {
+				vb = []byte("null")
+			}
+			if dropKey == "" || len(vb) > dropSize {
+				dropKey, dropSize = k, len(vb)
 			}
 		}
 		if dropKey == "" {

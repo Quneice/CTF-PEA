@@ -6,6 +6,59 @@ import (
 	"testing"
 )
 
+// TestExpandRecordThreadsExplicitCompany:指定公司时 companyID 必须落进
+// 全部展开写入(导入指定公司语义,缺一不可)。
+func TestExpandRecordThreadsExplicitCompany(t *testing.T) {
+	r := EngineRecord{
+		Engine: "fofa", IP: "203.0.113.10", Port: 80, Protocol: "http",
+		Domain: "a.company.example", URL: "http://a.company.example/",
+	}
+	co := int64(42)
+	ws := ExpandRecord(r, 0, "b", "file", nil, &co)
+	if len(ws) < 3 {
+		t.Fatalf("expected domain+http+ip writes, got %d: %+v", len(ws), ws)
+	}
+	for _, w := range ws {
+		var got *int64
+		switch w.Kind {
+		case "root_domain":
+			got = w.RootDomain.CompanyID
+		case "subdomain":
+			got = w.Subdomain.CompanyID
+		case "http":
+			got = w.HTTP.CompanyID
+		case "other":
+			got = w.Other.CompanyID
+		case "ip":
+			got = w.IPReq.CompanyID
+		default:
+			t.Fatalf("unknown kind %s", w.Kind)
+		}
+		if got == nil || *got != 42 {
+			t.Errorf("kind %s company=%v, want 42", w.Kind, got)
+		}
+	}
+
+	// 不指定公司 → nil 透传(自动归属)
+	ws = ExpandRecord(r, 0, "b", "file", nil, nil)
+	for _, w := range ws {
+		var got *int64
+		switch w.Kind {
+		case "root_domain":
+			got = w.RootDomain.CompanyID
+		case "subdomain":
+			got = w.Subdomain.CompanyID
+		case "http":
+			got = w.HTTP.CompanyID
+		case "ip":
+			got = w.IPReq.CompanyID
+		}
+		if got != nil {
+			t.Errorf("kind %s company=%v, want nil", w.Kind, *got)
+		}
+	}
+}
+
 // TestExpandRecord: one FOFA-shaped record with IP expands into
 // subdomain + http service + ip rows, geo riding the ip row only.
 func TestExpandRecord(t *testing.T) {
@@ -18,7 +71,7 @@ func TestExpandRecord(t *testing.T) {
 		Technologies: []string{"Nginx"},
 		Extra:        map[string]any{"cert": "CN=www"},
 	}
-	ws := ExpandRecord(r, 0, "imp_1", "engine", map[string]any{"engine": "fofa"})
+	ws := ExpandRecord(r, 0, "imp_1", "engine", map[string]any{"engine": "fofa"}, nil)
 	kinds := map[string]int{}
 	var sub, httpW, ipW *AssetWrite
 	for i := range ws {
@@ -68,7 +121,7 @@ func TestExpandRecordDomainOnly(t *testing.T) {
 		Engine: "fofa", Protocol: "https", Domain: "example.io",
 		Country: "中国", ASN: "AS4134", Org: "X",
 	}
-	ws := ExpandRecord(r, 0, "b", "engine", nil)
+	ws := ExpandRecord(r, 0, "b", "engine", nil, nil)
 	for _, w := range ws {
 		if w.Kind == "ip" {
 			t.Fatalf("no-ip record must not emit ip write: %+v", ws)
@@ -95,7 +148,7 @@ func TestExpandRecordDomainOnly(t *testing.T) {
 func TestExpandRecordOtherService(t *testing.T) {
 	r := EngineRecord{Engine: "shodan", IP: "192.0.2.31", Port: 22, Protocol: "tcp",
 		Banner: "SSH-2.0", OS: "Linux"}
-	ws := ExpandRecord(r, 0, "b", "engine", nil)
+	ws := ExpandRecord(r, 0, "b", "engine", nil, nil)
 	kinds := map[string]int{}
 	for _, w := range ws {
 		kinds[w.Kind]++
@@ -182,7 +235,7 @@ func TestExpandRecordShodanHTTPDetection(t *testing.T) {
 		URL: "https://edge.example.org:8443/", Title: "Edge Node", Server: "nginx",
 		StatusCode: 200,
 	}
-	ws := ExpandRecord(r, 0, "b", "engine", nil)
+	ws := ExpandRecord(r, 0, "b", "engine", nil, nil)
 	kinds := map[string]int{}
 	for _, w := range ws {
 		kinds[w.Kind]++

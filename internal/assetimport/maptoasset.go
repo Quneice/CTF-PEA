@@ -26,8 +26,8 @@ type AssetWrite struct {
 //   - http/https → http 服务行(os/banner/extra 落此行,Server 头进 extra.server);
 //   - 其余有端口的 → other 服务行(service_name=protocol,空则 "tcp");
 //   - geo/asn/org 只落 ip 行(无 IP 时随域名行,不凭空造 ip);
-//   - 每行都带批次/来源溯源。
-func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sourceDetail map[string]any) []AssetWrite {
+//   - 每行都带批次/来源溯源;companyID 非空时显式落进全部写入(导入指定公司)。
+func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sourceDetail map[string]any, companyID *int64) []AssetWrite {
 	ipStr := r.IP
 	if ipStr != "" && net.ParseIP(ipStr) == nil {
 		ipStr = "" // 脏 IP 丢弃,geo 随域名行走
@@ -63,13 +63,13 @@ func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sou
 	// 域名行:apex → root_domain,子域 → subdomain
 	if rootDomain != "" {
 		ws = append(ws, AssetWrite{Kind: "root_domain", RootDomain: db.UpsertRootDomainReq{
-			Domain: rootDomain, ICP: r.ICP, TaskID: taskID,
+			Domain: rootDomain, ICP: r.ICP, TaskID: taskID, CompanyID: companyID,
 			SourceType: sourceType, SourceDetail: sourceDetail, BatchKey: batchKey,
 		}})
 	}
 	if domain != "" && domain != rootDomain {
 		sub := db.UpsertSubdomainReq{
-			Domain: domain, TaskID: taskID,
+			Domain: domain, TaskID: taskID, CompanyID: companyID,
 			SourceType: sourceType, SourceDetail: sourceDetail, BatchKey: batchKey,
 			ICP: r.ICP,
 		}
@@ -111,7 +111,7 @@ func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sou
 			ws = append(ws, AssetWrite{Kind: "http", HTTP: db.UpsertHTTPServiceReq{
 				URL: urlStr, Technologies: r.Technologies,
 				StatusCode: intPtr(r.StatusCode), PageTitle: r.Title,
-				IP: ipStr, TaskID: taskID,
+				IP: ipStr, TaskID: taskID, CompanyID: companyID,
 				OS: r.OS, Banner: r.Banner,
 				Extra: svcExtra,
 				SourceType: sourceType, SourceDetail: sourceDetail, BatchKey: batchKey,
@@ -124,7 +124,7 @@ func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sou
 		}
 		ws = append(ws, AssetWrite{Kind: "other", Other: db.UpsertOtherServiceReq{
 			Domain: domain, IP: ipStr, Port: r.Port, ServiceName: name,
-			TaskID: taskID,
+			TaskID: taskID, CompanyID: companyID,
 			OS: r.OS, Banner: r.Banner, Extra: svcExtra,
 			SourceType: sourceType, SourceDetail: sourceDetail, BatchKey: batchKey,
 		}})
@@ -133,7 +133,7 @@ func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sou
 	// ip 行承载 geo/asn/org(geo 的唯一归属行)
 	if ipStr != "" {
 		ws = append(ws, AssetWrite{Kind: "ip", IPReq: db.UpsertIPReq{
-			IP: ipStr, TaskID: taskID,
+			IP: ipStr, TaskID: taskID, CompanyID: companyID,
 			Country: r.Country, City: r.City, ASN: r.ASN, Org: r.Org,
 			SourceType: sourceType, SourceDetail: sourceDetail, BatchKey: batchKey,
 		}})

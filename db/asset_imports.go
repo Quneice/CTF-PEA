@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 )
@@ -144,6 +143,44 @@ WHERE batch_key=?1`, batchKey, total, imported, updated, failed)
 	return err
 }
 
+// GetImportBatch returns one batch by key, or sql.ErrNoRows when missing.
+func (s *AssetStore) GetImportBatch(batchKey string) (*ImportBatch, error) {
+	b := &ImportBatch{}
+	err := s.db.QueryRow(`
+SELECT id, batch_key, name, source_type, COALESCE(engine,''), COALESCE(query,''), COALESCE(file_name,''),
+       total_fetched, imported, updated, failed, CAST(created_at AS TEXT)
+FROM asset_import_batches WHERE batch_key = ?1`, batchKey).Scan(
+		&b.ID, &b.BatchKey, &b.Name, &b.SourceType, &b.Engine, &b.Query,
+		&b.FileName, &b.TotalFetched, &b.Imported, &b.Updated, &b.Failed, &b.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// AddImportBatchCounters 累加批次计数(文件导入 10 万条时前端分块提交,
+// 各分块并入同一批次;未知批次报错,不静默成功)。
+func (s *AssetStore) AddImportBatchCounters(batchKey string, total, imported, updated, failed int64) error {
+	res, err := s.db.Exec(`
+UPDATE asset_import_batches SET
+    total_fetched = total_fetched + ?2,
+    imported      = imported + ?3,
+    updated       = updated + ?4,
+    failed        = failed + ?5
+WHERE batch_key = ?1`, batchKey, total, imported, updated, failed)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("未知导入批次: %s", batchKey)
+	}
+	return nil
+}
+
 // ListImportBatches returns recent batches, newest first.
 func (s *AssetStore) ListImportBatches(limit int) ([]*ImportBatch, error) {
 	if limit <= 0 {
@@ -199,57 +236,118 @@ WHERE created_by_batch = ?1
 	return deleted, skipped, nil
 }
 
+// existingQueryChunk 是 Existing* 分块查询的键数上限:SQLite 变量数默认上限
+// 32766(老构建 999),900 双双留足余量;10 万级预览的"库内已存在"标记靠它存活。
+const existingQueryChunk = 900
+
+// chunkStrings 把键集按 n 一组切分。
+func chunkStrings(s []string, n int) [][]string {
+	out := make([][]string, 0, (len(s)+n-1)/n)
+	for len(s) > 0 {
+		c := s
+		if len(c) > n {
+			c = c[:n]
+		}
+		out = append(out, c)
+		s = s[len(c):]
+	}
+	return out
+}
+
+// existingIN 分块执行 `SELECT col FROM assets WHERE <col> IN (…)` 型查询,
+// 聚合命中键。selectPrefix 是完整 SELECT 头(含 FROM),wherePrefix 以
+// "… AND col IN (" 结尾,右括号由本函数补齐。
+func (s *AssetStore) existingIN(selectPrefix, wherePrefix string, keys []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, chunk := range chunkStrings(keys, existingQueryChunk) {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		rows, err := s.db.Query(selectPrefix+wherePrefix+ph+`)`, stringSliceToAny(chunk)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[k] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+func stringSliceToAny(s []string) []any {
+	args := make([]any, len(s))
+	for i, v := range s {
+		args[i] = v
+	}
+	return args
+}
+
 // ExistingURLs returns which of the given normalized urls already exist as
 // HTTP service assets (preexisting markers for import previews).
 func (s *AssetStore) ExistingURLs(urls []string) (map[string]bool, error) {
-	out := map[string]bool{}
 	if len(urls) == 0 {
-		return out, nil
+		return map[string]bool{}, nil
 	}
-	q := `SELECT url FROM assets WHERE type='service' AND service_type='http' AND url IN (` +
-		strings.TrimSuffix(strings.Repeat("?,", len(urls)), ",") + `)`
-	args := make([]any, len(urls))
-	for i, u := range urls {
-		args[i] = u
-	}
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var u string
-		if err := rows.Scan(&u); err != nil {
-			return nil, err
-		}
-		out[u] = true
-	}
-	return out, rows.Err()
+	return s.existingIN(`SELECT url FROM assets `,
+		`WHERE type='service' AND service_type='http' AND url IN (`, urls)
 }
 
 // ExistingServiceKeys reports which (domain, ip, port, service_name) tuples
 // already exist as non-HTTP service assets; a tuple matches when every provided
-// member equals the stored one and the missing members store '' (normalized
-// by COALESCE the same way the unique index does).
+// member equals the stored one and the missing members store the empty string
+// (normalized by COALESCE the same way the unique index does). 10 万级键集走
+// 行值 IN 分块(每查询 225 元组 = 900 绑定参数),替代曾用的逐键单查询。
 func (s *AssetStore) ExistingServiceKeys(keys [][4]string) (map[[4]string]bool, error) {
 	out := map[[4]string]bool{}
 	if len(keys) == 0 {
 		return out, nil
 	}
-	q := `SELECT COALESCE(domain,''), COALESCE(ip,''), port, service_name
+	const tuplesPerQuery = existingQueryChunk / 4 // 每元组 4 个绑定参数
+	for start := 0; start < len(keys); start += tuplesPerQuery {
+		end := start + tuplesPerQuery
+		if end > len(keys) {
+			end = len(keys)
+		}
+		var ph strings.Builder
+		args := make([]any, 0, (end-start)*4)
+		for i, k := range keys[start:end] {
+			if i > 0 {
+				ph.WriteByte(',')
+			}
+			ph.WriteString("(?,?,?,?)")
+			args = append(args, k[2], k[3], k[0], k[1])
+		}
+		rows, err := s.db.Query(`
+SELECT COALESCE(domain,''), COALESCE(ip,''), port, service_name
 FROM assets
 WHERE type='service' AND service_type='other'
-  AND port=?1 AND service_name=?2 AND COALESCE(domain,'')=?3 AND COALESCE(ip,'')=?4`
-	for _, k := range keys {
-		var d, i, n string
-		var p int
-		if err := s.db.QueryRow(q, k[2], k[3], k[0], k[1]).Scan(&d, &i, &p, &n); err != nil {
-			if err == sql.ErrNoRows {
-				continue
-			}
+  AND (port, service_name, COALESCE(domain,''), COALESCE(ip,''))
+  IN (VALUES `+ph.String()+`)`, args...)
+		if err != nil {
 			return nil, err
 		}
-		out[[4]string{d, i, fmt.Sprint(p), n}] = true
+		for rows.Next() {
+			var d, i, n string
+			var p int
+			if err := rows.Scan(&d, &i, &p, &n); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[[4]string{d, i, fmt.Sprint(p), n}] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
 	return out, nil
 }
@@ -257,52 +355,18 @@ WHERE type='service' AND service_type='other'
 // ExistingDomains reports which domains already exist as subdomain or
 // root_domain assets (preview "already in library" markers).
 func (s *AssetStore) ExistingDomains(domains []string) (map[string]bool, error) {
-	out := map[string]bool{}
 	if len(domains) == 0 {
-		return out, nil
+		return map[string]bool{}, nil
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(domains)), ",")
-	args := make([]any, len(domains))
-	for i, d := range domains {
-		args[i] = d
-	}
-	rows, err := s.db.Query(`SELECT domain FROM assets WHERE type IN ('subdomain','root_domain') AND domain IN (`+ph+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var d string
-		if err := rows.Scan(&d); err != nil {
-			return nil, err
-		}
-		out[d] = true
-	}
-	return out, rows.Err()
+	return s.existingIN(`SELECT domain FROM assets `,
+		`WHERE type IN ('subdomain','root_domain') AND domain IN (`, domains)
 }
 
 // ExistingIPs reports which IPs already exist as ip assets.
 func (s *AssetStore) ExistingIPs(ips []string) (map[string]bool, error) {
-	out := map[string]bool{}
 	if len(ips) == 0 {
-		return out, nil
+		return map[string]bool{}, nil
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ips)), ",")
-	args := make([]any, len(ips))
-	for i, ip := range ips {
-		args[i] = ip
-	}
-	rows, err := s.db.Query(`SELECT ip FROM assets WHERE type='ip' AND ip IN (`+ph+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ip string
-		if err := rows.Scan(&ip); err != nil {
-			return nil, err
-		}
-		out[ip] = true
-	}
-	return out, rows.Err()
+	return s.existingIN(`SELECT ip FROM assets `,
+		`WHERE type='ip' AND ip IN (`, ips)
 }

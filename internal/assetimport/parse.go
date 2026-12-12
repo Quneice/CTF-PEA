@@ -13,11 +13,14 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
-// maxParseBytes 文件解析上限(设计红线 20MB)。
-const maxParseBytes = 20 << 20
-
-// maxParseRecords 单文件解析记录上限(与预览 cap 同口径)。
-const maxParseRecords = 1000
+// 解析层上限(2026-12-04 起:文件 100MB / 记录 10 万,与 server 端
+// assetImportMaxParse / 预览 cap 同口径;曾为 20MB / 1000——只抬 server 层
+// 漏掉本层会导致几千行的文件也被误报截断)。var 是为测试可调小验证截断与
+// 超限语义,运行期不改。
+var (
+	maxParseBytes   = 100 << 20
+	maxParseRecords = 100000
+)
 
 // DetectedFormat 描述一次解析的引擎与容器。
 type DetectedFormat struct {

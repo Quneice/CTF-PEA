@@ -177,6 +177,101 @@ describe("useAssetImportStore", () => {
     expect(headers["Content-Type"]).toBeUndefined();
   });
 
+  it("importSelected 带 company_id 显式归属(未设置时不带该字段)", async () => {
+    useAssetImportStore.setState({
+      records: [{ ...engineRecord }],
+      selectedIds: ["engine:0"],
+      companyId: 7,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(200, { batch_key: "imp_c", imported: 1, updated: 0, failed: 0, errors: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await useAssetImportStore.getState().importSelected();
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(body.company_id).toBe(7);
+
+    // 未指定公司:不带 company_id 字段
+    useAssetImportStore.setState({ companyId: null, selectedIds: ["engine:0"] });
+    await useAssetImportStore.getState().importSelected();
+    const body2 = JSON.parse(String(fetchMock.mock.calls[1][1].body));
+    expect(body2.company_id).toBeUndefined();
+  });
+
+  it("importSelected 分块提交:2000/块顺序上传,共享 batch_key 并聚合结果与进度", async () => {
+    const total = 5000;
+    const pool = Array.from({ length: total }, (_, i) => ({ ...engineRecord, ip: `10.1.${Math.floor(i / 256) % 256}.${i % 256}` }));
+    useAssetImportStore.setState({
+      records: pool,
+      selectedIds: pool.map((_, i) => `engine:${i}`),
+    });
+
+    const seenBodies: Array<{ records: unknown[]; batch_key?: string }> = [];
+    const progressAtSecondCall: Array<number | undefined> = [];
+    let call = 0;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      seenBodies.push(body);
+      call += 1;
+      if (call === 2) {
+        progressAtSecondCall.push(useAssetImportStore.getState().importProgress?.done);
+      }
+      const imported = Math.min(2000, total - (call - 1) * 2000);
+      return Promise.resolve(
+        jsonResponse(200, { batch_key: "imp_chunked", imported, updated: 0, failed: 0, errors: [] }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await useAssetImportStore.getState().importSelected();
+
+    // 5000 条 → 3 个请求:2000+2000+1000
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(seenBodies[0].records).toHaveLength(2000);
+    expect(seenBodies[1].records).toHaveLength(2000);
+    expect(seenBodies[2].records).toHaveLength(1000);
+    // 首个响应的 batch_key 透传给后续分块
+    expect(seenBodies[0].batch_key).toBeUndefined();
+    expect(seenBodies[1].batch_key).toBe("imp_chunked");
+    expect(seenBodies[2].batch_key).toBe("imp_chunked");
+    // 第二块发出时进度已到 2000
+    expect(progressAtSecondCall[0]).toBe(2000);
+    // 聚合结果
+    expect(result).toEqual({ batchKey: "imp_chunked", imported: 5000, updated: 0, failed: 0 });
+    // 结束后进度清空、勾选清空
+    const st = useAssetImportStore.getState();
+    expect(st.importProgress).toBeNull();
+    expect(st.selectedIds).toEqual([]);
+  });
+
+  it("分块中途失败:错误文案带已入库进度与批次 key,进度清空", async () => {
+    const pool = Array.from({ length: 4000 }, (_, i) => ({ ...engineRecord, ip: `10.2.${Math.floor(i / 256) % 256}.${i % 256}` }));
+    useAssetImportStore.setState({ records: pool, selectedIds: pool.map((_, i) => `engine:${i}`) });
+    let call = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve(jsonResponse(200, { batch_key: "imp_partial", imported: 2000, updated: 0, failed: 0, errors: [] }));
+        }
+        return Promise.resolve(jsonResponse(500, { error: "数据库错误" }));
+      }),
+    );
+
+    const result = await useAssetImportStore.getState().importSelected();
+
+    expect(result).toBeNull();
+    const st = useAssetImportStore.getState();
+    expect(st.importing).toBe(false);
+    expect(st.importProgress).toBeNull();
+    // 防止用户以为什么都没导入:提示已入库数量与批次(可回滚)
+    expect(st.importError).toContain("2000");
+    expect(st.importError).toContain("imp_partial");
+  });
+
   it("rollback 调 DELETE 并刷新批次列表", async () => {
     const fetchMock = vi
       .fn()

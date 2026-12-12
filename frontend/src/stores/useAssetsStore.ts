@@ -350,6 +350,8 @@ interface AssetsState {
 
   /** 首次进入:列表/计数/公司/网络选项并行 */
   load: () => Promise<void>;
+  /** 只拉公司列表(GET /companies;导入抽屉等轻量消费方用) */
+  loadCompanies: () => Promise<void>;
   /** 拉安全域/跳板下拉选项(GET /network/options) */
   loadNetworkOptions: () => Promise<void>;
   /** 更新结构化筛选并重拉列表 */
@@ -554,6 +556,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
       ]);
     },
 
+    loadCompanies,
     loadNetworkOptions,
     loadTree,
     refreshAssets,

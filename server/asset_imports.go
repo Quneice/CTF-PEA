@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,15 +18,25 @@ import (
 )
 
 // =====================================================================
-// 资产导入端点(设计 §10):查询/解析 → 预览 → 确认入库 → 批次回滚。
-// 红线:预览不落库;单批 cap 2000;body cap 32MB;导入不触发任务/扫描。
+// 资产导入端点(设计 §10;2026-12-04 起支持指定公司与文件导入 10 万条):
+// 查询/解析 → 预览 → 确认入库 → 批次回滚。
+// 红线:预览不落库;单批 cap 10 万;JSON 端点 body cap 32MB(解析端点独立
+// 160MB);入库分块事务(500 条/块);导入不触发任务/扫描。
 // =====================================================================
 
-const assetImportBodyLimit = 32 << 20 // 32MB
-const assetImportMaxBatch = 2000
-const assetImportPreviewCap = 1000
+const assetImportBodyLimit = 32 << 20 // 32MB(引擎查询/commit 等 JSON 端点)
+// 文件导入 10 万条的额度:解析/单批上限 10 万,文件 100MB,解析端点 body
+// 独立 160MB(100MB 文件 + multipart/base64 33% 余量)。var 是为测试可调小
+// 验证截断/上限语义,运行期不改。
+const assetImportMaxBatch = 100000
 const assetImportMaxPageSize = 100
-const assetImportMaxParse = 20 << 20 // 20MB
+const assetImportTxChunk = 500 // 入库分块事务:每块一次提交,取代逐写 fsync
+
+var (
+	assetImportPreviewCap     = 100000
+	assetImportMaxParse       = int64(100 << 20) // 100MB
+	assetImportParseBodyLimit = int64(160 << 20) // 160MB
+)
 
 func (s *Server) assetImportStore() *db.AssetStore {
 	if s.m == nil || s.m.pg == nil {
@@ -203,7 +214,7 @@ func (s *Server) importFileParse(w http.ResponseWriter, r *http.Request) {
 	}
 	var data []byte
 	var engineFormat, container string
-	r.Body = http.MaxBytesReader(w, r.Body, assetImportBodyLimit)
+	r.Body = http.MaxBytesReader(w, r.Body, assetImportParseBodyLimit)
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		// 终审 Important#5:multipart 分支同样要 body cap,否则超大上传会先
@@ -211,7 +222,7 @@ func (s *Server) importFileParse(w http.ResponseWriter, r *http.Request) {
 		var tooLarge *http.MaxBytesError
 		if err := r.ParseMultipartForm(assetImportMaxParse); err != nil {
 			if errors.As(err, &tooLarge) {
-				writeErr(w, http.StatusRequestEntityTooLarge, "请求正文过大(上限 32MB)")
+				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("请求正文过大(上限 %dMB)", assetImportParseBodyLimit>>20))
 				return
 			}
 			writeErr(w, 400, "multipart 解析失败: "+err.Error())
@@ -236,7 +247,14 @@ func (s *Server) importFileParse(w http.ResponseWriter, r *http.Request) {
 			Container     string `json:"container"`
 			ContentBase64 string `json:"content_base64"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, assetImportBodyLimit)).Decode(&body); err != nil {
+		// base64 路径与 multipart 同额度:解析端点独立上限,不回落 32MB
+		// (r.Body 已在入口被 160MB MaxBytesReader 包过,此处内层重复包裹取更严者)
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, assetImportParseBodyLimit)).Decode(&body); err != nil {
+			var tooLarge *http.MaxBytesError
+			if isMaxBytes(err, &tooLarge) {
+				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("请求正文过大(上限 %dMB)", assetImportParseBodyLimit>>20))
+				return
+			}
 			writeErr(w, 400, "invalid JSON: "+err.Error())
 			return
 		}
@@ -248,7 +266,7 @@ func (s *Server) importFileParse(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(data) > assetImportMaxParse {
+	if int64(len(data)) > assetImportMaxParse {
 		writeErr(w, 400, fmt.Sprintf("文件超过 %dMB 上限", assetImportMaxParse>>20))
 		return
 	}
@@ -284,6 +302,9 @@ func (s *Server) importFileParse(w http.ResponseWriter, r *http.Request) {
 }
 
 // importCommit POST /api/asset-imports/import — 预览确认后的批量入库。
+// 分块提交:请求带 batch_key 时并入既有导入批次(计数累加),不带则新建;
+// 10 万级导入由前端按块(2000 条)顺序提交。company_id 非空时全部资产
+// 显式归属该公司(校验公司存在)。
 func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 	pg := s.m.pg
 	if pg == nil {
@@ -303,7 +324,9 @@ func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 			Query    string `json:"query"`
 			FileName string `json:"file_name"`
 		} `json:"source"`
-		TaskID int64 `json:"task_id"`
+		TaskID    int64  `json:"task_id"`
+		CompanyID *int64 `json:"company_id"`
+		BatchKey  string `json:"batch_key"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, assetImportBodyLimit)).Decode(&body); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -329,23 +352,48 @@ func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "source.type 只接受 engine|file")
 		return
 	}
+	// 显式公司校验:不存在时直接拒绝,不让 10 万条落成无归属资产
+	// (GetCompany 对缺失返回 nil,nil)
+	if body.CompanyID != nil {
+		co, err := as.Companies().GetCompany(*body.CompanyID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if co == nil {
+			writeErr(w, 400, fmt.Sprintf("目标公司不存在(id=%d)", *body.CompanyID))
+			return
+		}
+	}
 
-	// 批次名:引擎+查询摘要 / 文件名
-	name := body.Source.Query
-	if body.Source.Type == "file" {
-		name = body.Source.FileName
-	} else if body.Source.Engine != "" {
-		name = strings.ToUpper(body.Source.Engine) + " " + body.Source.Query
-	}
-	if name == "" {
-		name = time.Now().Format("2006-01-02 15:04:05")
-	}
-	batchKey := fmt.Sprintf("imp_%s_%06d", time.Now().UTC().Format("20060102150405"), rand.Intn(1000000))
-	if _, err := as.CreateImportBatch(db.ImportBatch{
-		BatchKey: batchKey, Name: name, SourceType: body.Source.Type,
-		Engine: body.Source.Engine, Query: body.Source.Query, FileName: body.Source.FileName,
-	}); err != nil {
-		writeErr(w, 500, err.Error())
+	// 批次:batch_key 提供则并入既有批次(分块提交),否则新建
+	batchKey := strings.TrimSpace(body.BatchKey)
+	newBatch := batchKey == ""
+	if newBatch {
+		// 批次名:引擎+查询摘要 / 文件名
+		name := body.Source.Query
+		if body.Source.Type == "file" {
+			name = body.Source.FileName
+		} else if body.Source.Engine != "" {
+			name = strings.ToUpper(body.Source.Engine) + " " + body.Source.Query
+		}
+		if name == "" {
+			name = time.Now().Format("2006-01-02 15:04:05")
+		}
+		batchKey = fmt.Sprintf("imp_%s_%06d", time.Now().UTC().Format("20060102150405"), rand.Intn(1000000))
+		if _, err := as.CreateImportBatch(db.ImportBatch{
+			BatchKey: batchKey, Name: name, SourceType: body.Source.Type,
+			Engine: body.Source.Engine, Query: body.Source.Query, FileName: body.Source.FileName,
+		}); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	} else if _, err := as.GetImportBatch(batchKey); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 400, "未知导入批次: "+batchKey)
+		} else {
+			writeErr(w, 500, err.Error())
+		}
 		return
 	}
 
@@ -376,49 +424,84 @@ func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 
 	var imported, updated, failed int64
 	var errs []string
-	for _, rec := range body.Records {
-		wasExisting := false
-		if rec.URL != "" && urlSet[normalizeURLKey(rec.URL)] {
-			wasExisting = true
-		} else if rec.Domain != "" && domSet[strings.ToLower(rec.Domain)] {
-			wasExisting = true
-		} else if rec.IP != "" && ipSet[rec.IP] {
-			wasExisting = true
-		} else if !isHTTPRecord(&rec) && rec.Port > 0 && svcSet[[4]string{strings.ToLower(rec.Domain), rec.IP, strconv.Itoa(rec.Port), serviceNameOf(&rec)}] {
-			wasExisting = true
+	// 分块事务:每 assetImportTxChunk 条一次提交。块内单条写失败只计该条
+	// failed(SQLite 语句级错误不毒化事务);事务级失败整块计 failed。
+	for start := 0; start < len(body.Records); start += assetImportTxChunk {
+		end := start + assetImportTxChunk
+		if end > len(body.Records) {
+			end = len(body.Records)
 		}
-		assetimport.NormalizeRecord(&rec)
-		writes := assetimport.ExpandRecord(rec, body.TaskID, batchKey, body.Source.Type,
-			map[string]any{"engine": rec.Engine, "query": body.Source.Query, "file": body.Source.FileName})
-		if len(writes) == 0 {
-			failed++
-			if len(errs) < 20 {
-				errs = append(errs, fmt.Sprintf("记录 %s:%d 无有效字段,跳过", rec.IP, rec.Port))
-			}
-			continue
-		}
-		ok := true
-		for _, write := range writes {
-			if _, err := commitAssetWrite(as, write); err != nil {
-				ok = false
-				if len(errs) < 20 {
-					errs = append(errs, err.Error())
+		chunk := body.Records[start:end]
+		var cImp, cUpd, cFail int64
+		var cErrs []string
+		txErr := as.RunInTx(func(scoped *db.AssetStore) error {
+			for _, rec := range chunk {
+				wasExisting := false
+				if rec.URL != "" && urlSet[normalizeURLKey(rec.URL)] {
+					wasExisting = true
+				} else if rec.Domain != "" && domSet[strings.ToLower(rec.Domain)] {
+					wasExisting = true
+				} else if rec.IP != "" && ipSet[rec.IP] {
+					wasExisting = true
+				} else if !isHTTPRecord(&rec) && rec.Port > 0 && svcSet[[4]string{strings.ToLower(rec.Domain), rec.IP, strconv.Itoa(rec.Port), serviceNameOf(&rec)}] {
+					wasExisting = true
 				}
-				break
+				assetimport.NormalizeRecord(&rec)
+				writes := assetimport.ExpandRecord(rec, body.TaskID, batchKey, body.Source.Type,
+					map[string]any{"engine": rec.Engine, "query": body.Source.Query, "file": body.Source.FileName},
+					body.CompanyID)
+				if len(writes) == 0 {
+					cFail++
+					if len(cErrs) < 20 {
+						cErrs = append(cErrs, fmt.Sprintf("记录 %s:%d 无有效字段,跳过", rec.IP, rec.Port))
+					}
+					continue
+				}
+				ok := true
+				for _, write := range writes {
+					if _, err := commitAssetWrite(scoped, write); err != nil {
+						ok = false
+						if len(cErrs) < 20 {
+							cErrs = append(cErrs, err.Error())
+						}
+						break
+					}
+				}
+				if !ok {
+					cFail++
+					continue
+				}
+				if wasExisting {
+					cUpd++
+				} else {
+					cImp++
+				}
 			}
-		}
-		if !ok {
-			failed++
+			return nil
+		})
+		if txErr != nil {
+			failed += int64(len(chunk))
+			if len(errs) < 20 {
+				errs = append(errs, txErr.Error())
+			}
 			continue
 		}
-		if wasExisting {
-			updated++
-		} else {
-			imported++
+		imported += cImp
+		updated += cUpd
+		failed += cFail
+		errs = append(errs, cErrs...)
+		if len(errs) > 20 {
+			errs = errs[:20]
 		}
 	}
-	if err := as.FinishImportBatch(batchKey, int64(len(body.Records)), imported, updated, failed); err != nil {
-		writeErr(w, 500, err.Error())
+	var finishErr error
+	if newBatch {
+		finishErr = as.FinishImportBatch(batchKey, int64(len(body.Records)), imported, updated, failed)
+	} else {
+		finishErr = as.AddImportBatchCounters(batchKey, int64(len(body.Records)), imported, updated, failed)
+	}
+	if finishErr != nil {
+		writeErr(w, 500, finishErr.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{

@@ -27,6 +27,9 @@ export interface ImportCommitSummary {
   failed: number;
 }
 
+/** 文件导入 10 万条:前端分块上传,单请求 2000 条与服务端 assetImportTxChunk 对齐量级。 */
+const IMPORT_COMMIT_CHUNK = 2000;
+
 interface AssetImportState {
   /** 引擎 tab 状态 */
   engine: string;
@@ -50,6 +53,10 @@ interface AssetImportState {
   importing: boolean;
   importError: string | null;
   lastCommit: ImportCommitSummary | null;
+  /** 分块上传进度(导入中非空;结束/失败置 null) */
+  importProgress: { done: number; total: number } | null;
+  /** 显式目标公司(null = 按范围规则自动归属) */
+  companyId: number | null;
   /** 批次历史 */
   batches: ImportBatch[];
   batchesLoading: boolean;
@@ -59,6 +66,7 @@ interface AssetImportState {
   setQuery: (query: string) => void;
   setSimpleTarget: (target: string) => void;
   setProxy: (proxy: string) => void;
+  setCompanyId: (companyId: number | null) => void;
   /** 引擎查询:simpleTarget 有值走简单模式,否则透传 query */
   search: () => Promise<void>;
   toggleSelect: (id: string) => void;
@@ -96,6 +104,8 @@ export const useAssetImportStore = create<AssetImportState>()((set, get) => ({
   importing: false,
   importError: null,
   lastCommit: null,
+  importProgress: null,
+  companyId: null,
   batches: [],
   batchesLoading: false,
   rollbackBusyKey: null,
@@ -104,6 +114,7 @@ export const useAssetImportStore = create<AssetImportState>()((set, get) => ({
   setQuery: (query) => set({ query }),
   setSimpleTarget: (simpleTarget) => set({ simpleTarget }),
   setProxy: (proxy) => set({ proxy }),
+  setCompanyId: (companyId) => set({ companyId }),
 
   search: async () => {
     const { engine, query, simpleTarget, proxy } = get();
@@ -164,32 +175,53 @@ export const useAssetImportStore = create<AssetImportState>()((set, get) => ({
   },
 
   importSelected: async (sourceTab = "engine") => {
-    const { records, parsedRecords, selectedIds, engine, query, parseFileName } = get();
+    const { records, parsedRecords, selectedIds, engine, query, parseFileName, companyId } = get();
     const pool = sourceTab === "file" ? parsedRecords : records;
-    const selected = pool.filter((_, i) => selectedIds.includes(`engine:${i}`));
+    // 10 万级勾选:Set 成员判定(数组 includes 是 O(n²))
+    const sel = new Set(selectedIds);
+    const selected = pool.filter((_, i) => sel.has(`engine:${i}`));
     if (selected.length === 0) {
       set({ importError: "请先勾选要导入的记录" });
       return null;
     }
-    set({ importing: true, importError: null });
+    set({ importing: true, importError: null, importProgress: { done: 0, total: selected.length } });
+    // batchKey 提到 try 外:catch 的失败提示要引用它(前 N 条已入库,批次 X)
+    let batchKey = "";
     try {
-      const res = await importAssets({
-        records: selected,
-        source:
-          sourceTab === "file"
-            ? { type: "file", engine: get().detectedFormat?.engine, file_name: parseFileName }
-            : { type: "engine", engine, query: query || undefined },
-      });
-      const summary: ImportCommitSummary = {
-        batchKey: res.batch_key,
-        imported: Number(res.imported ?? 0),
-        updated: Number(res.updated ?? 0),
-        failed: Number(res.failed ?? 0),
-      };
-      set({ importing: false, lastCommit: summary, selectedIds: [] });
+      let imported = 0;
+      let updated = 0;
+      let failed = 0;
+      const source =
+        sourceTab === "file"
+          ? { type: "file", engine: get().detectedFormat?.engine, file_name: parseFileName }
+          : { type: "engine", engine, query: query || undefined };
+      for (let start = 0; start < selected.length; start += IMPORT_COMMIT_CHUNK) {
+        const chunk = selected.slice(start, start + IMPORT_COMMIT_CHUNK);
+        const res = await importAssets({
+          records: chunk,
+          source,
+          ...(companyId != null ? { company_id: companyId } : {}),
+          // 首块由服务端建批次;后续块并入同一批次(历史/回滚粒度不变)
+          ...(batchKey ? { batch_key: batchKey } : {}),
+        });
+        batchKey = res.batch_key || batchKey;
+        imported += Number(res.imported ?? 0);
+        updated += Number(res.updated ?? 0);
+        failed += Number(res.failed ?? 0);
+        set({ importProgress: { done: Math.min(start + IMPORT_COMMIT_CHUNK, selected.length), total: selected.length } });
+      }
+      const summary: ImportCommitSummary = { batchKey, imported, updated, failed };
+      set({ importing: false, lastCommit: summary, selectedIds: [], importProgress: null });
       return summary;
     } catch (e) {
-      set({ importing: false, importError: messageOf(e) });
+      // 分块中途失败:前面若干块已入库(upsert 幂等,重试只会计 updated),
+      // 文案带进度与批次 key,引导去导入历史查看/回滚,而非以为什么都没发生
+      const done = get().importProgress?.done ?? 0;
+      const hint =
+        done > 0 && batchKey
+          ? `${messageOf(e)}(前 ${done} 条已入库,批次 ${batchKey},可在导入历史回滚)`
+          : messageOf(e);
+      set({ importing: false, importError: hint, importProgress: null });
       return null;
     }
   },
@@ -251,6 +283,8 @@ export const useAssetImportStore = create<AssetImportState>()((set, get) => ({
       importing: false,
       importError: null,
       lastCommit: null,
+      importProgress: null,
+      companyId: null,
       rollbackBusyKey: null,
     }),
 }));

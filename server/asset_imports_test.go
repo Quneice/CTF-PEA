@@ -192,11 +192,11 @@ func TestImportEndpointRollback(t *testing.T) {
 	}
 }
 
-// TestImportCap2000: over-cap records rejected.
-func TestImportCap2000(t *testing.T) {
+// TestImportCap100k(原 TestImportCap2000,上限已提至 10 万): over-cap records rejected.
+func TestImportCap100k(t *testing.T) {
 	s, _ := importTestServer(t)
 	mux := importMux(s)
-	records := make([]map[string]any, 2001)
+	records := make([]map[string]any, 100001)
 	for i := range records {
 		records[i] = map[string]any{"engine": "fofa", "ip": "1.2.3.4", "port": 80.0, "protocol": "http"}
 	}
@@ -306,17 +306,22 @@ func itoa64(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
 
-// TestFileParseMultipartCap(终审 Important#5):multipart 分支也要 32MB body cap,
-// 否则超大上传会先落满临时文件才被 LimitReader 拦住。
+// TestFileParseMultipartCap(终审 Important#5):multipart 分支也要 body cap,
+// 否则超大上传会先落满临时文件才被 LimitReader 拦住。解析端点上限已独立
+// 提到 160MB(文件 10 万行需要),测试临时调小验证上限机制仍生效。
 func TestFileParseMultipartCap(t *testing.T) {
 	s, _ := importTestServer(t)
 	mux := importMux(s)
+
+	oldLimit := assetImportParseBodyLimit
+	assetImportParseBodyLimit = 8 << 20 // 8MB
+	defer func() { assetImportParseBodyLimit = oldLimit }()
 
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, _ := mw.CreateFormFile("file", "huge.csv")
 	chunk := bytes.Repeat([]byte("a"), 1<<20)
-	for i := 0; i < 33; i++ {
+	for i := 0; i < 9; i++ {
 		fw.Write(chunk) //nolint:errcheck
 	}
 	mw.Close()
