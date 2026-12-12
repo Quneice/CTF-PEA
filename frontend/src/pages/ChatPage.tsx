@@ -6,6 +6,7 @@ import ConversationList from '@/components/chat/ConversationList';
 import MessageList from '@/components/chat/MessageList';
 import SideQuestionWorkspace from '@/components/chat/SideQuestionWorkspace';
 import TodoPopover from '@/components/chat/TodoPopover';
+import Modal from '@/components/common/Modal';
 import Popover from '@/components/common/Popover';
 import Select from '@/components/common/Select';
 import { CONV_LIST_POLL_MS, useChatStore } from '@/stores/useChatStore';
@@ -95,10 +96,17 @@ export default function ChatPage() {
   const setConversationTask = useChatStore((s) => s.setConversationTask);
   const profiles = useLlmSettingsStore((s) => s.profiles);
   const tasks = useTasksStore((s) => s.tasks);
+  const tasksLoading = useTasksStore((s) => s.loading);
 
   const [input, setInput] = useState('');
   const [draftAgent, setDraftAgent] = useState('');
   const [draftTaskId, setDraftTaskId] = useState<number | null>(null);
+  // 发送门禁:未绑定任务时必须先在弹窗选任务,绑定成功后继续本次发送。
+  const [bindOpen, setBindOpen] = useState(false);
+  const [bindTaskId, setBindTaskId] = useState<number | null>(null);
+  const [bindBusy, setBindBusy] = useState(false);
+  const [bindError, setBindError] = useState<string | null>(null);
+  const pendingSendRef = useRef<((taskId: number) => Promise<boolean | void>) | null>(null);
   const restoredRef = useRef(false);
 
   // 挂载:agents/profiles/列表各拉一次 + 列表 2s 轮询;卸载关轮询(close 保留状态)
@@ -251,11 +259,12 @@ export default function ChatPage() {
     await uploadAttachments(files);
   };
 
-  const doSend = async () => {
+  // 实际发送:草稿态用给定 taskId 懒建会话;会话态任务已在门禁里绑定。
+  const performSend = async (taskId: number | null) => {
     if (activeId == null) {
       const text = input.trim();
       if (!text || !draftAgent) return;
-      const c = await createConversation(draftAgent, '', null, draftTaskId);
+      const c = await createConversation(draftAgent, '', null, taskId);
       if (!c) return;
       setDraftTaskId(null);
       await open(c.id);
@@ -263,6 +272,68 @@ export default function ChatPage() {
       return;
     }
     if (await send(input)) setInput('');
+  };
+
+  const askBind = (cont: (taskId: number) => Promise<boolean | void>) => {
+    pendingSendRef.current = cont;
+    setBindTaskId(null);
+    setBindError(null);
+    setBindOpen(true);
+    void useTasksStore.getState().load();
+  };
+
+  const closeBind = () => {
+    if (bindBusy) return;
+    pendingSendRef.current = null;
+    setBindOpen(false);
+    setBindError(null);
+  };
+
+  const confirmBind = async () => {
+    const cont = pendingSendRef.current;
+    if (bindTaskId == null || !cont) return;
+    setBindBusy(true);
+    setBindError(null);
+    try {
+      const ok = await cont(bindTaskId);
+      if (ok === false) {
+        setBindError('绑定任务失败，请重试');
+        return;
+      }
+      setBindOpen(false);
+      pendingSendRef.current = null;
+    } finally {
+      setBindBusy(false);
+    }
+  };
+
+  // 发送门禁:草稿态看 draftTaskId,会话态看会话行上的 taskId;
+  // 未绑定 → 弹窗选任务,确认后绑定(草稿态随创建请求)再发送。
+  const doSend = async () => {
+    if (activeId == null) {
+      const text = input.trim();
+      if (!text || !draftAgent) return;
+      if (draftTaskId != null) {
+        await performSend(draftTaskId);
+        return;
+      }
+      askBind(async (taskId) => {
+        setDraftTaskId(taskId);
+        await performSend(taskId);
+        return true;
+      });
+      return;
+    }
+    if (active != null && active.taskId != null) {
+      await performSend(null);
+      return;
+    }
+    const convId = activeId;
+    askBind(async (taskId) => {
+      if (!(await setConversationTask(convId, taskId))) return false;
+      await performSend(null);
+      return true;
+    });
   };
 
   // 顶部滚动到顶 → 向上翻一页更早历史(保持视觉位置不跳)
@@ -287,7 +358,7 @@ export default function ChatPage() {
           {draftAgent ? `与 ${agents.find((a) => a.key === draftAgent)?.name || draftAgent} 开始新对话` : '选择一个 Agent 开始新对话'}
         </p>
         <p className="max-w-md text-xs text-slate-400 dark:text-slate-500">
-          首条消息发出后自动创建会话;绑定任务后,record_fact 等任务域工具可用,写回会进入该任务的探索图。
+          首条消息发出前需绑定任务;绑定后,record_fact 等任务域工具可用,写回会进入该任务的探索图。
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 px-3 py-2 dark:border-slate-800">
@@ -298,14 +369,14 @@ export default function ChatPage() {
           options={chatAgents.map((a) => ({ value: a.key, label: a.builtin ? a.name : `${a.name}(自定义)` }))}
           placeholder="选择 Agent"
         />
-        <span className="flex min-w-0 items-center gap-1" title="可选：绑定任务后，新对话里 record_fact 等任务域工具可用">
+        <span className="flex min-w-0 items-center gap-1" title="发送前必须绑定任务；绑定后 record_fact 等任务域工具可用">
           <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <span className="w-56">
             <Select
               value={draftTaskId != null ? String(draftTaskId) : ''}
               onChange={(v) => setDraftTaskId(v ? Number(v) : null)}
               options={[
-                { value: '', label: '不绑定任务(可选)' },
+                { value: '', label: '未绑定（发送时将提示）' },
                 ...tasks.map((t) => ({ value: t.id, label: taskLabel(t) })),
                 ...(draftTaskId != null && !tasks.some((t) => Number(t.id) === draftTaskId)
                   ? [{ value: String(draftTaskId), label: `#${draftTaskId}(任务未加载)` }]
@@ -355,7 +426,7 @@ export default function ChatPage() {
             disabled={running}
             className="h-7 max-w-64 rounded-md border border-slate-300 bg-transparent px-1.5 py-0 text-xs text-slate-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
           >
-            <option value="">不绑定任务</option>
+            <option value="">未绑定（发送时将提示）</option>
             {tasks.map((t) => (
               <option key={t.id} value={t.id}>
                 {taskLabel(t)}
@@ -484,6 +555,54 @@ export default function ChatPage() {
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         {active ? conversationPane : draftPane}
       </section>
+
+      {/* 发送门禁:未绑定任务时先选任务,确认后绑定并继续本次发送 */}
+      <Modal open={bindOpen} onClose={closeBind} title="发送前绑定任务" width="28rem">
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          该会话尚未绑定任务。绑定后，record_fact、report_finding 等任务域工具才会写回任务的探索图。
+        </p>
+        <div className="mt-4">
+          <label className="mb-1 block text-xs text-slate-500 dark:text-slate-400">绑定到任务</label>
+          <select
+            aria-label="选择要绑定的任务"
+            className="input w-full"
+            value={bindTaskId != null ? String(bindTaskId) : ''}
+            onChange={(e) => setBindTaskId(e.target.value ? Number(e.target.value) : null)}
+            disabled={bindBusy || tasksLoading}
+          >
+            <option value="">{tasksLoading ? '加载任务中…' : '选择任务'}</option>
+            {tasks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {taskLabel(t)}
+              </option>
+            ))}
+          </select>
+          {!tasksLoading && tasks.length === 0 && (
+            <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+              暂无可绑定任务，请先在任务页创建任务后再发送。
+            </p>
+          )}
+          {bindError && <p className="mt-2 text-xs text-red-500">{bindError}</p>}
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={closeBind}
+            disabled={bindBusy}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void confirmBind()}
+            disabled={bindBusy || tasksLoading || bindTaskId == null || tasks.length === 0}
+            className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            绑定并发送
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }
