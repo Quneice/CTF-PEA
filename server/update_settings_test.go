@@ -11,6 +11,9 @@ import (
 )
 
 func TestUpdateSettingsHTTPPersistence(t *testing.T) {
+	// 空更新代理 = 跟随进程级全局出口（desktop 注入的本地转发器）。
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7899")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:7899")
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
@@ -91,8 +94,17 @@ func TestUpdateSettingsHTTPPersistence(t *testing.T) {
 		if proxy != "" && effective != "http://127.0.0.1:7897" {
 			t.Fatalf("proxy not normalized: %q", effective)
 		}
-		if proxy == "" && client.Transport.(*http.Transport).Proxy != nil {
-			t.Fatal("direct inherited proxy")
+		tr := client.Transport.(*http.Transport)
+		req, _ := http.NewRequest(http.MethodGet, "https://github.com/x", nil)
+		if proxy == "" {
+			if tr.Proxy == nil {
+				t.Fatal("empty update proxy must follow process egress")
+			}
+			if u, err := tr.Proxy(req); err != nil || u == nil || u.Host != "127.0.0.1:7899" {
+				t.Fatalf("empty update proxy did not follow env egress: %v %v", u, err)
+			}
+		} else if u, err := tr.Proxy(req); err != nil || u == nil || u.Host != "127.0.0.1:7897" {
+			t.Fatalf("explicit update proxy = %v %v", u, err)
 		}
 		if m.GlobalProxy() != originalGlobal {
 			t.Fatal("update setting changed global proxy")

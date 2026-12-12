@@ -19,6 +19,7 @@
 
 ### 变更
 
+- 统一出口代理：除 LLM 外，平台与它拉起的子进程默认经全局代理出网。启动时把 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` 指向本地动态转发器，并让 `http.DefaultTransport` 实时跟随当前代理（切换代理池/捕获开关无需重启）；资产探活（HTTP 与 TCP CONNECT）、渗透工具 sidecar、MCP HTTP/stdio、通知、自更新、联网搜索、自定义工具等统一接入。SSH/nc/端口扫描等原始 TCP 工具使用各工具原生代理参数，未带参数时 Bash 结果追加 `[egress-warning]`，提示可能直连泄露真实 IP。顶栏新增「当前出口 IP」实时展示（`GET /api/egress/ip`，默认开启，10 秒轮询、页面隐藏暂停），按实际链路显示直连/全局代理/捕获→全局代理与出口 IP。
 - 系统统一更名为 CTF-PENTEST：桌面 exe、窗口标题、数据目录、环境变量前缀、固定登录用户名、JWT/Cookie、API Token 前缀、Docker 镜像/服务与 CI 产物全部换名。
 - 桌面版首次启动自动迁移旧数据目录（SQLite、skills、JWT key）；迁移失败继续使用旧路径，不会打开空库。
 - 破坏性变更：环境变量改为 `CTF_PENTEST_*`；PostgreSQL 用户/库改为 `ctf_pentest`；Docker 服务/卷改名；旧登录会话与 Basic Auth 会话需要重新登录。

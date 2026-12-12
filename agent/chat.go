@@ -97,7 +97,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	if internalAssetAgent(agentKey) {
 		sys += internalAssetRegistrationBlock
 	}
-	return sys
+	return sys + egressProxyBlock()
 }
 
 // taskContextNote tells the model that this chat turn runs against a real task,

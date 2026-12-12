@@ -110,7 +110,7 @@ func mainAgentSystem(goal, dataDir, workDir string, assetSummary ...string) stri
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{
 		Goal: goal, AssetSummary: summary, DataDir: dataDir, Now: nowStr(),
 	})
-	return body + artifactSpec(workDir)
+	return body + artifactSpec(workDir) + egressProxyBlock()
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if

@@ -323,6 +323,7 @@ func (m *Manager) applyActiveProxyLockedWithHealth(id, reason string, allowUnhea
 	m.mu.Lock()
 	m.globalProxy = next
 	m.mu.Unlock()
+	m.invalidateEgressCache()
 	m.proxyPool.active = id
 	if m.pg != nil {
 		_ = m.pg.SetSetting(settingGlobalProxy, next)

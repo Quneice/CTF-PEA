@@ -1157,6 +1157,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
 	// 出口代理连通性测试：发真实请求验证 global_proxy 是否可用，并回显出口 IP。
 	mux.HandleFunc("POST /api/settings/proxy/test", s.testEgressProxy)
+	// 当前实际出口 IP（捕获开经 MITM，关经全局代理/直连），供顶栏实时展示。
+	mux.HandleFunc("GET /api/egress/ip", s.getCurrentEgress)
 	mux.HandleFunc("GET /api/settings/proxy-pool", s.getProxyPool)
 	mux.HandleFunc("POST /api/settings/proxy-pool/import", s.importProxyPool)
 	mux.HandleFunc("PUT /api/settings/proxy-pool/{id}", s.updateProxyPool)
@@ -3893,7 +3895,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"proxy_health_check_interval_seconds": proxyIntSetting(s.m.pg, settingProxyHealthInterval, defaultProxyHealthInterval),
 		"proxy_reconnect_max_attempts":        func() int { n, _ := s.proxyReconnectConfig(); return n }(),
 		"proxy_reconnect_interval_seconds":    func() int { _, d := s.proxyReconnectConfig(); return int(d / time.Second) }(),
-		"show_egress_ip":                      s.m.pg.GetBool(settingShowEgressIP, false),
+		"show_egress_ip":                      s.m.pg.GetBool(settingShowEgressIP, true), // 默认在顶栏展示当前出口 IP
 		"egress_probe_url":                    s.m.EgressProbeURL(),
 		"python_interpreter":                  strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
 		"workers":                             s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
@@ -3986,7 +3988,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		ProxyHealthInterval    *int          `json:"proxy_health_check_interval_seconds"`
 		ProxyReconnectMax      *int          `json:"proxy_reconnect_max_attempts"`
 		ProxyReconnectInterval *int          `json:"proxy_reconnect_interval_seconds"`
-		ShowEgressIP           *bool         `json:"show_egress_ip"`     // 在顶栏显示直连/全局代理出口 IP；默认关
+		ShowEgressIP           *bool         `json:"show_egress_ip"`     // 在顶栏显示当前实际出口 IP；默认开
 		EgressProbeURL         *string       `json:"egress_probe_url"`   // null=不改；空串=默认公共探测服务
 		PythonInterp           *string       `json:"python_interpreter"` // 自定义脚本工具的 python 解释器路径
 		Workers                *int          `json:"workers"`            // 并发工作 agent 数(>0)；对之后启动的任务生效

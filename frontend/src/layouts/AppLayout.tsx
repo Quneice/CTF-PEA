@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import ToastHost from '@/components/common/ToastHost';
+import EgressIpChip from '@/components/egress/EgressIpChip';
 import AppTabs from '@/layouts/AppTabs';
 import { PENTEST_CATEGORIES } from '@/lib/pentestCatalog';
 import { useAuthStore } from '@/stores/useAuthStore';
@@ -347,6 +348,7 @@ export default function AppLayout() {
           </button>
           <span className="hidden lg:block" />
           <div className="flex items-center gap-2">
+            <EgressIpChip />
             <button
               type="button"
               onClick={toggleTheme}

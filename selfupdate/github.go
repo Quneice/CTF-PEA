@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -79,8 +80,10 @@ func ParseProxy(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// NewClient validates the proxy before opening any connection. Empty means direct,
-// regardless of HTTP_PROXY / HTTPS_PROXY in the process environment.
+// NewClient validates the proxy before opening any connection. An explicit
+// update proxy wins; empty follows the process-level egress (the local
+// forwarder installed by the desktop bootstrap), so updates obey the global
+// proxy unless the user configured a dedicated one.
 func NewClient(proxy string) (*http.Client, error) {
 	pu, err := ParseProxy(proxy)
 	if err != nil {
@@ -92,6 +95,10 @@ func NewClient(proxy string) (*http.Client, error) {
 	}
 	if pu != nil {
 		tr.Proxy = http.ProxyURL(pu)
+	} else {
+		// 实时读环境而不是 http.ProxyFromEnvironment：后者在进程内只缓存一次，
+		// 桌面壳可能在注入全局出口之前就触发过它。
+		tr.Proxy = liveEnvProxy
 	}
 
 	return &http.Client{
@@ -104,6 +111,21 @@ func NewClient(proxy string) (*http.Client, error) {
 			return checkURL(req.URL)
 		},
 	}, nil
+}
+
+// liveEnvProxy 每次请求读取当前的 HTTPS_PROXY/HTTP_PROXY（空 = 直连）。
+func liveEnvProxy(req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	raw := strings.TrimSpace(os.Getenv("HTTPS_PROXY"))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("HTTP_PROXY"))
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	return url.Parse(raw)
 }
 
 // checkURL 强制 https + 域名白名单。

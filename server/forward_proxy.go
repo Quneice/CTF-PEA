@@ -84,12 +84,15 @@ func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	up := strings.TrimSpace(p.current())
-	if up == "" && p.direct != nil && !p.direct() {
+	// 回环目标永远直连：子进程可能没按 NO_PROXY 排除本机，平台自己的
+	// sidecar/MCP/RPC 若被塞进转发器会自环。
+	loopback := isLoopbackTarget(requestTargetHost(r))
+	if !loopback && up == "" && p.direct != nil && !p.direct() {
 		http.Error(w, "proxy unavailable", 502)
 		return
 	}
 	tr := &http.Transport{Proxy: nil}
-	if up != "" {
+	if up != "" && !loopback {
 		u, err := url.Parse(up)
 		if err != nil {
 			http.Error(w, "proxy unavailable", 502)
@@ -138,14 +141,15 @@ func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 
 func (p *dynamicForwardProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	up := strings.TrimSpace(p.current())
-	if up == "" && p.direct != nil && !p.direct() {
+	target := r.Host
+	loopback := isLoopbackTarget(target)
+	if !loopback && up == "" && p.direct != nil && !p.direct() {
 		http.Error(w, "proxy unavailable", 502)
 		return
 	}
-	target := r.Host
 	var conn net.Conn
 	var err error
-	if up == "" {
+	if up == "" || loopback {
 		conn, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(r.Context(), "tcp", target)
 	} else {
 		u, e := url.Parse(up)
@@ -191,6 +195,21 @@ func (p *dynamicForwardProxy) serveConnect(w http.ResponseWriter, r *http.Reques
 	go func() { _, _ = io.Copy(conn, clientReader); _ = conn.Close(); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(client, conn); _ = client.Close(); done <- struct{}{} }()
 	<-done
+}
+
+// requestTargetHost returns the host:port a forward-proxy request is aimed at:
+// CONNECT uses the authority form in Host, absolute-form requests use URL.Host.
+func requestTargetHost(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if r.Method == http.MethodConnect {
+		return r.Host
+	}
+	if r.URL != nil && r.URL.Host != "" {
+		return r.URL.Host
+	}
+	return r.Host
 }
 
 func socksDialer(u *url.URL) (proxy.Dialer, error) {

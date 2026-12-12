@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -25,10 +26,30 @@ import (
 // makes ordinary investigative commands fail before the model can reason.
 type projectBashTool struct{ actool.CoreTool }
 
-// NewProjectBash wraps the SDK Bash tool on Windows. Other platforms already run
-// bash and are returned unchanged.
+// globalEgressEnabled 由 Server 在启动时注入（agent 不能反向 import server）。
+// 只在配置了全局代理时启用原始 TCP 告警与提示词约束。
+var globalEgressEnabled atomic.Pointer[func() bool]
+
+// SetGlobalEgressProvider wires a predicate that reports whether a global egress
+// proxy is configured. Must be called once at boot, before agents run.
+func SetGlobalEgressProvider(fn func() bool) {
+	if fn == nil {
+		globalEgressEnabled.Store(nil)
+		return
+	}
+	globalEgressEnabled.Store(&fn)
+}
+
+func globalEgressOn() bool {
+	p := globalEgressEnabled.Load()
+	return p != nil && (*p)()
+}
+
+// NewProjectBash wraps the SDK Bash tool: on Windows it chooses a real POSIX
+// shell; on every platform it appends a raw-TCP egress warning when a global
+// proxy is configured.
 func NewProjectBash(base actool.CoreTool) actool.CoreTool {
-	if base == nil || runtime.GOOS != "windows" {
+	if base == nil {
 		return base
 	}
 	return &projectBashTool{CoreTool: base}
@@ -46,11 +67,17 @@ func (b *projectBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 	if strings.TrimSpace(in.Command) == "" {
 		return actool.Errorf("Error: command is required"), nil
 	}
+	warning := egressWarningForCommand(in.Command)
+	if runtime.GOOS != "windows" {
+		res, err := b.CoreTool.Call(ctx, input, tc)
+		return withEgressWarning(res, warning), err
+	}
 	// Background tasks are owned by the SDK's task manager, whose shell is fixed
 	// to PowerShell. Keep that path rather than duplicating process supervision;
 	// foreground calls (the common investigative path) use the POSIX shell.
 	if in.RunInBackground {
-		return b.CoreTool.Call(ctx, input, tc)
+		res, err := b.CoreTool.Call(ctx, input, tc)
+		return withEgressWarning(res, warning), err
 	}
 	timeout := 120 * time.Second
 	if in.TimeoutMS > 0 {
@@ -59,7 +86,8 @@ func (b *projectBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 			timeout = 600 * time.Second
 		}
 	}
-	return runProjectBash(ctx, in.Command, timeout, tc)
+	res, err := runProjectBash(ctx, in.Command, timeout, tc)
+	return withEgressWarning(res, warning), err
 }
 
 func runProjectBash(ctx context.Context, command string, timeout time.Duration, tc *actool.ToolContext) (actool.Result, error) {

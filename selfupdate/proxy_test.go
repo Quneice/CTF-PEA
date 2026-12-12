@@ -24,7 +24,7 @@ func TestProxyValidation(t *testing.T) {
 	}
 }
 
-func TestDirectClientIgnoresEnvironmentProxy(t *testing.T) {
+func TestClientFollowsEnvironmentProxyUnlessExplicit(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	c, err := NewClient("")
@@ -33,11 +33,24 @@ func TestDirectClientIgnoresEnvironmentProxy(t *testing.T) {
 	}
 	defer c.CloseIdleConnections()
 	transport := c.Transport.(*http.Transport)
-	if transport.Proxy != nil {
-		t.Fatal("direct client must not consult environment proxies")
+	if transport.Proxy == nil {
+		t.Fatal("empty update proxy must follow the process-level global egress")
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://github.com/x", nil)
+	if u, err := transport.Proxy(req); err != nil || u == nil || u.Host != "127.0.0.1:1" {
+		t.Fatalf("environment proxy = %v err=%v", u, err)
 	}
 	if transport.TLSClientConfig != nil && transport.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("TLS verification disabled")
+	}
+
+	explicit, err := NewClient("http://127.0.0.1:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer explicit.CloseIdleConnections()
+	if u, err := explicit.Transport.(*http.Transport).Proxy(req); err != nil || u == nil || u.Host != "127.0.0.1:2" {
+		t.Fatalf("explicit proxy = %v err=%v", u, err)
 	}
 }
 

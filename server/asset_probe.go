@@ -32,6 +32,8 @@ const (
 var probeHTTPClient = &http.Client{
 	Timeout: probeHTTPTimeout,
 	Transport: &http.Transport{
+		// 资产探活也是目标流量：经平台本地转发器出网，避免真实 IP 泄露。
+		Proxy:               egressProxyFunc,
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, // pentest targets often use self-signed certs
 		MaxIdleConns:        512,
 		MaxIdleConnsPerHost: 32,
@@ -258,6 +260,17 @@ func probeHTTP(ctx context.Context, rawURL string, info *db.AssetProbeInfo, fini
 }
 
 func dialProbe(ctx context.Context, addr string, timeout time.Duration) error {
+	// TCP 探活没有 HTTP 语义，但可以经本地转发器的 CONNECT 出网；这样端口
+	// 探活同样走全局代理，不会从本机直连目标。转发器未安装时退回直连。
+	if u := EgressProxyURL(addr); u != nil {
+		dctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		conn, err := dialHTTPConnect(dctx, u, addr)
+		if err != nil {
+			return err
+		}
+		return conn.Close()
+	}
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {

@@ -308,6 +308,12 @@ type Manager struct {
 	proxyPool           *proxyPoolState
 	forwardProxy        *dynamicForwardProxy
 	proxyPoolConfigured atomic.Bool
+	// 当前出口 IP 探测（GET /api/egress/ip）：TTL 内共用一次外部请求，
+	// egressInflight 合并并发调用，避免多页面轮询打爆探测服务。
+	egressMu       sync.Mutex
+	egressCache    *currentEgressReport
+	egressCachedAt time.Time
+	egressInflight chan struct{}
 }
 
 // SetTaskControlMutex lets lifecycle operations that originate in Manager
@@ -612,8 +618,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
 	if fp, ferr := newDynamicForwardProxy(func() string { return m.GlobalProxy() }); ferr == nil {
 		m.forwardProxy = fp
-		// An empty runtime route means direct egress, even when the persisted
-		// pool still contains disabled or blank entries.
+		// 只有“运行时没有全局代理”才是直连。持久化池里残留的禁用/空成员
+		// 不影响运行时路由。子进程统一指向这个转发器：它按连接实时解析当前
+		// 全局代理，切换代理池/捕获开关都无需重启。
 		fp.direct = func() bool { return strings.TrimSpace(m.GlobalProxy()) == "" }
 	} else {
 		log.Printf("[proxy] local forwarder disabled: %v", ferr)
@@ -708,6 +715,7 @@ func (m *Manager) SetTrafficEnabled(on bool) error {
 	m.mu.Lock()
 	m.trafficOn = on
 	m.mu.Unlock()
+	m.invalidateEgressCache()
 	// Inject (on) or strip (off) the recording proxy + CA on the browser MCP so
 	// Playwright routes through the MITM. Must run after the flag flip above, since
 	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),
@@ -1070,6 +1078,16 @@ func (m *Manager) ProxyCACert() string {
 	return m.traffic.CACertPath()
 }
 
+// ForwardProxyAddr returns the local dynamic forwarder URL ("" when it failed
+// to start). Child processes and http.DefaultTransport are pointed here so a
+// pool switch or a capture toggle applies without rebuilding anything.
+func (m *Manager) ForwardProxyAddr() string {
+	if m.forwardProxy == nil {
+		return ""
+	}
+	return m.forwardProxy.Addr()
+}
+
 // GlobalProxy returns the configured global egress proxy URL (empty = direct).
 func (m *Manager) GlobalProxy() string {
 	m.mu.RLock()
@@ -1123,6 +1141,7 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 		}
 	}
 	m.syncBrowserMCPProxy()
+	m.invalidateEgressCache()
 	return nil
 }
 

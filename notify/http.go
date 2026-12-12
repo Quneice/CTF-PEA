@@ -67,6 +67,12 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	if allowLocalTargets() {
 		return nil
 	}
+	// 全局代理通常是本机回环地址（127.0.0.1:7897）。拨号阶段看到的是代理
+	// 地址而不是最终目标，必须放行，否则通知经代理时会被 SSRF 守卫误杀。
+	// 最终目标仍由代理侧解析，且跨主机重定向已被拒绝。
+	if isConfiguredProxyAddr(address) {
+		return nil
+	}
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -81,6 +87,45 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
+// isConfiguredProxyAddr 报告 address 是否是当前进程级出口代理（转发器）的地址。
+func isConfiguredProxyAddr(address string) bool {
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err == nil && strings.EqualFold(u.Host, address) {
+			return true
+		}
+	}
+	return false
+}
+
+// envProxyLive 每次请求读取当前的 HTTPS_PROXY/HTTP_PROXY。不能用
+// http.ProxyFromEnvironment：它在进程内只缓存一次，启动早期若被框架调用过，
+// 之后写入的转发器地址不会生效。回环目标直连，保持本机通知/SMTP 可用。
+func envProxyLive(req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	host := req.URL.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return nil, nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil, nil
+	}
+	raw := strings.TrimSpace(os.Getenv("HTTPS_PROXY"))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("HTTP_PROXY"))
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	return url.Parse(raw)
+}
+
 // notifyTransport 在默认 Transport 的基础上只加一个拨号守卫。
 // 用 Clone 保留默认的全部调优（连接池、HTTP/2、超时、proxy 等），
 // 避免为了加一个检查而改动其它行为。
@@ -90,15 +135,17 @@ var notifyTransport = func() *http.Transport {
 		return &http.Transport{}
 	}
 	clone := t.Clone()
+	clone.Proxy = envProxyLive
 	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
 	return clone
 }()
 
 // httpClient 是所有渠道投递共用的客户端。
 //
-// 刻意**不**复用项目的全局出口代理（server 侧的 GlobalProxy）：那个代理是给渗透
-// 目标流量用的，常是不稳定的隧道，而通知的可用性不该被目标网络的抖动绑架。
-// IM 推送直连即可。超时设为 15 秒——比这更慢的对端实际上已经是故障状态。
+// 通知与其余非 LLM 出网流量一致：默认遵循进程级出口（desktop 启动时注入的
+// 本地转发器 → 全局代理；未配置代理时转发器等价直连）。此前“通知刻意直连”
+// 的策略已按“除 LLM 外全部走全局代理”的产品要求取消。超时设为 15 秒——比这
+// 更慢的对端实际上已经是故障状态。
 //
 // 拒绝跨主机重定向：本功能的投递地址都是「一个固定 endpoint」形态，正常不会
 // 重定向到别的主机；而这几家的凭据（钉钉的 access_token、企微的 key、Telegram 的

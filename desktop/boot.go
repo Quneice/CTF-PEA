@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/server"
 )
 
@@ -95,8 +97,17 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 		return nil, fmt.Errorf("NewManager: %w", err)
 	}
 
+	// 统一出口：把进程环境的 HTTP(S)_PROXY/ALL_PROXY 指向本地动态转发器。
+	// 之后拉起的 Bash/MCP/sidecar 子进程以及使用 http.DefaultTransport 的
+	// client 都会默认经全局代理出网；LLM 由 llmhttp 显式 Proxy=nil 例外。
+	server.InstallEgressEnv(mgr.ForwardProxyAddr())
+	// 原始 TCP 告警与提示词约束只在配置了全局代理时启用。
+	agent.SetGlobalEgressProvider(func() bool {
+		return strings.TrimSpace(mgr.GlobalProxy()) != ""
+	})
+
 	// The sidecar is optional: a missing binary must not block CTF-P startup.
-	tools, toolErr := StartToolService(ctx, ToolsDataDir(), false)
+	tools, toolErr := StartToolService(ctx, ToolsDataDir(), false, mgr.ForwardProxyAddr())
 	if toolErr != nil {
 		log.Printf("[desktop] 渗透工具服务未启动: %v", toolErr)
 	}

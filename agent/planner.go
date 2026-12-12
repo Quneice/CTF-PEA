@@ -355,7 +355,7 @@ func plannerSystem(goal, dataDir, workDir string, assetSummary ...string) string
 	if PhaseAgentsEnabled() {
 		body += phaseRoutingGuidance
 	}
-	return body + artifactSpec(workDir)
+	return body + artifactSpec(workDir) + egressProxyBlock()
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
