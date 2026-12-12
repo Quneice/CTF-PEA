@@ -272,6 +272,7 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 		if pn, ok := pivotNodes[key]; ok {
 			// 合成的「内网」下拉节点:没有 asset_id,只作为入口资产的分组。
 			pn.Services, pn.Endpoints = svc, ep
+			applyAssetFindingStats(&pn, findingStats[key])
 			out = append(out, pn)
 			continue
 		}
@@ -281,13 +282,7 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			Services: svc, Endpoints: ep,
 			Matched: n.AssetID > 0 && (matchedIDs == nil || matchedIDs[n.AssetID]),
 		}
-		if st := findingStats[key]; st != nil {
-			node.Findings = st.total
-			node.Critical = st.critical
-			node.High = st.high
-			node.Medium = st.medium
-			node.Low = st.low
-		}
+		applyAssetFindingStats(&node, findingStats[key])
 		if meta, ok := metaByID[n.AssetID]; ok {
 			node.Status = meta.status
 			node.LastSeen = meta.lastSeen
@@ -500,6 +495,17 @@ func treeParentChainContains(target, want string, parentOf map[string]string) bo
 // service also has a domain name.
 type assetFindingStats struct {
 	total, critical, high, medium, low int
+}
+
+func applyAssetFindingStats(node *AssetTreeNode, st *assetFindingStats) {
+	if node == nil || st == nil {
+		return
+	}
+	node.Findings = st.total
+	node.Critical = st.critical
+	node.High = st.high
+	node.Medium = st.medium
+	node.Low = st.low
 }
 
 // loadAssetFindingStats aggregates still-relevant findings onto every asset-tree

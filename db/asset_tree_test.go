@@ -205,6 +205,9 @@ func TestBuildAssetTreeNestsInternalNetworkUnderPivotEntry(t *testing.T) {
 	if err := as.Network().SetAssetNetwork(internalIPID, &segID, &pivotID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.AddFinding(task.ID, 0, "ssrf", "internal SSRF", "high", "s", "e", "worker", []int64{internalIPID}); err != nil {
+		t.Fatal(err)
+	}
 
 	tree, err := d.BuildAssetTree("", "")
 	if err != nil {
@@ -248,6 +251,10 @@ func TestBuildAssetTreeNestsInternalNetworkUnderPivotEntry(t *testing.T) {
 	}
 	if pn.Services == 0 || pn.Endpoints != 1 {
 		t.Fatalf("pivot subtree counts = %+v", pn)
+	}
+	// 合成的内网节点也要带子树漏洞聚合,否则「仅有漏洞」会把整条内网分支过滤掉。
+	if pn.Findings != 1 || pn.High != 1 {
+		t.Fatalf("pivot findings = %+v, want total=1 high=1", pn)
 	}
 
 	// 筛选内部 IP 时,入口与内网下拉作为祖先保留,未命中的内部服务不泄漏。
