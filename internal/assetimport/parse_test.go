@@ -247,3 +247,30 @@ func TestParseTruncatedFlag(t *testing.T) {
 		t.Fatal("over-cap parse must report truncated=true")
 	}
 }
+
+// FOFA 导出常带引号字段:title 里有逗号/换行,host 与 link 同时存在。
+// 必须按标准 CSV 解析且 URL 优先取带 scheme 的 link 列。
+func TestParseFofaCSVQuotedFields(t *testing.T) {
+	data := "\ufeffhost,ip,port,protocol,title,domain,country,city,link,org\n" +
+		`"helpify.prodify.co.in",183.82.113.68,80,http,"Frappe, Inc ""ticket""",prodify.co.in,IN,Hyderabad,http://helpify.prodify.co.in,Org` + "\n" +
+		`"193.187.94.144:3000",193.187.94.144,3000,http,"line1` + "\n" + `line2",,RU,Moscow,http://193.187.94.144:3000,Org` + "\n"
+	records, detected, _, err := ParseFile([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detected.Engine != "fofa" || detected.Container != "csv" {
+		t.Fatalf("detected: %+v", detected)
+	}
+	if len(records) != 2 {
+		t.Fatalf("records: %d, want 2", len(records))
+	}
+	r := records[0]
+	if r.IP != "183.82.113.68" || r.Domain != "prodify.co.in" || r.URL != "http://helpify.prodify.co.in" ||
+		r.Title != `Frappe, Inc "ticket"` || r.Port != 80 {
+		t.Fatalf("row1: %+v", r)
+	}
+	r2 := records[1]
+	if r2.IP != "193.187.94.144" || r2.Domain != "" || r2.URL != "http://193.187.94.144:3000" || !strings.Contains(r2.Title, "line1") {
+		t.Fatalf("row2: %+v", r2)
+	}
+}

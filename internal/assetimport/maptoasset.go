@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 
 	"github.com/Quneice/CTF-PEA/db"
@@ -103,7 +104,7 @@ func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sou
 	}
 
 	if isHTTP {
-		urlStr := r.URL
+		urlStr := ensureHTTPURL(r.URL, r.Protocol)
 		if urlStr == "" {
 			urlStr = serviceURL(r.Protocol, domain, ipStr, r.Port)
 		}
@@ -139,6 +140,27 @@ func ExpandRecord(r EngineRecord, taskID int64, batchKey, sourceType string, sou
 		}})
 	}
 	return ws
+}
+
+// ensureHTTPURL 补全无 scheme 的 host:port(FOFA host 列),并拒绝解析不出
+// Host 的脏值;返回空串时调用方回退到 serviceURL。
+func ensureHTTPURL(raw, protocol string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		p := protocol
+		if p != "http" && p != "https" {
+			p = "http"
+		}
+		raw = p + "://" + strings.TrimPrefix(raw, "//")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return raw
 }
 
 // serviceURL 由 protocol+host+port 拼服务 URL;非默认端口显式带上。

@@ -2,9 +2,11 @@ package assetimport
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -244,8 +246,10 @@ func parseXlsxAs(data []byte, engine string) ([]EngineRecord, bool, error) {
 			break
 		}
 		r := EngineRecord{Engine: engineOf, Extra: map[string]any{}}
-		for j, spec := range colSpec {
-			if j >= len(row) {
+		// 按列顺序应用,避免 map 迭代随机导致 host/link 谁覆盖 URL 不确定。
+		for j := range rows[0] {
+			spec, ok := colSpec[j]
+			if !ok || j >= len(row) {
 				continue
 			}
 			val := strings.TrimSpace(row[j])
@@ -274,53 +278,69 @@ func decodeCSVBytes(data []byte) []byte {
 	return data
 }
 
-func splitCSVLine(line string) []string {
-	// 平台导出的 CSV 不带引号包裹(字段内无逗号),按逗号直切即可;
-	// 带引号的字段去掉包裹引号。
-	out := strings.Split(line, ",")
-	for i, v := range out {
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && strings.HasPrefix(v, `"`) && strings.HasSuffix(v, `"`) {
-			v = v[1 : len(v)-1]
-		}
-		out[i] = v
-	}
-	return out
-}
-
 func parseCSV(data []byte) ([]EngineRecord, string, bool, error) {
 	trimmed := strings.TrimSpace(string(decodeCSVBytes(data)))
 	if trimmed == "" {
 		return nil, "", false, errors.New("CSV 为空")
 	}
-	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
-	headers := splitCSVLine(lines[0])
+	// FOFA/Hunter 导出的 title 等字段可能带逗号、换行和转义引号。必须走
+	// encoding/csv,不能按行/逗号直切,否则列会整体错位(导入大量失败)。
+	r := csv.NewReader(strings.NewReader(trimmed))
+	r.FieldsPerRecord = -1
+	r.LazyQuotes = true
+	r.TrimLeadingSpace = true
+	headers, err := r.Read()
+	if err == io.EOF {
+		return nil, "", false, errors.New("CSV 为空")
+	}
+	if err != nil {
+		return nil, "", false, fmt.Errorf("CSV 表头解析失败: %w", err)
+	}
 	engine, ok := bestEngine(headerScore(headers))
 	if !ok {
 		return nil, "", false, fmt.Errorf("无法从列头识别引擎格式(首行: %v),请手选引擎", headers)
 	}
 	colSpec := rowSpecs(headers, engine)
-	records := make([]EngineRecord, 0, len(lines)-1)
+	records := make([]EngineRecord, 0, 1024)
 	truncated := false
-	for _, line := range lines[1:] {
-		if strings.TrimSpace(line) == "" {
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, "", false, fmt.Errorf("CSV 第 %d 行解析失败: %w", len(records)+2, err)
+		}
+		empty := true
+		for _, v := range row {
+			if strings.TrimSpace(v) != "" {
+				empty = false
+				break
+			}
+		}
+		if empty {
 			continue
 		}
 		if len(records) >= maxParseRecords {
 			truncated = true
 			break
 		}
-		row := splitCSVLine(line)
-		r := EngineRecord{Engine: engine, Extra: map[string]any{}}
-		for j, spec := range colSpec {
-			if j >= len(row) || row[j] == "" {
+		rec := EngineRecord{Engine: engine, Extra: map[string]any{}}
+		// 按表头顺序应用,保证 host/link 等重复语义列的优先级确定。
+		for j := 0; j < len(headers); j++ {
+			spec, ok := colSpec[j]
+			if !ok || j >= len(row) {
 				continue
 			}
-			applySpecToRecord(&r, spec.name, row[j])
+			val := strings.TrimSpace(row[j])
+			if val == "" {
+				continue
+			}
+			applySpecToRecord(&rec, spec.name, val)
 		}
-		normalizeRecord(&r)
-		if r.IP != "" || r.Domain != "" || r.URL != "" {
-			records = append(records, r)
+		normalizeRecord(&rec)
+		if rec.IP != "" || rec.Domain != "" || rec.URL != "" {
+			records = append(records, rec)
 		}
 	}
 	return records, engine, truncated, nil
@@ -454,10 +474,14 @@ func applySpecToRecord(r *EngineRecord, name, val string) {
 	case "Domain":
 		r.Domain = val
 	case "URL":
-		if r.URL == "" {
-			r.URL = val
-		} else if r.Domain == "" {
-			r.Domain = val
+		v := strings.TrimSpace(val)
+		if v == "" {
+			break
+		}
+		// FOFA 同时有 host(host:port) 与 link(http://host)。优先保留带
+		// scheme 的值;绝不把 URL 塞进 Domain(会把 http://... 当域名入库)。
+		if r.URL == "" || (!strings.Contains(r.URL, "://") && strings.Contains(v, "://")) {
+			r.URL = v
 		}
 	case "Title":
 		r.Title = val

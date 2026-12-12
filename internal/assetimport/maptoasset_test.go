@@ -252,3 +252,21 @@ func TestExpandRecordShodanHTTPDetection(t *testing.T) {
 		t.Fatalf("kinds: %v", kinds)
 	}
 }
+
+// 列里只有 host:port、没有 scheme 的 URL 要补上协议,否则入库校验会整条失败。
+func TestExpandRecordAddsSchemeToBareHostURL(t *testing.T) {
+	r := EngineRecord{
+		Engine: "fofa", IP: "203.0.113.9", Port: 8080, Protocol: "http",
+		URL: "203.0.113.9:8080",
+	}
+	ws := ExpandRecord(r, 0, "b", "file", nil, nil)
+	for _, w := range ws {
+		if w.Kind == "http" {
+			if w.HTTP.URL != "http://203.0.113.9:8080" {
+				t.Fatalf("http url = %q", w.HTTP.URL)
+			}
+			return
+		}
+	}
+	t.Fatalf("no http write in %+v", ws)
+}

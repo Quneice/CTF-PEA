@@ -185,6 +185,30 @@ func (s *AssetStore) RunInTx(fn func(scoped *AssetStore) error) error {
 	return tx.Commit()
 }
 
+// RunInSavepoint makes one logical record's writes atomic inside an existing
+// transaction. Import expands a record into root/subdomain/service/ip writes;
+// if a later write fails, earlier ones must not survive as partial assets.
+func (s *AssetStore) RunInSavepoint(fn func(scoped *AssetStore) error) error {
+	if s.tx == nil {
+		return s.RunInTx(fn)
+	}
+	const sp = "asset_store_savepoint"
+	if _, err := s.tx.Exec("SAVEPOINT " + sp); err != nil {
+		return err
+	}
+	if err := fn(s); err != nil {
+		if _, rbErr := s.tx.Exec("ROLLBACK TO SAVEPOINT " + sp); rbErr != nil {
+			return fmt.Errorf("%w (savepoint rollback: %v)", err, rbErr)
+		}
+		_, _ = s.tx.Exec("RELEASE SAVEPOINT " + sp)
+		return err
+	}
+	if _, err := s.tx.Exec("RELEASE SAVEPOINT " + sp); err != nil {
+		return err
+	}
+	return nil
+}
+
 // =====================================================================
 // Helpers
 // =====================================================================

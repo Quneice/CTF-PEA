@@ -457,18 +457,21 @@ func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 					}
 					continue
 				}
-				ok := true
-				for _, write := range writes {
-					if _, err := commitAssetWrite(scoped, write); err != nil {
-						ok = false
-						if len(cErrs) < 20 {
-							cErrs = append(cErrs, err.Error())
+				// 单条记录的多行写入用 savepoint 包住:后续写入失败时回滚该记录,
+				// 不留下「root/subdomain 已建、服务写入失败」的半套资产。
+				err := scoped.RunInSavepoint(func(recStore *db.AssetStore) error {
+					for _, write := range writes {
+						if _, err := commitAssetWrite(recStore, write); err != nil {
+							return err
 						}
-						break
 					}
-				}
-				if !ok {
+					return nil
+				})
+				if err != nil {
 					cFail++
+					if len(cErrs) < 20 {
+						cErrs = append(cErrs, err.Error())
+					}
 					continue
 				}
 				if wasExisting {
