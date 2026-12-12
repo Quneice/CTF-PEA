@@ -203,6 +203,11 @@ interface RawAssetTreeNode {
   pivot_status?: string;
   services?: number;
   endpoints?: number;
+  findings?: number;
+  critical?: number;
+  high?: number;
+  medium?: number;
+  low?: number;
   detail_kind?: string;
   online_status?: string;
   activity_level?: string;
@@ -236,6 +241,11 @@ function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
     pivotStatus: raw.pivot_status || undefined,
     services: raw.services || undefined,
     endpoints: raw.endpoints || undefined,
+    findings: raw.findings || undefined,
+    critical: raw.critical || undefined,
+    high: raw.high || undefined,
+    medium: raw.medium || undefined,
+    low: raw.low || undefined,
     detailKind: (raw.detail_kind || undefined) as AssetTreeNode["detailKind"],
     onlineStatus: (raw.online_status || undefined) as AssetTreeNode["onlineStatus"],
     activityLevel: (raw.activity_level || undefined) as AssetTreeNode["activityLevel"],

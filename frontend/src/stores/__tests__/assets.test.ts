@@ -618,7 +618,7 @@ describe("资产树与结构化筛选", () => {
             matched: 2,
             total: 20,
             nodes: [
-              { key: "a:1", kind: "ip", label: "10.0.0.5", asset_id: 1, asset_status: "alive", segment_id: 9, segment_label: "办公内网", segment_layer: "internal", services: 1, endpoints: 2 },
+              { key: "a:1", kind: "ip", label: "10.0.0.5", asset_id: 1, asset_status: "alive", segment_id: 9, segment_label: "办公内网", segment_layer: "internal", services: 1, endpoints: 2, findings: 3, critical: 1, high: 2 },
               { key: "a:2", parent: "a:1", kind: "service", label: "https://10.0.0.5", asset_id: 2, via_pivot_id: 4, pivot_kind: "socks5", pivot_status: "active" },
             ],
           }),
@@ -636,6 +636,7 @@ describe("资产树与结构化筛选", () => {
     expect(s.treeNodes[0]).toMatchObject({
       key: "a:1", kind: "ip", label: "10.0.0.5", assetStatus: "alive",
       segmentId: 9, segmentLabel: "办公内网", segmentLayer: "internal", services: 1, endpoints: 2,
+      findings: 3, critical: 1, high: 2,
     });
     expect(s.treeNodes[1]).toMatchObject({ parent: "a:1", viaPivotId: 4, pivotKind: "socks5", pivotStatus: "active" });
     expect(calls().some((u) => u.includes("/api/assets/tree?type=ip"))).toBe(true);
