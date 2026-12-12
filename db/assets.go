@@ -185,6 +185,14 @@ func (s *AssetStore) RunInTx(fn func(scoped *AssetStore) error) error {
 	return tx.Commit()
 }
 
+// Analyze refreshes SQLite planner statistics after bulk asset writes. Cheap
+// relative to an import and prevents the upsert/trigger queries from falling
+// back to full table scans as the library grows.
+func (s *AssetStore) Analyze() error {
+	_, err := s.db.Exec("ANALYZE")
+	return err
+}
+
 // RunInSavepoint makes one logical record's writes atomic inside an existing
 // transaction. Import expands a record into root/subdomain/service/ip writes;
 // if a later write fails, earlier ones must not survive as partial assets.

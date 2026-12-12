@@ -208,6 +208,26 @@ func ensureDSNPragmas(dsn string) string {
 	return dsn + sep + strings.Join(need, "&")
 }
 
+// ensureQueryPlannerStats 在统计信息缺失时执行一次 ANALYZE。没有 sqlite_stat1
+// 时 SQLite 只能按默认猜测选计划:资产导入的 upsert/触发器查询会退化成全表扫描,
+// 500 条导入从 ~1.4s 恶化到 ~14s。ANALYZE 在 1.5GB 库上约 100ms,只在首次
+// 启动(或老库升级后)付出一次;后续由导入结束时的 Analyze 保持新鲜。
+func ensureQueryPlannerStats(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}) error {
+	var n int
+	if err := q.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := q.ExecContext(ctx, `ANALYZE`)
+	return err
+}
+
 // Open connects, applies the schema (idempotent), and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
 	sqlDB, err := sql.Open("sqlite", ensureDSNPragmas(dsn))
@@ -248,6 +268,9 @@ func Open(dsn string) (*DB, error) {
 		}
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
+		}
+		if err := ensureQueryPlannerStats(context.Background(), conn); err != nil {
+			return fmt.Errorf("analyze schema: %w", err)
 		}
 		return nil
 	})

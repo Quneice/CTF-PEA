@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand"
 	"net/http"
 	"strconv"
@@ -506,6 +507,10 @@ func (s *Server) importCommit(w http.ResponseWriter, r *http.Request) {
 	if finishErr != nil {
 		writeErr(w, 500, finishErr.Error())
 		return
+	}
+	// 大批导入会显著改变表/索引分布,刷新统计信息,避免后续 upsert 退化。
+	if err := as.Analyze(); err != nil {
+		log.Printf("[asset-import] analyze: %v", err)
 	}
 	writeJSON(w, 200, map[string]any{
 		"batch_key": batchKey, "imported": imported, "updated": updated,

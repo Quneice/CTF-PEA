@@ -57,6 +57,22 @@ func testDSN(t *testing.T) string {
 		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(ON)"
 }
 
+// 首次打开必须建立 sqlite_stat1;否则导入 upsert/触发器查询会退化为全表扫描。
+func TestOpenCreatesQueryPlannerStats(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer d.Close()
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("sqlite_stat1 tables = %d, want 1", n)
+	}
+}
+
 // TestOpenSeed opens the live dev PG, applies schema, seeds, and verifies the
 // builtin agents + their variable catalog exist. Skips if PG is unreachable.
 func TestOpenSeed(t *testing.T) {
