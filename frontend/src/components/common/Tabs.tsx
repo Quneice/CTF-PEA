@@ -9,10 +9,11 @@ interface TabsProps {
   onChange: (key: string) => void;
 }
 
-/** 页签条:受控 active,emerald 下划线为激活态。 */
+/** 页签条:受控 active,emerald 下划线为激活态。shrink-0:作为 flex 列的子项
+ * 不可被压缩——内容超视口时曾把整行压扁到 7px 并被自身 overflow 裁掉(资产页)。 */
 export default function Tabs({ tabs, active, onChange }: TabsProps) {
   return (
-    <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800">
+    <div role="tablist" className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800">
       {tabs.map((t) => {
         const isActive = t.key === active;
         return (
