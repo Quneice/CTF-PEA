@@ -28,7 +28,7 @@ func findingPaginationParam(raw string, fallback, upperBound int) int {
 // findingFilterFromQuery builds the shared findings filter from a request's
 // query string. 列表 / 分组 / 资产树 / 导出走同一份解析,新增筛选项只改这里。
 func findingFilterFromQuery(q url.Values) db.FindingFilter {
-	return db.FindingFilter{
+	f := db.FindingFilter{
 		Severity:  normFilter(q.Get("severity")),
 		Status:    normFilter(q.Get("status")),
 		VulnClass: normFilter(q.Get("vulnclass")),
@@ -41,6 +41,11 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 		To:            strings.TrimSpace(q.Get("to")),
 		AssetScope:    strings.TrimSpace(q.Get("asset_scope")),
 	}
+	// 按漏洞关联资产所属公司筛选(0/非法 = 不过滤)。
+	if id := atoiDefault(q.Get("company_id"), 0); id > 0 {
+		f.CompanyID = int64(id)
+	}
+	return f
 }
 
 // findingAssetTree serves the「按资产」view's left-hand tree: every asset that

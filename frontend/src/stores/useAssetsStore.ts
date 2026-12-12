@@ -138,6 +138,13 @@ export interface AssetProbeRequest {
 export interface AssetFilters {
   status: "" | "alive" | "offline";
   importance: "" | "high" | "medium" | "low";
+  onlineStatus: "" | "online" | "offline" | "unknown";
+  activityLevel: "" | "high" | "medium" | "low";
+  categoryId: number;
+  networkPosition: "" | "external" | "internal" | "unknown";
+  accessPathStatus: string;
+  hasPrivilege: boolean;
+  hasFoothold: boolean;
   companyId: number;
   segmentId: number;
   pivotId: number;
@@ -146,6 +153,13 @@ export interface AssetFilters {
 export const EMPTY_ASSET_FILTERS: AssetFilters = {
   status: "",
   importance: "",
+  onlineStatus: "",
+  activityLevel: "",
+  categoryId: 0,
+  networkPosition: "",
+  accessPathStatus: "",
+  hasPrivilege: false,
+  hasFoothold: false,
   companyId: 0,
   segmentId: 0,
   pivotId: 0,
@@ -157,6 +171,13 @@ export function buildAssetQueryDsl(dsl: string, f: AssetFilters): string {
   const extra: string[] = [];
   if (f.status) extra.push(`asset_status="${f.status}"`);
   if (f.importance) extra.push(`importance="${f.importance}"`);
+  if (f.onlineStatus) extra.push(`online_status=="${f.onlineStatus}"`);
+  if (f.activityLevel) extra.push(`activity_level=="${f.activityLevel}"`);
+  if (f.categoryId > 0) extra.push(`category_id==${f.categoryId}`);
+  if (f.networkPosition) extra.push(`network_position=="${f.networkPosition}"`);
+  if (f.accessPathStatus) extra.push(`access_path_status=="${f.accessPathStatus}"`);
+  if (f.hasPrivilege) extra.push(`has_privilege==true`);
+  if (f.hasFoothold) extra.push(`has_foothold==true`);
   if (f.companyId > 0) extra.push(`company_id=${f.companyId}`);
   if (f.segmentId > 0) extra.push(`segment_id=${f.segmentId}`);
   if (f.pivotId > 0) extra.push(`via_pivot_id=${f.pivotId}`);
@@ -182,6 +203,19 @@ interface RawAssetTreeNode {
   pivot_status?: string;
   services?: number;
   endpoints?: number;
+  detail_kind?: string;
+  online_status?: string;
+  activity_level?: string;
+  activity_score?: number;
+  network_position?: string;
+  primary_category_id?: number;
+  category_name?: string;
+  privilege_count?: number;
+  foothold_count?: number;
+  access_path_count?: number;
+  privilege_summary?: string;
+  summary?: string;
+  matched?: boolean;
 }
 
 function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
@@ -202,6 +236,19 @@ function mapAssetTreeNode(raw: RawAssetTreeNode): AssetTreeNode {
     pivotStatus: raw.pivot_status || undefined,
     services: raw.services || undefined,
     endpoints: raw.endpoints || undefined,
+    detailKind: (raw.detail_kind || undefined) as AssetTreeNode["detailKind"],
+    onlineStatus: (raw.online_status || undefined) as AssetTreeNode["onlineStatus"],
+    activityLevel: (raw.activity_level || undefined) as AssetTreeNode["activityLevel"],
+    activityScore: raw.activity_score,
+    networkPosition: raw.network_position || undefined,
+    primaryCategoryId: raw.primary_category_id || undefined,
+    categoryName: raw.category_name || undefined,
+    privilegeCount: raw.privilege_count,
+    footholdCount: raw.foothold_count,
+    accessPathCount: raw.access_path_count,
+    privilegeSummary: raw.privilege_summary || undefined,
+    summary: raw.summary || undefined,
+    matched: raw.matched || undefined,
   };
 }
 
@@ -311,6 +358,8 @@ interface AssetsState {
   clearFilters: () => Promise<void>;
   /** 按当前 type + DSL + 筛选拉资产树 */
   loadTree: () => Promise<void>;
+  /** 数据变更后统一刷新列表/计数/资产树(删除、标注、探活、导入等) */
+  refreshAssets: () => Promise<void>;
   /** 按 id 取单个资产(树节点详情抽屉) */
   fetchAsset: (id: number) => Promise<Asset | null>;
   /** 切换类型页签:重置分页、DSL 搜索与选择(上游语义:各类型 DSL 字段不同) */
@@ -421,6 +470,12 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
     }
   };
 
+  /** 数据变更后统一刷新:列表 + 计数 + 资产树。页面展示的是树,只刷列表
+   *  会让用户继续看到已删除/已修改的旧行。 */
+  const refreshAssets = async (): Promise<void> => {
+    await Promise.all([loadList(), loadCounts().catch(() => undefined), loadTree()]);
+  };
+
   const loadList = async (allowClamp = true): Promise<void> => {
     const { kind, appliedDsl, filters, page, pageSize } = get();
     const queryDsl = buildAssetQueryDsl(appliedDsl, filters);
@@ -501,6 +556,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
 
     loadNetworkOptions,
     loadTree,
+    refreshAssets,
 
     fetchAsset: async (id) => {
       try {
@@ -574,7 +630,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
           body: JSON.stringify({ ids }),
         });
         set({ deleting: false, selected: [] });
-        await Promise.all([loadList(), loadCounts().catch(() => undefined)]);
+        await refreshAssets();
         return Number(res.deleted ?? 0);
       } catch (e) {
         set({ deleting: false, deleteError: messageOf(e) });
@@ -599,7 +655,8 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
           failed: mapScopeErrors(res.scope_errors, rules),
         };
         set({ companyBusy: false });
-        await loadCompanies();
+        // 范围规则可能立刻把存量资产归到新公司,树上的公司名/筛选也要更新。
+        await Promise.all([loadCompanies(), refreshAssets()]);
         return result;
       } catch (e) {
         set({ companyBusy: false });
@@ -626,7 +683,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
         };
         if ((res.warnings ?? []).length > 0) result.warnings = res.warnings;
         set({ scopeSaving: false });
-        await loadCompanies();
+        await Promise.all([loadCompanies(), refreshAssets()]);
         return result;
       } catch (e) {
         set({ scopeSaving: false });
@@ -642,8 +699,8 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
           body: JSON.stringify({ delete_assets: deleteAssets }),
         });
         set({ companyDeleting: false });
-        // 删除公司会重算资产归属(delete_assets=true 时连资产一起删):公司/计数/列表都重拉
-        await Promise.all([loadCompanies(), loadCounts().catch(() => undefined), loadList()]);
+        // 删除公司会重算资产归属(delete_assets=true 时连资产一起删):公司/计数/列表/树都重拉
+        await Promise.all([loadCompanies(), refreshAssets()]);
         return Number(res.assets_deleted ?? 0);
       } catch (e) {
         set({ companyDeleting: false, companyDeleteError: messageOf(e) });
@@ -654,7 +711,7 @@ export const useAssetsStore = create<AssetsState>()((set, get) => {
     patchAnnotation: async (id, ann) => {
       try {
         await patchAssetAnnotation(id, ann);
-        await Promise.all([loadCounts().catch(() => undefined), loadList()]);
+        await refreshAssets();
         return true;
       } catch (e) {
         set({ error: messageOf(e) });

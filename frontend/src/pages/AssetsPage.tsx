@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
+import Asset360Drawer from '@/components/asset/Asset360Drawer';
 import AssetDetailSections from '@/components/asset/AssetDetailSections';
 import AssetFilterBar from '@/components/asset/AssetFilterBar';
 import AssetLibraryTree from '@/components/asset/AssetLibraryTree';
+import PrivilegeFootholdPanel from '@/components/asset/PrivilegeFootholdPanel';
 import CompanyCard from '@/components/asset/CompanyCard';
 import ImportAssetsDrawer from '@/components/asset/ImportAssetsDrawer';
 import DslSearch from '@/components/asset/DslSearch';
@@ -14,8 +16,11 @@ import Modal from '@/components/common/Modal';
 import Tabs from '@/components/common/Tabs';
 import IntelligencePanel from '@/components/intelligence/IntelligencePanel';
 import { formatDate } from '@/lib/formatters';
+import { buildProbeScope, type ProbeScope } from '@/lib/assetProbeScope';
 import type { Asset, AssetKind, Company } from '@/lib/types';
-import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type AssetProbeRequest, type ScopeWriteMode } from '@/stores/useAssetsStore';
+import { ASSET_KINDS, ASSET_KIND_LABEL, useAssetsStore, type ScopeWriteMode } from '@/stores/useAssetsStore';
+import { useAsset360Store } from '@/stores/useAsset360Store';
+import { useAssetCategoriesStore } from '@/stores/useAssetCategoriesStore';
 import { useToastStore } from '@/stores/useToastStore';
 
 // 资产库页。语义对照 up:web/src/app/(main)/function/assets/page.tsx(6997a46,1344 行):
@@ -44,20 +49,27 @@ export function assetLabel(a: Asset): string {
 export default function AssetsPage() {
   const push = useToastStore((s) => s.push);
   const st = useAssetsStore();
+  const categories = useAssetCategoriesStore((s) => s.catalog);
+  const asset360 = useAsset360Store((s) => s.data);
+  const asset360AssetId = useAsset360Store((s) => s.assetId);
   const [tab, setTab] = useState<string>('company');
   const [scopeTarget, setScopeTarget] = useState<{ company: Company | null; mode: ScopeWriteMode } | null>(null);
   const [detail, setDetail] = useState<Asset | null>(null);
+  const [asset360Id, setAsset360Id] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [assetDeleteIds, setAssetDeleteIds] = useState<number[] | null>(null);
   const [companyDeleteTarget, setCompanyDeleteTarget] = useState<Company | null>(null);
   const [deleteCompanyAssets, setDeleteCompanyAssets] = useState(false);
-  const [probeConfirm, setProbeConfirm] = useState<(AssetProbeRequest & { label: string }) | null>(null);
+  const [probeConfirm, setProbeConfirm] = useState<ProbeScope | null>(null);
+  // 树内搜索是纯前端标签过滤,提升到页面才能让探活只覆盖当前可见目标。
+  const [treeKeyword, setTreeKeyword] = useState('');
   const probeDoneRef = useRef<string | null>(null);
   const probeObservedRunningRef = useRef(false);
 
   useEffect(() => {
     void useAssetsStore.getState().load();
     void useAssetsStore.getState().refreshProbe();
+    void useAssetCategoriesStore.getState().loadCatalog();
   }, []);
 
   // 探活进行中:每秒拉一次进度;完成后刷新列表/计数,并提示一次。
@@ -75,14 +87,14 @@ export default function AssetsPage() {
     probeDoneRef.current = job.id;
     probeObservedRunningRef.current = false;
     push(`探活完成：存活 ${job.alive}，离线 ${job.offline}`, job.offline > 0 ? 'info' : 'success');
-    void useAssetsStore.getState().load();
+    void useAssetsStore.getState().refreshAssets();
   }, [st.probeJob?.state, st.probeJob?.id, push]);
 
   // 资产树与列表共用 type + DSL + 结构化筛选;进入树视图或筛选变化时重拉。
   useEffect(() => {
     if (tab === 'company') return;
     void useAssetsStore.getState().loadTree();
-  }, [tab, st.kind, st.appliedDsl, st.filters.status, st.filters.importance, st.filters.companyId, st.filters.segmentId, st.filters.pivotId]);
+  }, [tab, st.kind, st.appliedDsl, st.filters]);
 
   const companyName = useMemo(() => {
     const m = new Map<number, string>();
@@ -137,27 +149,28 @@ export default function AssetsPage() {
   };
 
   const requestProbe = () => {
-    if (st.selected.length > 0) {
-      setProbeConfirm({ ids: [...st.selected], label: `已选 ${st.selected.length} 项资产` });
-      return;
-    }
-    if (isCompanyTab) {
-      setProbeConfirm({ all: true, label: '全部资产' });
-      return;
-    }
-    setProbeConfirm({
-      type: st.kind,
-      dsl: st.appliedDsl || undefined,
-      label: st.appliedDsl ? `当前搜索命中的${ASSET_KIND_LABEL[st.kind]}资产` : `当前「${ASSET_KIND_LABEL[st.kind]}」页签的全部资产`,
+    const scope = buildProbeScope({
+      selected: st.selected,
+      isCompanyTab,
+      kind: st.kind,
+      appliedDsl: st.appliedDsl,
+      filters: st.filters,
+      matched: st.treeMatched,
+      treeKeyword,
+      treeNodes: st.treeNodes,
     });
+    if (!scope) {
+      push('当前树内搜索没有命中可探活的资产', 'info');
+      return;
+    }
+    setProbeConfirm(scope);
   };
 
   const confirmProbe = async () => {
-    const req = probeConfirm;
+    const scope = probeConfirm;
     setProbeConfirm(null);
-    if (!req) return;
-    const body: AssetProbeRequest = { ids: req.ids, type: req.type, dsl: req.dsl, all: req.all };
-    const ok = await useAssetsStore.getState().startProbe(body);
+    if (!scope) return;
+    const ok = await useAssetsStore.getState().startProbe(scope.request);
     if (!ok) push(useAssetsStore.getState().probeError || '探活启动失败', 'error');
     else push('探活任务已启动，结果会实时写回资产状态', 'info');
   };
@@ -166,13 +179,18 @@ export default function AssetsPage() {
 
   const openDetail = async (id: number) => {
     const asset = await useAssetsStore.getState().fetchAsset(id);
-    if (asset) setDetail(asset);
-    else push('资产详情加载失败', 'error');
+    if (asset) {
+      setDetail(asset);
+      // 详情抽屉直接展示权限/据点与利用方式,不用再进 360 才能看到。
+      void useAsset360Store.getState().load(id);
+    } else {
+      push('资产详情加载失败', 'error');
+    }
   };
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-slate-500 dark:text-slate-400">
           共 <span className="tabular-nums">{totalAssets}</span> 项资产 · {st.companies.length} 家公司
         </p>
@@ -205,7 +223,7 @@ export default function AssetsPage() {
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             onClick={() => {
               st.clearSelection();
-              void useAssetsStore.getState().load();
+              void useAssetsStore.getState().refreshAssets();
             }}
           >
             <RefreshCw className={`h-4 w-4 ${st.loading ? 'animate-spin' : ''}`} />
@@ -265,7 +283,9 @@ export default function AssetsPage() {
         </div>
       )}
 
-      <Tabs tabs={tabs} active={tab} onChange={handleTab} />
+      <div className="shrink-0">
+        <Tabs tabs={tabs} active={tab} onChange={handleTab} />
+      </div>
 
       {!isCompanyTab && (
         <AssetFilterBar
@@ -273,13 +293,14 @@ export default function AssetsPage() {
           companies={st.companies}
           segments={st.segments}
           pivots={st.pivots}
+          categories={categories}
           onChange={(patch) => void st.setFilter(patch)}
           onClear={() => void st.clearFilters()}
         />
       )}
 
       {isCompanyTab ? (
-        <section className="flex flex-col gap-3">
+        <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto">
           {st.companiesError && (
             <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-400">
               公司列表加载失败:{st.companiesError}(已保留上次结果,可重试)
@@ -310,7 +331,7 @@ export default function AssetsPage() {
           )}
         </section>
       ) : (
-        <section className="flex min-h-0 flex-col gap-3">
+        <section className="flex min-h-0 flex-1 flex-col gap-3">
           <div className="shrink-0">
             <DslSearch value={st.dsl} onChange={st.setDsl} onRun={() => void st.runSearch()} />
           </div>
@@ -334,6 +355,8 @@ export default function AssetsPage() {
             onToggleSelect={st.toggleSelect}
             onToggleSelectAll={st.toggleSelectAll}
             onOpenDetail={(id) => void openDetail(id)}
+            keyword={treeKeyword}
+            onKeywordChange={setTreeKeyword}
           />
         </section>
       )}
@@ -342,6 +365,18 @@ export default function AssetsPage() {
       <Drawer open={detail !== null} onClose={() => setDetail(null)} title={`资产详情 · ${detail ? assetLabel(detail) : ''}`} width="60rem">
         {detail && (
           <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => setAsset360Id(detail.id)}
+              className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500"
+            >
+              查看 360 运营视图
+            </button>
+            {asset360AssetId === detail.id && asset360 && (asset360.privileges.length > 0 || asset360.footholds.length > 0) ? (
+              <section className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 dark:border-amber-900/60 dark:bg-amber-950/20">
+                <PrivilegeFootholdPanel privileges={asset360.privileges} footholds={asset360.footholds} />
+              </section>
+            ) : null}
             <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
               <dt className="text-slate-400 dark:text-slate-500">类型</dt>
               <dd className="text-slate-600 dark:text-slate-300">{ASSET_KIND_LABEL[detail.kind]}</dd>
@@ -388,14 +423,21 @@ export default function AssetsPage() {
               )}
             </dl>
             {/* 资产增强区块:结构化字段 / 人工标注(保存后重拉)/ 来源批次 */}
-            <AssetDetailSections asset={detail} onSaved={() => void useAssetsStore.getState().load()} />
+            <AssetDetailSections asset={detail} onSaved={() => void useAssetsStore.getState().refreshAssets()} />
             <IntelligencePanel source={{ type: 'asset', id: detail.id }} />
           </div>
         )}
       </Drawer>
 
       {/* 资产导入抽屉(引擎查询/文件导入/批次历史) */}
-      <ImportAssetsDrawer open={importOpen} onClose={() => setImportOpen(false)} />
+      <ImportAssetsDrawer
+        open={importOpen}
+        onClose={() => {
+          setImportOpen(false);
+          // 导入/回滚会增删资产,关闭抽屉时把树与计数一并刷新。
+          void useAssetsStore.getState().refreshAssets();
+        }}
+      />
 
       {/* 公司范围编辑抽屉(新建 / 追加 / 覆盖) */}
       <ScopeEditDrawer open={scopeTarget !== null} company={scopeTarget?.company ?? null} mode={scopeTarget?.mode ?? 'append'} onClose={() => setScopeTarget(null)} />
@@ -448,6 +490,16 @@ export default function AssetsPage() {
           </div>
         </div>
       </Modal>
+
+      <Asset360Drawer
+        assetId={asset360Id}
+        open={asset360Id !== null}
+        onClose={() => {
+          setAsset360Id(null);
+          // 360 面板里可改状态/分类/跨域方案,关闭时同步刷新表格。
+          void useAssetsStore.getState().refreshAssets();
+        }}
+      />
     </div>
   );
 }

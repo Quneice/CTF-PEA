@@ -52,6 +52,20 @@ export interface FindingPatchBody {
   severity?: string;
 }
 
+/** 批量处置:ids 精确选择;all + 当前筛选串 = 整个筛选结果。 */
+export interface FindingBatchPatchBody {
+  ids?: number[];
+  all?: boolean;
+  status?: string;
+  severity?: string;
+}
+
+/** 发现页「按公司」筛选选项。 */
+export interface FindingCompanyOption {
+  id: number;
+  name: string;
+}
+
 interface FindingsState {
   items: FindingRow[];
   total: number;
@@ -59,6 +73,12 @@ interface FindingsState {
   pageSize: number;
   severityFilter: string;
   statusFilter: string;
+  /** 漏洞类型 / PoC 类别(server vulnclass,精确匹配) */
+  vulnclassFilter: string;
+  /** 按漏洞关联资产所属公司筛选;0 = 全部 */
+  companyFilter: number;
+  /** 公司下拉选项 */
+  companies: FindingCompanyOption[];
   query: string;
   /** 日期筛选(RFC3339;"" = 不限) */
   dateFrom: string;
@@ -112,6 +132,10 @@ interface FindingsState {
   setCasesPage: (p: number) => void;
   setSeverityFilter: (v: string) => void;
   setStatusFilter: (v: string) => void;
+  setVulnclassFilter: (v: string) => void;
+  setCompanyFilter: (v: number) => void;
+  /** 拉公司下拉选项(GET /api/companies;best-effort) */
+  loadCompanies: () => Promise<void>;
   setQuery: (v: string) => void;
   setDateRange: (from: string, to: string) => void;
   setAssetScope: (v: string) => void;
@@ -120,6 +144,10 @@ interface FindingsState {
   deepen: (findingId: string, description: string) => Promise<boolean>;
   /** 处置:status/severity 任一;成功返回回写后的行,失败返回 null */
   patchFinding: (id: string, body: FindingPatchBody) => Promise<FindingRow | null>;
+  /** 当前筛选命中的全部 finding id(「全选筛选结果」用;失败返回 null) */
+  fetchFilteredIds: () => Promise<number[] | null>;
+  /** 批量处置;成功返回更新条数,失败返回 null 并写 patchError */
+  batchPatch: (body: FindingBatchPatchBody) => Promise<number | null>;
   /** 导出 CSV(走 apiDownload blob);scope 缺省 filtered 沿用当前筛选 */
   exportCsv: (opts?: { scope?: "filtered" | "all" | "selected"; ids?: string[] }) => Promise<boolean>;
   /** 测试与页面卸载复位 */
@@ -139,6 +167,8 @@ const INITIAL_FILTERS = {
   pageSize: 20,
   severityFilter: "",
   statusFilter: "",
+  vulnclassFilter: "",
+  companyFilter: 0,
   query: "",
   dateFrom: "",
   dateTo: "",
@@ -155,10 +185,12 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
   // asset_scope 仅在资产树视图生效(镜像上游 activeAssetScope = view === "asset" ? assetScope : null):
   // 树本身永不带(不随选中节点塌缩);切回列表/统计/导出不静默缩小范围。
   function filterParams(extra?: { assetScope?: boolean }): URLSearchParams {
-    const { severityFilter, statusFilter, taskIdFilter, query, dateFrom, dateTo, assetScope, view } = get();
+    const { severityFilter, statusFilter, vulnclassFilter, companyFilter, taskIdFilter, query, dateFrom, dateTo, assetScope, view } = get();
     const p = new URLSearchParams();
     if (severityFilter) p.set("severity", severityFilter);
     if (statusFilter) p.set("status", statusFilter);
+    if (vulnclassFilter) p.set("vulnclass", vulnclassFilter);
+    if (companyFilter > 0) p.set("company_id", String(companyFilter));
     if (taskIdFilter) p.set("task_id", taskIdFilter);
     if (query) p.set("q", query);
     if (dateFrom) p.set("from", dateFrom);
@@ -175,6 +207,7 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
     items: [],
     total: 0,
     ...INITIAL_FILTERS,
+    companies: [],
     view: "list",
     loading: false,
     error: null,
@@ -331,6 +364,21 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
     setCasesPage: (p) => set({ casesPage: Math.max(1, p) }),
     setSeverityFilter: (v) => set({ severityFilter: v, page: 1, casesPage: 1 }),
     setStatusFilter: (v) => set({ statusFilter: v, page: 1, casesPage: 1 }),
+    setVulnclassFilter: (v) => set({ vulnclassFilter: v, page: 1, casesPage: 1 }),
+    setCompanyFilter: (v) => set({ companyFilter: Number.isFinite(v) && v > 0 ? v : 0, page: 1, casesPage: 1 }),
+
+    loadCompanies: async () => {
+      try {
+        const rows = await api<Array<{ id?: unknown; name?: unknown }>>("/api/companies");
+        const companies = (Array.isArray(rows) ? rows : [])
+          .map((r) => ({ id: Number(r.id), name: typeof r.name === "string" && r.name ? r.name : `#${r.id}` }))
+          .filter((c) => Number.isFinite(c.id) && c.id > 0);
+        set({ companies });
+      } catch {
+        // 下拉选项是辅助信息:失败保留上一次快照,不影响漏洞列表
+      }
+    },
+
     setQuery: (v) => set({ query: v, page: 1, casesPage: 1 }),
     setDateRange: (from, to) => set({ dateFrom: from, dateTo: to, page: 1, casesPage: 1 }),
     // 换资产节点等于换结果集,回第一页
@@ -374,6 +422,47 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
       }
     },
 
+    fetchFilteredIds: async () => {
+      const params = filterParams({ assetScope: true });
+      try {
+        const r = await api<{ ids?: number[] }>(`/api/exploration/findings/ids?${params.toString()}`);
+        return (r.ids ?? [])
+          .map((id) => Number(id))
+          .filter((id) => Number.isFinite(id) && id > 0);
+      } catch (e) {
+        set({ patchError: message(e, "加载筛选结果失败") });
+        return null;
+      }
+    },
+
+    batchPatch: async (body) => {
+      const payload: FindingBatchPatchBody = {};
+      if (body.ids && body.ids.length > 0) payload.ids = body.ids;
+      else if (body.all) payload.all = true;
+      else {
+        set({ patchError: "请先选择要修改的漏洞" });
+        return null;
+      }
+      if (body.status) payload.status = body.status;
+      if (body.severity) payload.severity = body.severity;
+      if (!payload.status && !payload.severity) {
+        set({ patchError: "至少选择要修改的状态或严重度" });
+        return null;
+      }
+      const params = filterParams({ assetScope: true });
+      set({ patchError: null });
+      try {
+        const r = await api<{ updated?: number }>(`/api/exploration/findings/batch?${params.toString()}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        return num(r.updated);
+      } catch (e) {
+        set({ patchError: message(e, "批量修改失败") });
+        return null;
+      }
+    },
+
     exportCsv: async (opts) => {
       const scope = opts?.scope ?? "filtered";
       const p = new URLSearchParams({ format: "csv", scope });
@@ -405,6 +494,7 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
         items: [],
         total: 0,
         ...INITIAL_FILTERS,
+        companies: [],
         view: "list",
         loading: false,
         error: null,

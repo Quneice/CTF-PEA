@@ -712,7 +712,27 @@ func (n *NetworkStore) SetAssetNetwork(assetID int64, segmentID, pivotID *int64)
 	if pivotID != nil {
 		piv = *pivotID
 	}
-	res, err := n.db.Exec(`UPDATE assets SET segment_id=COALESCE(?1,segment_id), via_pivot_id=COALESCE(?2,via_pivot_id) WHERE id=?3`, seg, piv, assetID)
+	// Normalize the hot projection in the same write:
+	//   - segment layer decides external/internal (boundary/DMZ count as external);
+	//   - a pivot with no explicit segment proves the target is internal.
+	// Without this, AI-registered internal assets kept network_position=unknown
+	// and disappeared from the internal-network filter/topology.
+	res, err := n.db.Exec(`
+UPDATE assets SET
+    segment_id = COALESCE(?1, segment_id),
+    via_pivot_id = COALESCE(?2, via_pivot_id),
+    network_position = CASE
+        WHEN ?1 IS NOT NULL THEN COALESCE((
+            SELECT CASE
+                WHEN lower(trim(layer)) = 'internal' THEN 'internal'
+                WHEN lower(trim(layer)) IN ('internet','external','boundary','dmz') THEN 'external'
+                ELSE NULL
+            END FROM network_segments WHERE id = ?1
+        ), network_position)
+        WHEN ?2 IS NOT NULL AND COALESCE(NULLIF(network_position,''),'unknown') = 'unknown' THEN 'internal'
+        ELSE network_position
+    END
+WHERE id = ?3`, seg, piv, assetID)
 	if err != nil {
 		return err
 	}
@@ -724,6 +744,54 @@ func (n *NetworkStore) SetAssetNetwork(assetID int64, segmentID, pivotID *int64)
 		return fmt.Errorf("asset %d 不存在", assetID)
 	}
 	return nil
+}
+
+// SetAssetNetworkPosition writes the external/internal/unknown projection
+// directly (insert_assets explicit network_position, private-IP inference).
+func (n *NetworkStore) SetAssetNetworkPosition(assetID int64, position string) error {
+	if assetID <= 0 {
+		return fmt.Errorf("asset_id 必填")
+	}
+	switch position {
+	case "internal", "external", "unknown":
+	default:
+		return fmt.Errorf("network_position 只接受 internal|external|unknown,收到 %q", position)
+	}
+	res, err := n.db.Exec(`UPDATE assets SET network_position=?1 WHERE id=?2`, position, assetID)
+	if err != nil {
+		return err
+	}
+	nRow, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if nRow == 0 {
+		return fmt.Errorf("asset %d 不存在", assetID)
+	}
+	return nil
+}
+
+// NormalizeAssetNetworkPositions repairs historical rows whose segment/pivot
+// linkage was recorded before network_position was derived: unknown positions
+// with an internal segment or a pivot become internal, segment internet/
+// boundary/DMZ becomes external. Explicit/manual positions are untouched.
+func (d *DB) NormalizeAssetNetworkPositions() (int64, error) {
+	res, err := d.Exec(`
+UPDATE assets SET network_position = CASE
+    WHEN EXISTS (SELECT 1 FROM network_segments s
+                 WHERE s.id = assets.segment_id AND lower(trim(s.layer)) = 'internal') THEN 'internal'
+    WHEN EXISTS (SELECT 1 FROM network_segments s
+                 WHERE s.id = assets.segment_id
+                   AND lower(trim(s.layer)) IN ('internet','external','boundary','dmz')) THEN 'external'
+    WHEN via_pivot_id IS NOT NULL THEN 'internal'
+    ELSE network_position
+END
+WHERE COALESCE(NULLIF(network_position,''),'unknown') = 'unknown'
+  AND (segment_id IS NOT NULL OR via_pivot_id IS NOT NULL)`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ActiveAccessExists reports whether the task has an active host_access row,

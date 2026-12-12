@@ -172,6 +172,9 @@ type FindingFilter struct {
 	// AssetScope 是资产树的节点 key(a:<id> / c:<id> / r:<domain> / __none__),
 	// 选中一个节点等于选中它的整棵子树。空 = 不按资产筛选。
 	AssetScope string
+	// CompanyID 按“漏洞关联资产所属公司”筛选(0 = 不过滤)。未关联资产的
+	// 发现不属于任何公司,不会出现在公司筛选结果里。
+	CompanyID int64
 
 	// 下面三个由 applyAssetScope 从 AssetScope 解析而来,调用方不用设置。
 	assetIDs  []int64 // 子树里所有资产 id
@@ -250,6 +253,14 @@ func (f FindingFilter) where() (string, []any) {
 		conds = append(conds, fmt.Sprintf(
 			"EXISTS (SELECT 1 FROM json_each(f.asset_ids) je WHERE je.value IN (SELECT CAST(jv.value AS INTEGER) FROM json_each(?%d) jv))", len(args)))
 	}
+	if f.CompanyID > 0 {
+		args = append(args, f.CompanyID)
+		conds = append(conds, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM json_each(COALESCE(f.asset_ids, '[]')) je
+			JOIN assets a ON a.id = CAST(je.value AS INTEGER)
+			WHERE a.company_id = ?%d
+		)`, len(args)))
+	}
 	if query := strings.TrimSpace(f.Query); query != "" {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
 		args = append(args, "%"+escaped+"%")
@@ -312,6 +323,91 @@ func (d *DB) ListFindingsPage(f FindingFilter, page, pageSize int) ([]*DBFinding
 	defer rows.Close()
 	out, err := scanFindings(rows)
 	return out, total, err
+}
+
+// ListFindingIDs returns every finding id matching the filter without paging.
+// Batch triage uses it to resolve "apply to the current filter" on the server,
+// so the client does not need to page through hundreds of rows to collect ids.
+func (d *DB) ListFindingIDs(f FindingFilter) ([]int64, error) {
+	f, err := d.applyAssetScope(f)
+	if err != nil {
+		return nil, err
+	}
+	where, args := f.where()
+	rows, err := d.Query(`SELECT f.id FROM findings f LEFT JOIN tasks t ON f.task_id=t.id`+where+` ORDER BY f.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// BatchUpdateFindings applies a triage status and/or severity to the given
+// findings in one transaction. Status changes use the same notification path as
+// the single-row PATCH; severity is mirrored into the originating exploration
+// node so the per-task findings tab stays in sync. Returns the number of
+// findings that were found and touched.
+func (d *DB) BatchUpdateFindings(ctx context.Context, ids []int64, status, severity string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if status == "" && severity == "" {
+		return 0, fmt.Errorf("至少需要 status 或 severity 之一")
+	}
+	if status != "" && !ValidFindingStatus(status) {
+		return 0, fmt.Errorf("bad status: %s", status)
+	}
+	if severity != "" && !ValidSeverity(severity) {
+		return 0, fmt.Errorf("bad severity: %s", severity)
+	}
+	updated := 0
+	seen := make(map[int64]bool, len(ids))
+	err := d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if id <= 0 || seen[id] {
+				continue
+			}
+			seen[id] = true
+			touched := false
+			if status != "" {
+				_, found, _, _, err := SetFindingStatusTx(ctx, tx, id, status)
+				if err != nil {
+					return err
+				}
+				if found {
+					touched = true
+				}
+			}
+			if severity != "" {
+				res, err := tx.ExecContext(ctx, `UPDATE findings SET severity=?1 WHERE id=?2`, severity, id)
+				if err != nil {
+					return err
+				}
+				n, _ := res.RowsAffected()
+				if n > 0 {
+					touched = true
+					if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+SET payload = json_set(payload, '$.severity', ?1)
+WHERE id = (SELECT node_id FROM findings WHERE id=?2 AND node_id IS NOT NULL)`, severity, id); err != nil {
+						return err
+					}
+				}
+			}
+			if touched {
+				updated++
+			}
+		}
+		return nil
+	})
+	return updated, err
 }
 
 // FindingGroup is one task-level bucket in the global findings view. TaskID is

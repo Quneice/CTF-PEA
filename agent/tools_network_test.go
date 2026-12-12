@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -236,5 +237,68 @@ func TestInsertAssetsLinkFailureKeepsAsset(t *testing.T) {
 	var id int64
 	if err := d.QueryRow(`SELECT id FROM assets WHERE ip='10.9.4.10'`).Scan(&id); err != nil || id <= 0 {
 		t.Fatalf("asset lost: %v %d", err, id)
+	}
+}
+
+func TestNetworkToolsDualWriteOps(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	as := d.Assets()
+	task, err := d.CreateTask("network-dual-write", "ops mirror", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	assetID, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: "network-dual.example.test", TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(as, d.Companies())
+	ts.SetTaskID(task.ID)
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = as.DeleteByIDs([]int64{assetID})
+	})
+
+	pivotOut := callReadJSON(t, ts.registerPivot(), fmt.Sprintf(
+		`{"entry_asset_id":%d,"kind":"socks5","proxy_url":"socks5://127.0.0.1:1080","target_cidr":"10.251.0.0/24","evidence":"fixture"}`, assetID))
+	pivotID := jsonID(t, pivotOut)
+	var legacyPivots int
+	if err := d.QueryRow(`SELECT count(*) FROM pivots WHERE id=?1 AND task_id=?2`, pivotID, task.ID).Scan(&legacyPivots); err != nil {
+		t.Fatalf("legacy pivot: %v", err)
+	}
+	if legacyPivots != 1 {
+		t.Fatalf("legacy pivot rows = %d", legacyPivots)
+	}
+	var pathPivotID int64
+	var pathType, pathStatus string
+	if err := d.QueryRow(`
+SELECT pivot_id, path_type, status FROM asset_access_paths
+WHERE task_id=?1 AND pivot_id=?2`, task.ID, pivotID).Scan(&pathPivotID, &pathType, &pathStatus); err != nil {
+		t.Fatalf("dual-written access path: %v", err)
+	}
+	if pathPivotID != pivotID || pathType != "proxy" || pathStatus != "available" {
+		t.Fatalf("access path = pivot %d type %q status %q", pathPivotID, pathType, pathStatus)
+	}
+
+	accessOut := callReadJSON(t, ts.upsertHostAccess(), fmt.Sprintf(
+		`{"asset_id":%d,"kind":"ssh","privilege":"admin","username":"netuser","status":"active","evidence":"whoami=root"}`, assetID))
+	accessID := jsonID(t, accessOut)
+	var legacyAccess int
+	if err := d.QueryRow(`SELECT count(*) FROM host_access WHERE id=?1 AND task_id=?2`, accessID, task.ID).Scan(&legacyAccess); err != nil {
+		t.Fatalf("legacy host access: %v", err)
+	}
+	if legacyAccess != 1 {
+		t.Fatalf("legacy host_access rows = %d", legacyAccess)
+	}
+	var account, level, status string
+	if err := d.QueryRow(`
+SELECT account, privilege_level, status FROM asset_privileges
+WHERE task_id=?1 AND asset_id=?2 AND access_method='ssh'`, task.ID, assetID).
+		Scan(&account, &level, &status); err != nil {
+		t.Fatalf("dual-written privilege: %v", err)
+	}
+	if account != "netuser" || level != "admin" || status != "active" {
+		t.Fatalf("privilege = %q/%q/%q", account, level, status)
 	}
 }

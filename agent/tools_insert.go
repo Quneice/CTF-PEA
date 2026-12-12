@@ -9,12 +9,24 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Quneice/CTF-PEA/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Quneice/CTF-PEA/db"
 )
 
 // assetInterceptCandidates 提取一条待插入资产输入项的 域名/IP/URL 候选串，用于资产拦截匹配。
 // URL 的 host 会拆出归类，使「只带 URL」的服务/端点资产也能被 域名/IP 规则命中。
+// credentialAuthField returns the first non-empty string value among keys.
+func credentialAuthField(auth map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := auth[key].(string); ok {
+			if s := strings.TrimSpace(v); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
 func assetInterceptCandidates(item assetInputItem) (domains, ips, urls []string) {
 	add := func(dst *[]string, s string) {
 		if s = strings.TrimSpace(s); s != "" {
@@ -118,8 +130,31 @@ type assetInputItem struct {
 	Params []map[string]any `json:"params"`
 
 	// ---- 内网资产模型关联 ----
-	SegmentID  *int64 `json:"segment_id"`
-	ViaPivotID *int64 `json:"via_pivot_id"`
+	SegmentID       *int64 `json:"segment_id"`
+	ViaPivotID      *int64 `json:"via_pivot_id"`
+	NetworkPosition string `json:"network_position"` // external|internal|unknown
+}
+
+// assetInputPrivateHost reports whether any host identity of the item is a
+// private/loopback/link-local IP. AI-registered internal targets often omit a
+// segment id; this inference keeps them visible in the internal-network filter.
+func assetInputPrivateHost(item assetInputItem) bool {
+	hosts := []string{item.IP, item.ServiceIP, item.Domain}
+	if raw := strings.TrimSpace(item.URL); raw != "" {
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		if u, err := url.Parse(raw); err == nil {
+			hosts = append(hosts, u.Hostname())
+		}
+	}
+	for _, h := range hosts {
+		ip := net.ParseIP(strings.TrimSpace(h))
+		if ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+			return true
+		}
+	}
+	return false
 }
 
 // insertAssets is the unified insert_assets agent tool.
@@ -204,6 +239,11 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					// 内网资产模型关联（可选）
 					"segment_id":   idp("所属网络分段 id（可选；由 register_network_segment 返回）"),
 					"via_pivot_id": idp("经哪个跳板发现/访问（可选；由 register_pivot 返回）"),
+					"network_position": map[string]any{
+						"type":        "string",
+						"enum":        []string{"external", "internal", "unknown"},
+						"description": "网络位置（可选）：内网目标填 internal，外网/边界填 external；省略时由 segment_id 的 layer、via_pivot_id 或私网 IP 自动推断",
+					},
 				}, "type"),
 			},
 		}, "assets"),
@@ -344,6 +384,44 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					errs = append(errs, errEntry{Index: i, Error: err.Error()})
 					continue
 				}
+				// auth 双写：旧结构原样保留在 assets.auth，同时进入凭据库供后续
+				// 测试复用（明文，按产品要求）。
+				for _, auth := range item.Auth {
+					credDomain := strings.TrimSpace(item.Domain)
+					if credDomain == "" {
+						credDomain = strings.TrimSpace(item.IP)
+					}
+					if credDomain == "" && item.URL != "" {
+						if u, parseErr := url.Parse(item.URL); parseErr == nil {
+							credDomain = u.Hostname()
+						}
+					}
+					rawAuth, _ := json.Marshal(auth)
+					credType := credentialAuthField(auth, "type")
+					if credType == "" {
+						credType = "password"
+					}
+					account := credentialAuthField(auth, "username", "user", "account", "login")
+					secret := credentialAuthField(auth, "password", "secret", "token")
+					if account == "" && secret == "" {
+						continue
+					}
+					if _, credErr := t.as.UpsertAssetCredential(db.AssetCredentialInput{
+						FirstTaskID:    taskID,
+						CredentialType: credType,
+						Account:        account,
+						Domain:         credDomain,
+						SecretValue:    secret,
+						SecretExtra:    string(rawAuth),
+						TargetAssetID:  id,
+						SourceAssetID:  id,
+						Source:         "insert_assets",
+						Status:         "unknown",
+						Notes:          "insert_assets auth",
+					}); credErr != nil {
+						errs = append(errs, errEntry{Index: i, Error: "资产已保存，凭据未保存：" + credErr.Error()})
+					}
+				}
 				if intelligenceEnabled() && typ == "service" && taskID > 0 {
 					for _, auth := range item.Auth {
 						raw, _ := json.Marshal(auth)
@@ -358,6 +436,17 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				if item.SegmentID != nil || item.ViaPivotID != nil {
 					if err := t.as.Network().SetAssetNetwork(id, item.SegmentID, item.ViaPivotID); err != nil {
 						errs = append(errs, errEntry{Index: i, Error: "资产已保存，网络关联回写失败：" + err.Error()})
+					}
+				}
+				// 显式位置优先;没有 segment/pivot 时用私网 IP 兜底,避免 AI 未填
+				// 关联字段的内网资产停留在 network_position=unknown。
+				position := strings.TrimSpace(item.NetworkPosition)
+				if position == "" && item.SegmentID == nil && item.ViaPivotID == nil && assetInputPrivateHost(item) {
+					position = "internal"
+				}
+				if position != "" {
+					if err := t.as.Network().SetAssetNetworkPosition(id, position); err != nil {
+						errs = append(errs, errEntry{Index: i, Error: "资产已保存，网络位置回写失败：" + err.Error()})
 					}
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})
@@ -557,6 +646,7 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 			"DSL：field=value 模糊(ILIKE) | field==value 精确 | field!=value 排除 | 数字字段支持 > >= < <= | 裸词=全文模糊；AND/OR 组合(AND 优先级高)，可用括号分组。资产类型用独立 type 参数，不写进 DSL。\n"+
 			"未传 id/ids 时 dsl 必须非空（不允许无条件全量查询）。\n"+
 			"可用字段：domain(根/子/服务域名)、root_domain、ip、url、page_title、icp、service_name、app_name、method(如 GET/POST)、service_type(http|other)、record_type(如 A/CNAME)、technology(数组，=模糊 ==精确)、port/status_code/company_id(整数)。\n"+
+			"资产状态字段：detail_kind、online_status、activity_level、activity_score(数值)、network_position、category_id、access_path_status、has_privilege/has_foothold(布尔)；返回的每个资产含 online_status/activity_level/activity_score/network_position/privilege_count/foothold_count/access_path_count 等状态与权限计数。\n"+
 			"示例：status_code>=400 AND technology=shiro ；(port==80 OR port==443) AND technology=nginx",
 		obj(map[string]any{
 			"dsl":    str(`DSL 查询表达式（语法/字段见工具描述）。未传 id/ids 时必须非空。`),
@@ -684,6 +774,16 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// 各阶段（见 toolcatalog.go 的阶段矩阵），这里给出完整集合供绑定与 seed。
 		t.registerNetworkSegment(), t.registerPivot(), t.closePivot(),
 		t.upsertHostAccess(), t.listNetworkMap(), t.linkNetworkPath(),
+		// 资产模型 v2 只读视图：360、状态、分类、路径、凭据、权限、据点、时间线、情报。
+		t.getAsset360Tool(), t.listAssetStatusTool(), t.listStatusEventsTool(),
+		t.listAssetCategoriesTool(), t.listAccessPathsTool(), t.listAccessPathEventsTool(),
+		t.listAssetCredentialsTool(), t.listAssetPrivilegesTool(), t.listAssetFootholdsTool(),
+		t.listAttackStepsTool(), t.listAssetIntelTool(),
+		// 资产模型 v2 写回：状态、分类、DNS、路径、凭据、权限、据点、时间线、情报、关系。
+		t.upsertAssetStatusTool(), t.setAssetCategoryTool(), t.recordDNSRecordTool(),
+		t.recordAccessPathTool(), t.updateAccessPathStatusTool(), t.recordAssetCredentialTool(),
+		t.recordCredentialUsageTool(), t.upsertAssetPrivilegeTool(), t.upsertAssetFootholdTool(),
+		t.recordAttackStepTool(), t.recordAssetIntelTool(), t.linkAssetRelationTool(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}

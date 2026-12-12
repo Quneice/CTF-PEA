@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -66,7 +67,7 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 		"register_pivot",
 		"登记一条已建立的隧道/跳板/反向代理：入口主机、类型（socks5/http/port_forward/reverse_http/tunnel）、proxy_url、目标网段/分段、证据。后续阶段用 list_network_map 发现并复用。若只给 target_cidr，会自动登记一个 internal 分段。",
 		obj(map[string]any{
-			"entry_asset_id":    idp("被攻陷的入口主机资产 id（可选）"),
+			"entry_asset_id":    idp("被攻陷的入口主机资产 id（强烈建议填写：资产树会把目标内网作为下拉挂在该入口资产下）"),
 			"kind":              map[string]any{"type": "string", "enum": []string{"socks5", "http", "port_forward", "reverse_http", "tunnel"}, "description": "跳板类型（必填）"},
 			"listen_host":       str("操作侧监听地址"),
 			"listen_port":       intp("操作侧监听端口"),
@@ -147,6 +148,30 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 					warnings = append(warnings, "登记跳板→目标段路径失败: "+err.Error())
 				}
 			}
+			// Normalized access path (dual-write): failure is a warning, never a
+			// rollback of the legacy pivot.
+			entryAssetID := int64(0)
+			if a.EntryAssetID != nil {
+				entryAssetID = *a.EntryAssetID
+			}
+			notes := ""
+			if a.TargetCIDR != "" {
+				notes = "pivot target cidr=" + a.TargetCIDR
+			}
+			if targetSegmentID != nil {
+				if notes != "" {
+					notes += "; "
+				}
+				notes += fmt.Sprintf("target_segment_id=%d", *targetSegmentID)
+			}
+			if _, err := t.as.UpsertAssetAccessPath(db.AssetAccessPathInput{
+				TaskID: t.taskID, Name: fmt.Sprintf("pivot-%d", id),
+				PathType: pivotPathType(a.Kind), Direction: "external_to_internal",
+				EntryAssetID: entryAssetID, Status: "available", Availability: "available",
+				PivotID: id, Evidence: a.Evidence, Notes: notes,
+			}); err != nil {
+				warnings = append(warnings, "双写访问路径失败: "+err.Error())
+			}
 			out := map[string]any{"id": id, "status": "active"}
 			if targetSegmentID != nil {
 				out["target_segment_id"] = *targetSegmentID
@@ -157,6 +182,18 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 			return jsonResult(out)
 		}),
 	)
+}
+
+// pivotPathType maps the legacy pivot kind onto the access-path enum.
+func pivotPathType(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "socks5", "http":
+		return "proxy"
+	case "port_forward", "reverse_http", "tunnel":
+		return "tunnel"
+	default:
+		return "other"
+	}
 }
 
 func (t *ToolSet) closePivot() actool.CoreTool {
@@ -230,7 +267,38 @@ func (t *ToolSet) upsertHostAccess() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return jsonResult(map[string]any{"id": id})
+			// Normalized privilege (dual-write). A failure only adds a warning.
+			warnings := []string{}
+			status := "active"
+			switch a.Status {
+			case "lost":
+				status = "expired"
+			case "closed":
+				status = "revoked"
+			}
+			level := a.Privilege
+			if level == "" {
+				level = "user"
+			}
+			evidence, _ := json.Marshal(map[string]any{
+				"text": a.Evidence, "host_access_id": id,
+			})
+			notes := fmt.Sprintf("host_access #%d", id)
+			if a.CredentialRef != "" {
+				notes += "; credential_ref=" + a.CredentialRef
+			}
+			if _, err := t.as.UpsertAssetPrivilege(db.AssetPrivilegeInput{
+				TaskID: t.taskID, AssetID: a.AssetID, Account: a.Username,
+				PrivilegeLevel: level, AccessMethod: a.Kind, Status: status,
+				Evidence: string(evidence), Notes: notes,
+			}); err != nil {
+				warnings = append(warnings, "双写权限失败: "+err.Error())
+			}
+			out := map[string]any{"id": id}
+			if len(warnings) > 0 {
+				out["warnings"] = warnings
+			}
+			return jsonResult(out)
 		}),
 	)
 }

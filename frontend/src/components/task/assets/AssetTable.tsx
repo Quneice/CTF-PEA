@@ -50,6 +50,23 @@ function SourceCell({ asset }: { asset: Asset }) {
   );
 }
 
+/** 运营列:在线/活跃度/内外网 + 权限/据点/路径计数(紧凑展示)。 */
+function OpsCell({ asset }: { asset: Asset }) {
+  const bits: string[] = [];
+  if (asset.onlineStatus) bits.push(asset.onlineStatus);
+  if (asset.activityLevel) bits.push(asset.activityLevel);
+  if (asset.networkPosition && asset.networkPosition !== "unknown") bits.push(asset.networkPosition);
+  if (asset.privilegeCount) bits.push(`P${asset.privilegeCount}`);
+  if (asset.footholdCount) bits.push(`F${asset.footholdCount}`);
+  if (asset.accessPathCount) bits.push(`A${asset.accessPathCount}`);
+  if (bits.length === 0) return <Cell>{DASH}</Cell>;
+  return (
+    <Cell>
+      <span className="whitespace-nowrap text-[10px] text-slate-500 dark:text-slate-400">{bits.join(" · ")}</span>
+    </Cell>
+  );
+}
+
 const METHOD_COLOR: Record<string, string> = {
   DELETE: 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400',
   GET: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400',
@@ -125,11 +142,12 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
   switch (kind) {
     case 'root_domain':
       return {
-        head: ['域名', 'ICP', '来源', ''],
+        head: ['域名', 'ICP', '运营', '来源', ''],
         row: (a) => (
           <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
             <Cell mono>{a.domain || DASH}</Cell>
             <Cell>{a.icp || DASH}</Cell>
+            <OpsCell asset={a} />
             <Cell>
               <SourceCell asset={a} />
             </Cell>
@@ -139,7 +157,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
       };
     case 'ip':
       return {
-        head: ['IP', 'C 段', '绑定域名', '开放端口', '来源', ''],
+        head: ['IP', 'C 段', '绑定域名', '开放端口', '运营', '来源', ''],
         row: (a) => (
           <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
             <Cell mono>{a.ip || DASH}</Cell>
@@ -150,6 +168,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell>
               <Chips items={(a.openPorts ?? []).map((p) => (p.service ? `${p.port}/${p.service}` : String(p.port)))} mono />
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
               <SourceCell asset={a} />
             </Cell>
@@ -159,7 +178,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
       };
     case 'subdomain':
       return {
-        head: ['子域名', '根域名', '记录类型', '记录值', '来源', ''],
+        head: ['子域名', '根域名', '记录类型', '记录值', '运营', '来源', ''],
         row: (a) => (
           <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
             <Cell mono>{a.domain || DASH}</Cell>
@@ -168,6 +187,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell mono title={Array.isArray(a.recordValue) ? a.recordValue.join(', ') : a.recordValue} truncateClass="max-w-xs truncate">
               {(Array.isArray(a.recordValue) ? a.recordValue.join(', ') : a.recordValue) || DASH}
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
               <SourceCell asset={a} />
             </Cell>
@@ -177,7 +197,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
       };
     case 'app':
       return {
-        head: ['应用', 'URL', '分类', '页面标题', '技术', '来源', ''],
+        head: ['应用', 'URL', '分类', '页面标题', '技术', '运营', '来源', ''],
         row: (a) => (
           <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
             <Cell truncateClass="max-w-48 truncate">{a.appName || DASH}</Cell>
@@ -189,6 +209,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell>
               <Chips items={a.technologies ?? []} />
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
               <SourceCell asset={a} />
             </Cell>
@@ -198,7 +219,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
       };
     case 'service':
       return {
-        head: ['地址', '域名', 'IP', '端口', '状态码', '页面标题', '大小', '技术', '来源', ''],
+        head: ['地址', '域名', 'IP', '端口', '状态码', '页面标题', '大小', '技术', '运营', '来源', ''],
         row: (a) => {
           const isHttp = a.serviceType === 'http';
           const address = isHttp ? a.url || '' : a.serviceName || [a.ip || a.domain, a.port].filter(Boolean).join(':');
@@ -224,6 +245,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
               <Cell>
                 <Chips items={a.technologies ?? []} />
               </Cell>
+              <OpsCell asset={a} />
               <Cell>
                 <SourceCell asset={a} />
               </Cell>
@@ -234,7 +256,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
       };
     case 'endpoint':
       return {
-        head: ['方法', 'URL', '参数', '来源', ''],
+        head: ['方法', 'URL', '参数', '运营', '来源', ''],
         row: (a) => (
           <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
             <Cell>
@@ -253,6 +275,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
                 mono
               />
             </Cell>
+            <OpsCell asset={a} />
             <Cell>
               <SourceCell asset={a} />
             </Cell>

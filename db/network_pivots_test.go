@@ -184,4 +184,101 @@ func TestSetAssetNetwork(t *testing.T) {
 	if assets[0].ViaPivotID == nil || *assets[0].ViaPivotID != pivotID {
 		t.Fatalf("pivot link = %+v", assets)
 	}
+	// 内网分段 → network_position 自动归一为 internal,资产页内网筛选/拓扑才看得到。
+	if assets[0].NetworkPosition != "internal" {
+		t.Fatalf("network_position = %q, want internal", assets[0].NetworkPosition)
+	}
+
+	// internet 分段 → external;只有跳板时 → internal。
+	extID := mustIPAsset(t, d, task.ID, "203.0.113.9")
+	extSeg, err := n.UpsertSegment(SegmentReq{CIDR: "203.0.113.0/24", Layer: "internet", SourceTaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.SetAssetNetwork(extID, &extSeg, nil); err != nil {
+		t.Fatal(err)
+	}
+	extAssets, _ := d.Assets().GetByIDs([]int64{extID})
+	if len(extAssets) != 1 || extAssets[0].NetworkPosition != "external" {
+		t.Fatalf("internet segment position = %+v", extAssets)
+	}
+
+	pivotOnlyID := mustIPAsset(t, d, task.ID, "10.0.0.12")
+	if err := n.SetAssetNetwork(pivotOnlyID, nil, &pivotID); err != nil {
+		t.Fatal(err)
+	}
+	pivotAssets, _ := d.Assets().GetByIDs([]int64{pivotOnlyID})
+	if len(pivotAssets) != 1 || pivotAssets[0].NetworkPosition != "internal" {
+		t.Fatalf("pivot-only position = %+v", pivotAssets)
+	}
+
+	if err := n.SetAssetNetworkPosition(pivotOnlyID, "bogus"); err == nil {
+		t.Fatal("invalid network_position accepted")
+	}
+	if err := n.SetAssetNetworkPosition(pivotOnlyID, "external"); err != nil {
+		t.Fatal(err)
+	}
+	pivotAssets, _ = d.Assets().GetByIDs([]int64{pivotOnlyID})
+	if len(pivotAssets) != 1 || pivotAssets[0].NetworkPosition != "external" {
+		t.Fatalf("explicit position = %+v", pivotAssets)
+	}
+}
+
+func TestNormalizeAssetNetworkPositions(t *testing.T) {
+	d := openNetworkTestDB(t)
+	task := mustTask(t, d, "normalize positions")
+	n := d.Assets().Network()
+	intSeg, err := n.UpsertSegment(SegmentReq{CIDR: "10.80.0.0/16", Layer: "internal", SourceTaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extSeg, err := n.UpsertSegment(SegmentReq{CIDR: "198.51.100.0/24", Layer: "internet", SourceTaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pivotID, err := n.CreatePivot(PivotReq{TaskID: task.ID, Kind: "socks5", TargetCIDR: "10.80.0.0/16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intID := mustIPAsset(t, d, task.ID, "10.80.0.1")
+	extID := mustIPAsset(t, d, task.ID, "198.51.100.7")
+	pivID := mustIPAsset(t, d, task.ID, "10.80.0.2")
+	for id, seg := range map[int64]*int64{intID: &intSeg, extID: &extSeg} {
+		if err := n.SetAssetNetwork(id, seg, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := n.SetAssetNetwork(pivID, nil, &pivotID); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟历史 bad 数据:关联已写但投影仍是 unknown。
+	if _, err := d.Exec(`UPDATE assets SET network_position='unknown' WHERE id IN (?1,?2,?3)`, intID, extID, pivID); err != nil {
+		t.Fatal(err)
+	}
+	// 手工显式值不应被覆盖。
+	manualID := mustIPAsset(t, d, task.ID, "10.80.0.3")
+	if err := n.SetAssetNetwork(manualID, &intSeg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET network_position='external' WHERE id=?1`, manualID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.NormalizeAssetNetworkPositions(); err != nil {
+		t.Fatal(err)
+	}
+	assets, err := d.Assets().GetByIDs([]int64{intID, extID, pivID, manualID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := map[int64]string{}
+	for _, a := range assets {
+		pos[a.ID] = a.NetworkPosition
+	}
+	if pos[intID] != "internal" || pos[pivID] != "internal" || pos[extID] != "external" {
+		t.Fatalf("normalized positions = %#v", pos)
+	}
+	if pos[manualID] != "external" {
+		t.Fatalf("manual position overwritten: %q", pos[manualID])
+	}
 }

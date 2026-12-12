@@ -6,9 +6,15 @@ import { FINDING_STATUSES } from '@/stores/findingDto';
 export default function FindingsFilter({
   severity,
   status,
+  vulnclass,
+  vulnclasses,
+  company,
+  companies,
   query,
   onSeverity,
   onStatus,
+  onVulnclass,
+  onCompany,
   onQuery,
   onSearch,
   dateFrom,
@@ -17,9 +23,18 @@ export default function FindingsFilter({
 }: {
   severity: string;
   status: string;
+  /** 漏洞类型 / PoC 类别精确筛选 */
+  vulnclass?: string;
+  /** 可选类别(来自 stats.vulnclasses) */
+  vulnclasses?: string[];
+  /** 按漏洞关联资产所属公司筛选(0 = 全部) */
+  company?: number;
+  companies?: Array<{ id: number; name: string }>;
   query: string;
   onSeverity: (v: string) => void;
   onStatus: (v: string) => void;
+  onVulnclass?: (v: string) => void;
+  onCompany?: (v: number) => void;
   onQuery: (v: string) => void;
   onSearch: () => void;
   /** 日期筛选(RFC3339;缺省不渲染,保留 Phase 1 行为) */
@@ -58,6 +73,48 @@ export default function FindingsFilter({
           </option>
         ))}
       </select>
+      {onVulnclass && (
+        <select
+          aria-label="漏洞类型"
+          value={vulnclass ?? ''}
+          onChange={(e) => {
+            onVulnclass(e.target.value);
+            onSearch();
+          }}
+          className="input max-w-44"
+        >
+          <option value="">全部类型 / PoC</option>
+          {(vulnclasses ?? []).map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+          {vulnclass && !(vulnclasses ?? []).includes(vulnclass) && (
+            <option value={vulnclass}>{vulnclass}</option>
+          )}
+        </select>
+      )}
+      {onCompany && (
+        <select
+          aria-label="所属公司"
+          value={company && company > 0 ? String(company) : ''}
+          onChange={(e) => {
+            onCompany(Number(e.target.value) || 0);
+            onSearch();
+          }}
+          className="input max-w-40"
+        >
+          <option value="">全部公司</option>
+          {(companies ?? []).map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+          {company != null && company > 0 && !(companies ?? []).some((c) => c.id === company) && (
+            <option value={company}>#{company}(公司未加载)</option>
+          )}
+        </select>
+      )}
       {onDateRange && (
         <FindingDateFilter
           from={dateFrom ?? ''}

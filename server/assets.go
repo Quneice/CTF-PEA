@@ -316,6 +316,55 @@ const (
 	maxAssetPageSize     = 200
 )
 
+// assetListFilterDSL folds the new asset-library filters into the DSL so the
+// existing QueryDSL/CountDSL path keeps serving list queries.
+func assetListFilterDSL(r *http.Request) (string, error) {
+	q := r.URL.Query()
+	safeToken := func(v string) bool {
+		if v == "" {
+			return false
+		}
+		for i := 0; i < len(v); i++ {
+			c := v[i]
+			if !(c == '_' || c == '-' || c == '.' ||
+				(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+				return false
+			}
+		}
+		return true
+	}
+	parts := []string{}
+	for _, field := range []string{"online_status", "activity_level", "network_position", "access_path_status"} {
+		v := strings.TrimSpace(q.Get(field))
+		if v == "" {
+			continue
+		}
+		if !safeToken(v) {
+			return "", fmt.Errorf("%s 参数含非法字符: %q", field, v)
+		}
+		parts = append(parts, field+"=="+v)
+	}
+	if v := strings.TrimSpace(q.Get("category_id")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			return "", fmt.Errorf("category_id 需要正整数")
+		}
+		parts = append(parts, fmt.Sprintf("category_id==%d", n))
+	}
+	for _, field := range []string{"has_privilege", "has_foothold"} {
+		v := strings.TrimSpace(q.Get(field))
+		if v == "" {
+			continue
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return "", fmt.Errorf("%s 需要布尔值", field)
+		}
+		parts = append(parts, fmt.Sprintf("%s==%t", field, b))
+	}
+	return strings.Join(parts, " AND "), nil
+}
+
 func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	as := s.assetStore()
 	if as == nil {
@@ -341,7 +390,20 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	// beyond the last row can return an empty page without an expensive scan.
 	total := 0
 
-	if dsl := q.Get("dsl"); dsl != "" {
+	dsl := strings.TrimSpace(q.Get("dsl"))
+	filter, filterErr := assetListFilterDSL(r)
+	if filterErr != nil {
+		writeErr(w, http.StatusBadRequest, filterErr.Error())
+		return
+	}
+	if filter != "" {
+		if dsl == "" {
+			dsl = filter
+		} else {
+			dsl = "(" + dsl + ") AND " + filter
+		}
+	}
+	if dsl != "" {
 		if err := db.ValidateDSL(dsl); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return

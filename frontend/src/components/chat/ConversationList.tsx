@@ -226,6 +226,14 @@ export default function ConversationList({ onSelect }: ConversationListProps) {
                   <span className="shrink-0">·</span>
                 </>
               )}
+              {c.taskId != null && (
+                <span
+                  className="shrink-0 rounded bg-sky-100 px-1 text-[10px] text-sky-700 dark:bg-sky-900/50 dark:text-sky-300"
+                  title={`绑定任务 #${c.taskId}`}
+                >
+                  任务 #{c.taskId}
+                </span>
+              )}
               <span className="shrink-0">{convDate(c.createdAt)}</span>
               <span className="shrink-0 opacity-60">#{c.id}</span>
             </span>

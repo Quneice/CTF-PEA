@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -161,6 +162,68 @@ func TestAssetProbeJobEndpoint(t *testing.T) {
 	}
 }
 
+func TestAssetProbeDSLScopeOnlyProbesMatches(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	s.ctx = context.Background()
+	as := d.Assets()
+	aliveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer aliveSrv.Close()
+	matchedID, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: aliveSrv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/assets/probe", s.startAssetProbe)
+	mux.HandleFunc("GET /api/assets/probe", s.getAssetProbe)
+	body, _ := json.Marshal(map[string]any{"type": "service", "dsl": "id==" + strconv.FormatInt(matchedID, 10)})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/assets/probe", bytes.NewReader(body)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var final assetProbeSnapshot
+	for time.Now().Before(deadline) {
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/probe", nil))
+		var got struct {
+			Job assetProbeSnapshot `json:"job"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		final = got.Job
+		if final.State != "running" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if final.State != "done" || final.Total != 1 || final.Done != 1 || final.Alive != 1 {
+		t.Fatalf("final job = %+v", final)
+	}
+	assets, err := as.GetByIDs([]int64{matchedID, otherID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := map[int64]string{}
+	for _, a := range assets {
+		status[a.ID] = a.AssetStatus
+	}
+	if status[matchedID] != "alive" {
+		t.Fatalf("matched asset status = %q, want alive", status[matchedID])
+	}
+	if status[otherID] != "" {
+		t.Fatalf("out-of-scope asset was probed: status = %q", status[otherID])
+	}
+}
+
 func TestProbeSourceHasNoCap(t *testing.T) {
 	s, d, _ := newPhaseSeedServer(t)
 	_ = s
@@ -195,5 +258,70 @@ func TestProbeSourceHasNoCap(t *testing.T) {
 	}
 	if next, done = src.nextOffset(2000, 0); next != 3000 || !done {
 		t.Fatalf("nextOffset(2000,0) = %d,%v", next, done)
+	}
+}
+
+func TestAssetProbeWritesStatus(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	s.ctx = context.Background()
+	as := d.Assets()
+
+	id, err := as.UpsertIP(db.UpsertIPReq{IP: "10.99.0.7"})
+	if err != nil {
+		t.Fatalf("upsert ip: %v", err)
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	if err := as.RecordAssetProbe(id, db.AssetProbeInfo{
+		Status: "alive", Target: "10.99.0.7:22", Method: "tcp", LatencyMS: 7, At: at,
+	}); err != nil {
+		t.Fatalf("record alive probe: %v", err)
+	}
+
+	var online string
+	if err := d.QueryRow(`SELECT online_status FROM asset_status WHERE asset_id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load asset_status: %v", err)
+	}
+	if online != "online" {
+		t.Fatalf("asset_status.online_status = %q, want online", online)
+	}
+	if err := d.QueryRow(`SELECT online_status FROM assets WHERE id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load projection: %v", err)
+	}
+	if online != "online" {
+		t.Fatalf("assets.online_status = %q, want online", online)
+	}
+	var events int
+	if err := d.QueryRow(`SELECT count(*) FROM asset_status_events WHERE asset_id = ?1 AND event_type = 'status_changed'`, id).Scan(&events); err != nil {
+		t.Fatalf("count status events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("status events = %d, want 1", events)
+	}
+
+	if err := as.RecordAssetProbe(id, db.AssetProbeInfo{
+		Status: "offline", Target: "10.99.0.7:22", Method: "tcp", Error: "connection refused", At: at,
+	}); err != nil {
+		t.Fatalf("record offline probe: %v", err)
+	}
+	if err := d.QueryRow(`SELECT online_status FROM asset_status WHERE asset_id = ?1`, id).Scan(&online); err != nil {
+		t.Fatalf("load offline status: %v", err)
+	}
+	if online != "offline" {
+		t.Fatalf("asset_status.online_status after offline probe = %q", online)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM asset_status_events WHERE asset_id = ?1 AND event_type = 'status_changed'`, id).Scan(&events); err != nil {
+		t.Fatalf("count status events after offline: %v", err)
+	}
+	if events != 2 {
+		t.Fatalf("status events after offline = %d, want 2", events)
+	}
+
+	// The legacy probe payload stays in extra.probe for existing consumers.
+	var extra string
+	if err := d.QueryRow(`SELECT COALESCE(CAST(extra AS TEXT),'') FROM assets WHERE id = ?1`, id).Scan(&extra); err != nil {
+		t.Fatalf("load extra: %v", err)
+	}
+	if !bytes.Contains([]byte(extra), []byte(`"probe"`)) {
+		t.Fatalf("extra.probe was not preserved: %s", extra)
 	}
 }

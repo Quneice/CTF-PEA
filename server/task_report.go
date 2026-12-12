@@ -107,6 +107,11 @@ func (s *Server) generateTaskReport(taskID int64) error {
 		GeneratedAt:  time.Now(),
 	}
 	md := report.TaskReportMarkdown(input)
+	if timeline, err := s.buildAttackTimelineMarkdown(taskID); err != nil {
+		log.Printf("[report] task %d 攻击时间线生成失败: %v", taskID, err)
+	} else if timeline != "" {
+		md += timeline
+	}
 	return m.pg.UpsertTaskReport(taskID, "done", md, generator, "")
 }
 

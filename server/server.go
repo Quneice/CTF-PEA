@@ -87,6 +87,10 @@ type Server struct {
 	probeMu  sync.Mutex
 	probeJob *assetProbeJob
 
+	// assetOpsCache keeps each task's <asset-ops-context> block byte-stable for
+	// the session (mirrors the recon-context cache contract).
+	assetOpsCache sync.Map // taskID -> string
+
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
@@ -222,6 +226,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.wireTaskReportHooks()
 	// 侦察工作台情报 → 任务提示词 recon-context 注入（见 recon_context.go）。
 	agent.ReconContextProvider = s.reconContextBlock
+	// 资产状态/分类/路径/权限 → 任务提示词 asset-ops-context 注入（见 asset_ops_context.go）。
+	agent.AssetOpsContextProvider = s.assetOpsContextBlock
+	// 资产模型 v2 回填：后台可恢复执行，不阻塞启动（见 asset_model_backfill.go）。
+	s.startAssetModelBackfills()
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
@@ -309,6 +317,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
+		s.ensureInternalAssetToolSchema() // 老库 insert_assets schema 补 network_position
+		// 绑定任务的对话使用该任务真实的 ExplorationStore,任务域工具不再因
+		// task-less 注册表而报“需要任务上下文”。
+		agent.TaskRunTools = s.chatTaskTools
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		s.seedNdayTools()          // Nday 检索/运行工具 seed + 默认绑定 worker/planner/pentest/auto
@@ -317,6 +329,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedPhaseAgents(); err != nil {
 			log.Printf("[phase] 阶段 agent 播种失败: %v", err)
 		}
+		s.seedInternalAssetToolBindings()
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -950,6 +963,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
 	mux.HandleFunc("DELETE /api/tasks/{id}/assets/{assetID}", s.detachTaskAsset)
 	mux.HandleFunc("GET /api/tasks/{id}/intent-assets", s.taskIntentAssets)
+	mux.HandleFunc("GET /api/tasks/{id}/asset-context", s.getTaskAssetContext)
+	mux.HandleFunc("PATCH /api/tasks/{id}/asset-context", s.patchTaskAssetContext)
 
 	// 工作空间文件管理器（针对 workDir）
 	mux.HandleFunc("GET /api/tasks/{id}/files", s.taskFilesList)
@@ -995,6 +1010,26 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
 	mux.HandleFunc("GET /api/assets/tree", s.assetTree)
 	mux.HandleFunc("GET /api/assets/{id}", s.getAsset)
+	mux.HandleFunc("POST /api/assets/auto-classify", s.startAssetAutoClassify)
+	mux.HandleFunc("GET /api/assets/{id}/360", s.getAsset360)
+	mux.HandleFunc("GET /api/assets/{id}/status", s.getAssetStatus)
+	mux.HandleFunc("PUT /api/assets/{id}/status", s.putAssetStatus)
+	mux.HandleFunc("PATCH /api/assets/{id}/status", s.putAssetStatus)
+	mux.HandleFunc("GET /api/assets/{id}/status/events", s.listAssetStatusEvents)
+	mux.HandleFunc("GET /api/assets/{id}/categories", s.listAssetCategoriesForAsset)
+	mux.HandleFunc("POST /api/assets/{id}/categories", s.setAssetCategoriesForAsset)
+	mux.HandleFunc("DELETE /api/assets/{id}/categories", s.clearAssetCategoriesForAsset)
+	mux.HandleFunc("GET /api/assets/{id}/dns", s.listAssetDNS)
+	mux.HandleFunc("GET /api/assets/{id}/tls", s.listAssetTLS)
+	mux.HandleFunc("GET /api/asset-categories", s.listAssetCategories)
+	mux.HandleFunc("POST /api/asset-categories", s.createAssetCategory)
+	mux.HandleFunc("GET /api/access-paths", s.listAccessPaths)
+	mux.HandleFunc("PATCH /api/access-paths/{id}/status", s.updateAccessPathStatus)
+	mux.HandleFunc("GET /api/asset-credentials", s.listAssetCredentials)
+	mux.HandleFunc("POST /api/asset-credentials/{id}/usages", s.recordCredentialUsage)
+	mux.HandleFunc("GET /api/asset-privileges", s.listAssetPrivileges)
+	mux.HandleFunc("GET /api/asset-footholds", s.listAssetFootholds)
+	mux.HandleFunc("GET /api/attack-steps", s.listAttackSteps)
 	mux.HandleFunc("GET /api/network/options", s.networkOptions)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
 	mux.HandleFunc("POST /api/assets/probe", s.startAssetProbe)
@@ -1046,6 +1081,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
+	mux.HandleFunc("GET /api/exploration/findings/ids", s.findingIDs)
+	mux.HandleFunc("PATCH /api/exploration/findings/batch", s.batchPatchFindings)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
@@ -1145,6 +1182,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/delete/batch", s.pgDeleteConversationsBatch)
 	mux.HandleFunc("PATCH /api/conversations/{id}", s.pgRenameConversation)
 	mux.HandleFunc("PATCH /api/conversations/{id}/profile", s.pgUpdateConversation)
+	mux.HandleFunc("PATCH /api/conversations/{id}/task", s.pgSetConversationTask)
 	mux.HandleFunc("DELETE /api/conversations/{id}", s.pgDeleteConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)

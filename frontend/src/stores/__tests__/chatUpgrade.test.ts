@@ -87,7 +87,7 @@ describe("会话列表与 CRUD(自由对话域)", () => {
         return Promise.resolve(
           jsonResponse(200, {
             conversations: [
-              conv(1, { pinned: true, running: true, title: "置顶对话" }),
+              conv(1, { pinned: true, running: true, title: "置顶对话", task_id: 12 }),
               conv(2, { agent_key: "recon" }),
             ],
           }),
@@ -99,8 +99,9 @@ describe("会话列表与 CRUD(自由对话域)", () => {
     const s = useChatStore.getState();
     expect(s.conversationsLoaded).toBe(true);
     expect(s.conversations).toHaveLength(2);
-    expect(s.conversations[0]).toMatchObject({ id: 1, agentKey: "auto", title: "置顶对话", pinned: true, running: true });
+    expect(s.conversations[0]).toMatchObject({ id: 1, agentKey: "auto", title: "置顶对话", pinned: true, running: true, taskId: 12 });
     expect(s.conversations[1]).toMatchObject({ id: 2, agentKey: "recon", running: false });
+    expect(s.conversations[1]?.taskId).toBeUndefined();
   });
 
   it("createConversation → POST /api/conversations {agent_key,title,llm_profile_id},插入列表", async () => {
@@ -108,7 +109,7 @@ describe("会话列表与 CRUD(自由对话域)", () => {
       const url = String(input);
       if (url.endsWith("/api/conversations")) {
         expect(init?.method).toBe("POST");
-        expect(JSON.parse(String(init?.body))).toEqual({ agent_key: "auto", title: "", llm_profile_id: null });
+        expect(JSON.parse(String(init?.body))).toEqual({ agent_key: "auto", title: "", llm_profile_id: null, task_id: null });
         return Promise.resolve(jsonResponse(200, conv(9, { title: "新对话" })));
       }
       return Promise.reject(new TypeError("unexpected " + url));
@@ -116,6 +117,37 @@ describe("会话列表与 CRUD(自由对话域)", () => {
     const created = await useChatStore.getState().createConversation("auto", "", null);
     expect(created?.id).toBe(9);
     expect(useChatStore.getState().conversations.map((c) => c.id)).toContain(9);
+  });
+
+  it("createConversation 绑定任务 → POST task_id,列表保留 taskId", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/conversations")) {
+        expect(JSON.parse(String(init?.body))).toEqual({ agent_key: "recon", title: "", llm_profile_id: null, task_id: 12 });
+        return Promise.resolve(jsonResponse(200, conv(10, { task_id: 12 })));
+      }
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
+    const created = await useChatStore.getState().createConversation("recon", "", null, 12);
+    expect(created?.taskId).toBe(12);
+    expect(useChatStore.getState().conversations.find((c) => c.id === 10)?.taskId).toBe(12);
+  });
+
+  it("setConversationTask → PATCH /api/conversations/{id}/task 并回写/解绑", async () => {
+    useChatStore.setState({ conversations: [conv(1) as never] });
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/conversations/1/task")) {
+        expect(init?.method).toBe("PATCH");
+        const body = JSON.parse(String(init?.body));
+        return Promise.resolve(jsonResponse(200, conv(1, { task_id: body.task_id })));
+      }
+      return Promise.reject(new TypeError("unexpected " + url));
+    });
+    expect(await useChatStore.getState().setConversationTask(1, 12)).toBe(true);
+    expect(useChatStore.getState().conversations[0]?.taskId).toBe(12);
+    expect(await useChatStore.getState().setConversationTask(1, null)).toBe(true);
+    expect(useChatStore.getState().conversations[0]?.taskId).toBeUndefined();
   });
 
   it("renameConversation → PATCH /api/conversations/{id} {title}", async () => {

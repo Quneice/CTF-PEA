@@ -38,6 +38,13 @@ type DeferredInfo struct {
 // until a user assigns a skill/MCP to the agent in the UI.
 var ToolAugment func(ctx context.Context, agentKey string) (extra []actool.CoreTool, def DeferredInfo, cleanup func())
 
+// TaskRunTools, if set, supplies domain tools bound to the run's task. It is how
+// a chat conversation linked to an exploration task gets a real per-task
+// ToolSet (with ExplorationStore) instead of the task-less server registry copy,
+// so record_fact / report_finding / graph reads work in that conversation.
+// Implementations must return nil when ctx carries no task (RunInfo.TaskID <= 0).
+var TaskRunTools func(ctx context.Context, agentKey string) (extra []actool.CoreTool, cleanup func())
+
 // AugmentTools returns base plus the agent's visible skill/MCP tools, the
 // DeferredInfo, and a cleanup func the caller must defer (closes MCP clients).
 // Built-in base tools are kept as-is — never filtered (内置工具留代码层，不做可见性过滤).
@@ -56,6 +63,19 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		}
 		if len(extra) > 0 {
 			out = append(append([]actool.CoreTool{}, base...), extra...)
+		}
+	}
+	if TaskRunTools != nil {
+		extra, cl := TaskRunTools(ctx, agentKey)
+		if cl != nil {
+			prev := cleanup
+			cleanup = func() {
+				cl()
+				prev()
+			}
+		}
+		if len(extra) > 0 {
+			out = append(append([]actool.CoreTool{}, out...), extra...)
 		}
 	}
 	// DB tools table has the final say on the built-in tools: drop the ones this
