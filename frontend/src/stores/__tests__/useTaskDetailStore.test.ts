@@ -33,7 +33,10 @@ describe("useTaskDetailStore findings 数据层", () => {
       }
       if (url.includes("/api/exploration/findings")) {
         return Promise.resolve(jsonResponse([
-          { id: "n1", finding_id: "11", name: "注入", severity: "high", status: "pending", vulnclass: "sqli", summary: "s", ts: "" },
+          {
+            id: "n1", finding_id: "11", name: "注入", severity: "high", status: "pending", vulnclass: "sqli", summary: "s", ts: "",
+            assets: [{ id: 6128, type: "service", label: "https://we-cheers.top", ip: "8.145.57.62", port: 443 }],
+          },
           { id: "n2", name: "节点态", severity: "low", status: "pending", vulnclass: "x", summary: "s", ts: "" },
           { id: "n3", finding_id: "13", inherited: true, name: "继承项", severity: "low", status: "pending", vulnclass: "x", summary: "s", ts: "" },
         ]));
@@ -48,6 +51,9 @@ describe("useTaskDetailStore findings 数据层", () => {
     expect(findings[0].inherited).toBe(false);
     expect(findings[1].findingId).toBe("");
     expect(findings[2].inherited).toBe(true);
+    expect(findings[0].assets).toEqual([
+      { id: "6128", type: "service", label: "https://we-cheers.top", ip: "8.145.57.62", port: 443 },
+    ]);
   });
 
   it("updateFindingStatus 就地更新对应行,其余行不变", () => {

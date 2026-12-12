@@ -40,6 +40,16 @@ describe("FindingsTable selection", () => {
   });
 });
 
+describe("FindingsTable asset linkage", () => {
+  it("shows linked asset IPs", () => {
+    const item = row("459", {
+      assets: [{ id: "6128", type: "service", label: "https://we-cheers.top", ip: "8.145.57.62", port: 443 }],
+    });
+    render(<FindingsTable items={[item]} />);
+    expect(screen.getByText("8.145.57.62:443")).toBeTruthy();
+  });
+});
+
 describe("FindingsBatchBar", () => {
   it("shows the scope and emits batch status/severity actions", () => {
     const onSelectAllFiltered = vi.fn();

@@ -9,13 +9,9 @@
 //     异步语义:reporter 落库后 finding.report 才有值,页面 2s 后重拉(上游同语义)。
 import { create } from "zustand";
 import { ApiError, api } from "../lib/api";
-import { num, strId } from "./findingDto";
+import { mapFindingAssets, num, strId, type FindingAssetVm, type RawFindingAsset } from "./findingDto";
 
-export interface FindingDetailAsset {
-  id: string;
-  type: string;
-  label: string;
-}
+export type FindingDetailAsset = FindingAssetVm;
 
 /** 详情页漏洞 VM(FindingDTO camel 化;比列表 FindingRow 多报告/证据版本/继承上下文)。 */
 export interface FindingDetailVm {
@@ -75,7 +71,7 @@ export interface RawFindingDetail {
   task_description?: string;
   source_task_id?: string | number;
   inherited?: boolean;
-  assets?: { id?: string | number; type?: string; label?: string }[];
+  assets?: RawFindingAsset[];
   ts?: string;
 }
 
@@ -104,7 +100,7 @@ export function mapFindingDetail(r: RawFindingDetail): FindingDetailVm {
     taskDescription: r.task_description ?? "",
     sourceTaskId: strId(r.source_task_id),
     inherited: r.inherited === true,
-    assets: (r.assets ?? []).map((a) => ({ id: strId(a.id), type: a.type ?? "", label: a.label ?? "" })),
+    assets: mapFindingAssets(r.assets),
     ts: r.ts ?? "",
   };
 }

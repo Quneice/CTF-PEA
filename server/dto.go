@@ -380,10 +380,14 @@ type FindingDTO struct {
 }
 
 // FindingAssetDTO is one asset a finding is anchored to, pre-labelled for display.
+// IP/Port make the finding→target mapping explicit even when Label prefers a
+// domain or URL (e.g. https://we-cheers.top still carries 8.145.57.62).
 type FindingAssetDTO struct {
 	ID    string `json:"id"`
 	Type  string `json:"type"`
 	Label string `json:"label"`
+	IP    string `json:"ip,omitempty"`
+	Port  int    `json:"port,omitempty"`
 }
 
 // assetLabel renders an asset's most identifying field for compact display.
@@ -488,7 +492,14 @@ func findingAssetDTOs(ids []int64, assets map[int64]*db.Asset) []FindingAssetDTO
 	var out []FindingAssetDTO
 	for _, aid := range ids {
 		if a := assets[aid]; a != nil {
-			out = append(out, FindingAssetDTO{ID: i64s(a.ID), Type: a.Type, Label: assetLabel(a)})
+			port := 0
+			if a.Port != nil && *a.Port > 0 {
+				port = *a.Port
+			}
+			out = append(out, FindingAssetDTO{
+				ID: i64s(a.ID), Type: a.Type, Label: assetLabel(a),
+				IP: a.IP, Port: port,
+			})
 		}
 	}
 	return out

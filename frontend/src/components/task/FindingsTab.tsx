@@ -1,5 +1,5 @@
 import SeverityBadge from '@/components/finding/SeverityBadge';
-import { FINDING_STATUSES } from '@/stores/findingDto';
+import { FINDING_STATUSES, findingAssetHints } from '@/stores/findingDto';
 import { useFindingDetailStore } from '@/stores/useFindingDetailStore';
 import { useTaskDetailStore } from '@/stores/useTaskDetailStore';
 import { useToastStore } from '@/stores/useToastStore';
@@ -41,7 +41,9 @@ export default function FindingsTab() {
   }
   return (
     <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-      {findings.map((f) => (
+      {findings.map((f) => {
+        const assetHints = findingAssetHints(f.assets);
+        return (
         <li key={f.id} className="px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <span className="truncate text-sm font-medium">{f.name}</span>
@@ -73,12 +75,32 @@ export default function FindingsTab() {
             </div>
           </div>
           <p className="mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{f.summary}</p>
+          {assetHints.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1 text-xs">
+              <span className="text-slate-400">资产</span>
+              {assetHints.slice(0, 4).map((h) => (
+                <code
+                  key={h.value}
+                  title={h.title}
+                  className="max-w-48 truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                >
+                  {h.value}
+                </code>
+              ))}
+              {assetHints.length > 4 && (
+                <span className="text-slate-400" title={assetHints.slice(4).map((h) => h.value).join(", ")}>
+                  +{assetHints.length - 4}
+                </span>
+              )}
+            </div>
+          )}
           <p className="mt-1 text-xs text-slate-400">
             {f.vulnclass} · {STATUS_LABEL[f.status] ?? f.status}
             {currentSession > 0 && ` · 分段 #${currentSession}`}
           </p>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }

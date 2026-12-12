@@ -4,6 +4,7 @@
 // findings: GET /api/exploration/findings?task=<id>      → FindingDTO[](节点态)
 import { create } from "zustand";
 import { ApiError, api } from "../lib/api";
+import { mapFindingAssets, type FindingAssetVm, type RawFindingAsset } from "./findingDto";
 import type { FindingSeverity } from "./useTasksStore";
 
 export interface TaskOverview {
@@ -40,6 +41,8 @@ export interface TaskFinding {
   status: string;
   summary: string;
   ts: string;
+  /** 关联资产(含 IP/端口),任务发现页据此展示漏洞→目标对应关系。 */
+  assets?: FindingAssetVm[];
 }
 
 interface RawOverview {
@@ -68,6 +71,7 @@ interface RawFinding {
   status?: string;
   summary?: string;
   ts?: string;
+  assets?: RawFindingAsset[];
 }
 
 interface TaskDetailState {
@@ -122,6 +126,7 @@ function mapFinding(f: RawFinding): TaskFinding {
     status: f.status ?? "pending",
     summary: f.summary ?? "",
     ts: f.ts ?? "",
+    assets: mapFindingAssets(f.assets),
   };
 }
 

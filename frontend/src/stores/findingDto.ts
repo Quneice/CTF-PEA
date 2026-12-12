@@ -3,6 +3,45 @@
 // 契约来源:server/server.go 937-960 路由、server/findings_groups.go、server/finding_cases.go、
 // db/findings.go(FindingFilter/FindingStats/FindingGroup)、db/finding_assets.go(FindingAssetNode/Tree)。
 
+/** 漏洞关联资产(server FindingAssetDTO;列表/详情/任务发现页共用)。 */
+export interface FindingAssetVm {
+  id: string;
+  type: string;
+  label: string;
+  ip: string;
+  port: number;
+}
+
+export interface RawFindingAsset {
+  id?: string | number;
+  type?: string;
+  label?: string;
+  ip?: string;
+  port?: number;
+}
+
+export function mapFindingAssets(raw?: RawFindingAsset[]): FindingAssetVm[] {
+  return (raw ?? []).map((a) => ({
+    id: strId(a.id),
+    type: a.type ?? "",
+    label: a.label ?? "",
+    ip: a.ip ?? "",
+    port: num(a.port),
+  }));
+}
+
+/** 资产 → 目标提示:优先 IP:端口,没有 IP 时回退 label。去重保序。 */
+export function findingAssetHints(assets?: FindingAssetVm[]): { value: string; title: string }[] {
+  const out: { value: string; title: string }[] = [];
+  for (const a of assets ?? []) {
+    const ip = a.ip ? (a.port > 0 ? `${a.ip}:${a.port}` : a.ip) : "";
+    const value = ip || a.label;
+    if (!value || out.some((h) => h.value === value)) continue;
+    out.push({ value, title: `${a.type || "资产"} · ${a.label || value}` });
+  }
+  return out;
+}
+
 export interface FindingRow {
   id: string;
   findingId: string;
@@ -13,6 +52,8 @@ export interface FindingRow {
   summary: string;
   taskId: string;
   ts: string;
+  /** 关联资产(含 IP/端口),用于列表展示漏洞→目标对应关系。 */
+  assets?: FindingAssetVm[];
 }
 
 export interface RawFinding {
@@ -25,6 +66,7 @@ export interface RawFinding {
   summary?: string;
   task_id?: string;
   ts?: string;
+  assets?: RawFindingAsset[];
 }
 
 export function mapFinding(f: RawFinding): FindingRow {
@@ -38,6 +80,7 @@ export function mapFinding(f: RawFinding): FindingRow {
     summary: f.summary ?? "",
     taskId: f.task_id ?? "",
     ts: f.ts ?? "",
+    assets: mapFindingAssets(f.assets),
   };
 }
 

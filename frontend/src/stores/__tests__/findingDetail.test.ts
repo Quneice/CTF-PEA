@@ -49,7 +49,7 @@ function detailDto(extra: Record<string, unknown> = {}) {
     task_description: "门户站点渗透",
     source_task_id: "9",
     inherited: true,
-    assets: [{ id: "3", type: "endpoint", label: "GET /item?id=1" }],
+    assets: [{ id: "3", type: "endpoint", label: "GET /item?id=1", ip: "8.145.57.62", port: 443 }],
     ts: "2026-11-22T08:00:00Z",
     ...extra,
   };
@@ -101,7 +101,9 @@ describe("useFindingDetailStore.load", () => {
       inherited: true,
       ts: "2026-11-22T08:00:00Z",
     });
-    expect(s.finding?.assets).toEqual([{ id: "3", type: "endpoint", label: "GET /item?id=1" }]);
+    expect(s.finding?.assets).toEqual([
+      { id: "3", type: "endpoint", label: "GET /item?id=1", ip: "8.145.57.62", port: 443 },
+    ]);
   });
 
   it("带 contextTask 时请求追加 ?context_task=", async () => {

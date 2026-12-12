@@ -77,6 +77,18 @@ describe('FindingsTab 处置状态调整', () => {
     expect(screen.getByText('待处理')).toBeTruthy();
   });
 
+  it('展示关联资产 IP,便于把漏洞对应到目标', () => {
+    useTaskDetailStore.setState({
+      findings: [
+        finding({
+          assets: [{ id: '6128', type: 'service', label: 'https://we-cheers.top', ip: '8.145.57.62', port: 443 }],
+        }),
+      ],
+    });
+    render(<FindingsTab />);
+    expect(screen.getByText('8.145.57.62:443')).toBeTruthy();
+  });
+
   it('PATCH 失败 → error toast,状态不变', async () => {
     patchMock.mockResolvedValue(null);
     useTaskDetailStore.setState({ findings: [finding({})] });

@@ -468,15 +468,21 @@ export default function FindingDetailPage() {
                   <FieldRow label="涉及资产">
                     {finding.assets.length > 0 ? (
                       <div className="flex flex-wrap justify-end gap-1">
-                        {finding.assets.map((a) => (
-                          <code
-                            key={a.id}
-                            title={`${a.type} · ${a.label}`}
-                            className="max-w-64 truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800"
-                          >
-                            {a.label}
-                          </code>
-                        ))}
+                        {finding.assets.map((a) => {
+                          const ip = a.ip ? (a.port > 0 ? `${a.ip}:${a.port}` : a.ip) : "";
+                          const showIp = ip !== "" && a.label !== "" && !a.label.includes(a.ip);
+                          const text = a.label || ip;
+                          return (
+                            <code
+                              key={a.id}
+                              title={`${a.type} · ${a.label}${ip ? ` · ${ip}` : ""}`}
+                              className="max-w-64 truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800"
+                            >
+                              {text}
+                              {showIp ? ` · ${ip}` : ""}
+                            </code>
+                          );
+                        })}
                       </div>
                     ) : (
                       <span className="text-slate-400">—</span>
