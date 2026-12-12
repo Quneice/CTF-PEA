@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Bug,
   Building,
   ChevronRight,
   CircleDashed,
@@ -73,6 +74,29 @@ function StatusPill({ status }: { status?: string }) {
   return null;
 }
 
+/** 资产漏洞徽标:颜色取最高严重度,数字为子树内去重后的漏洞数。 */
+function FindingPill({ node }: { node: TreeNode }) {
+  if (!node.findings) return null;
+  const tone = node.critical
+    ? "bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300"
+    : node.high
+      ? "bg-orange-100 text-orange-700 dark:bg-orange-900/50 dark:text-orange-300"
+      : node.medium
+        ? "bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+        : "bg-sky-100 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300";
+  const detail = `漏洞 ${node.findings}：严重 ${node.critical ?? 0} · 高危 ${node.high ?? 0} · 中危 ${node.medium ?? 0} · 低危 ${node.low ?? 0}`;
+  return (
+    <span
+      title={detail}
+      aria-label={detail}
+      className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${tone}`}
+    >
+      <Bug className="h-2.5 w-2.5" />
+      {node.findings}
+    </span>
+  );
+}
+
 function TreeRow({
   node,
   open,
@@ -116,8 +140,14 @@ function TreeRow({
   const networkLabel = [networkText, node.pivotKind ? "跳板" : ""].filter(Boolean).join(" · ");
   // 只有"为展示层级带出的资产祖先"才淡化;企业/内网下拉等结构节点保持正常显示。
   const dimmed = !hit && !!node.assetId;
+  // 有漏洞的目标行加一层淡色底,配合漏洞列快速定位。
+  const vulnTone = node.critical
+    ? "bg-red-50/60 dark:bg-red-950/15"
+    : node.high
+      ? "bg-orange-50/50 dark:bg-orange-950/10"
+      : "";
   return (
-    <tr className={`border-t border-slate-100 align-middle hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50 ${dimmed ? "opacity-60" : ""}`}>
+    <tr className={`border-t border-slate-100 align-middle hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50 ${vulnTone} ${dimmed ? "opacity-60" : ""}`}>
       <td className="px-2 py-1.5">
         <div className="flex min-w-0 items-center gap-1" style={{ paddingLeft: `${node.depth * 14}px` }}>
           {node.assetId ? (
@@ -177,6 +207,13 @@ function TreeRow({
           <AssetStatusBadge status={node.onlineStatus} />
         ) : node.assetStatus ? (
           <StatusPill status={node.assetStatus} />
+        ) : (
+          <span className="text-[11px] text-slate-400">—</span>
+        )}
+      </td>
+      <td className="px-2 py-1.5">
+        {node.findings ? (
+          <FindingPill node={node} />
         ) : (
           <span className="text-[11px] text-slate-400">—</span>
         )}
@@ -262,10 +299,11 @@ export default function AssetLibraryTree({
   const keyword = controlledKeyword ?? localKeyword;
   const setKeyword = onKeywordChange ?? setLocalKeyword;
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [onlyVuln, setOnlyVuln] = useState(false);
 
   const roots = useMemo(() => buildAssetLibraryTree(nodes), [nodes]);
-  const visible = useMemo(() => filterAssetLibraryTree(roots, keyword), [roots, keyword]);
-  const searching = keyword.trim() !== '';
+  const visible = useMemo(() => filterAssetLibraryTree(roots, keyword, onlyVuln), [roots, keyword, onlyVuln]);
+  const searching = keyword.trim() !== '' || onlyVuln;
   const searchKeys = useMemo(() => (searching ? collectKeys(visible) : null), [searching, visible]);
 
   const toggle = (key: string) => {
@@ -289,7 +327,7 @@ export default function AssetLibraryTree({
 
   useEffect(() => {
     setPage(1);
-  }, [keyword, nodes]);
+  }, [keyword, nodes, onlyVuln]);
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
@@ -334,6 +372,17 @@ export default function AssetLibraryTree({
         >
           {allFilteredSelected ? "取消全选筛选结果" : `全选筛选结果 (${filteredAssetIds.length})`}
         </button>
+        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          <input
+            type="checkbox"
+            checked={onlyVuln}
+            onChange={(e) => setOnlyVuln(e.target.checked)}
+            aria-label="只看有漏洞的资产"
+            title="只显示自身或子树中存在有效漏洞的资产"
+          />
+          <Bug className="h-3 w-3 text-red-500" />
+          仅有漏洞
+        </label>
         <label className="relative w-64">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
@@ -371,13 +420,14 @@ export default function AssetLibraryTree({
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
         <table className="w-full min-w-[980px] table-fixed border-collapse text-sm">
           <colgroup>
-            <col className="w-[24%]" />
-            <col className="w-[24%]" />
+            <col className="w-[22%]" />
+            <col className="w-[20%]" />
+            <col className="w-[8%]" />
             <col className="w-[8%]" />
             <col className="w-[9%]" />
             <col className="w-[7%]" />
-            <col className="w-[14%]" />
-            <col className="w-[9%]" />
+            <col className="w-[13%]" />
+            <col className="w-[8%]" />
             <col className="w-[5%]" />
           </colgroup>
           <thead className="sticky top-0 z-10 bg-slate-50 text-left text-[11px] text-slate-500 dark:bg-slate-900 dark:text-slate-400">
@@ -385,6 +435,7 @@ export default function AssetLibraryTree({
               <th className="px-2 py-1.5 font-medium">资产</th>
               <th className="px-2 py-1.5 font-medium">详情</th>
               <th className="px-2 py-1.5 font-medium">状态</th>
+              <th className="px-2 py-1.5 font-medium">漏洞</th>
               <th className="px-2 py-1.5 font-medium">分类</th>
               <th className="px-2 py-1.5 font-medium">网络</th>
               <th className="px-2 py-1.5 font-medium">攻防</th>
@@ -395,14 +446,18 @@ export default function AssetLibraryTree({
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={8} className="p-3 text-xs text-slate-400 dark:text-slate-500">
+                <td colSpan={9} className="p-3 text-xs text-slate-400 dark:text-slate-500">
                   加载资产树…
                 </td>
               </tr>
             ) : flatRows.length === 0 ? (
               <tr>
-                <td colSpan={8} className="p-3 text-xs text-slate-400 dark:text-slate-500">
-                  {keyword.trim() ? '树内没有匹配的标签。' : '当前筛选下没有资产。'}
+                <td colSpan={9} className="p-3 text-xs text-slate-400 dark:text-slate-500">
+                  {onlyVuln
+                    ? '当前筛选下没有带漏洞的资产。'
+                    : keyword.trim()
+                      ? '树内没有匹配的标签。'
+                      : '当前筛选下没有资产。'}
                 </td>
               </tr>
             ) : (
@@ -412,7 +467,7 @@ export default function AssetLibraryTree({
                   node={node}
                   open={searchKeys ? true : expanded.has(node.key)}
                   selected={node.assetId ? selectedIds.includes(node.assetId) : false}
-                  hit={isTreeHit(node, keyword)}
+                  hit={onlyVuln ? (node.findings ?? 0) > 0 : isTreeHit(node, keyword)}
                   onToggle={() => toggle(node.key)}
                   onToggleSelect={onToggleSelect}
                   onOpenDetail={onOpenDetail}

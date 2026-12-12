@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectAllFilteredAssetIds } from "@/lib/assetTree";
+import { buildAssetLibraryTree, filterAssetLibraryTree, selectAllFilteredAssetIds } from "@/lib/assetTree";
 import type { AssetTreeNode } from "@/lib/types";
 
 function nodes(): AssetTreeNode[] {
@@ -11,6 +11,20 @@ function nodes(): AssetTreeNode[] {
     { key: "a:4", parent: "a:2", kind: "service", label: "https://api.example.com", assetId: 4, matched: false },
   ];
 }
+
+describe("filterAssetLibraryTree", () => {
+  it("onlyVuln 只保留有漏洞的子树与其祖先", () => {
+    const roots = buildAssetLibraryTree([
+      { key: "c:1", kind: "company", label: "示例公司", findings: 1 },
+      { key: "a:1", parent: "c:1", kind: "ip", label: "121.229.168.64", assetId: 1, findings: 1, critical: 1 },
+      { key: "a:2", parent: "c:1", kind: "ip", label: "10.0.0.2", assetId: 2 },
+    ]);
+    const filtered = filterAssetLibraryTree(roots, "", true);
+    expect(filtered.map((n) => n.key)).toEqual(["c:1"]);
+    expect(filtered[0].children.map((n) => n.key)).toEqual(["a:1"]);
+    expect(filterAssetLibraryTree(roots, "10.0.0.2", true)).toEqual([]);
+  });
+});
 
 describe("selectAllFilteredAssetIds", () => {
   it("selects only assets the active filter matched, never context ancestors", () => {

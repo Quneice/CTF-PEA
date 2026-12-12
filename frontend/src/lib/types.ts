@@ -680,6 +680,12 @@ export interface AssetTreeNode {
   summary?: string;
   services?: number;
   endpoints?: number;
+  /** 节点及其子树上仍有效的漏洞数(按 finding 去重)。 */
+  findings?: number;
+  critical?: number;
+  high?: number;
+  medium?: number;
+  low?: number;
   /** 当前筛选命中的资产;上下文祖先/结构性后代为 false。 */
   matched?: boolean;
 }

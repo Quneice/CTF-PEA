@@ -57,6 +57,14 @@ type AssetTreeNode struct {
 	// Subtree counts (descendants only) for expandable rows.
 	Services  int `json:"services,omitempty"`
 	Endpoints int `json:"endpoints,omitempty"`
+
+	// 漏洞聚合(该节点及其子树上仍有效的 finding,按 finding 去重)。
+	// 用于资产库直接标出「哪些目标有漏洞」;已修复/误报/忽略/重复不计。
+	Findings int `json:"findings,omitempty"`
+	Critical int `json:"critical,omitempty"`
+	High     int `json:"high,omitempty"`
+	Medium   int `json:"medium,omitempty"`
+	Low      int `json:"low,omitempty"`
 }
 
 type AssetTree struct {
@@ -166,6 +174,10 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 	if err := d.attachCompanyNodes(nodes, parentOf); err != nil {
 		return nil, err
 	}
+	findingStats, err := d.loadAssetFindingStats(nodes, parentOf)
+	if err != nil {
+		return nil, err
+	}
 	children := map[string][]string{}
 	for key, parent := range parentOf {
 		children[parent] = append(children[parent], key)
@@ -268,6 +280,13 @@ LEFT JOIN asset_categories cat ON cat.id = a.primary_category_id`)
 			AssetID: n.AssetID, CompanyID: n.CompanyID,
 			Services: svc, Endpoints: ep,
 			Matched: n.AssetID > 0 && (matchedIDs == nil || matchedIDs[n.AssetID]),
+		}
+		if st := findingStats[key]; st != nil {
+			node.Findings = st.total
+			node.Critical = st.critical
+			node.High = st.high
+			node.Medium = st.medium
+			node.Low = st.low
 		}
 		if meta, ok := metaByID[n.AssetID]; ok {
 			node.Status = meta.status
@@ -479,6 +498,75 @@ func treeParentChainContains(target, want string, parentOf map[string]string) bo
 // preferred parent for services/endpoints that carry an IP. That is what makes
 // "expand an IP → all its services → all endpoints" work even when the same
 // service also has a domain name.
+type assetFindingStats struct {
+	total, critical, high, medium, low int
+}
+
+// loadAssetFindingStats aggregates still-relevant findings onto every asset-tree
+// node and its ancestors. A finding anchored to several assets in the same
+// subtree (e.g. IP + service) is counted once per node, so parent totals do not
+// double-count it. Resolved/fixed/false-positive/ignored/duplicate findings are
+// excluded: the badge answers "which targets currently have vulnerabilities".
+func (d *DB) loadAssetFindingStats(
+	nodes map[string]*FindingAssetNode,
+	parentOf map[string]string,
+) (map[string]*assetFindingStats, error) {
+	rows, err := d.Query(`
+SELECT COALESCE(f.severity,''), CAST(COALESCE(f.asset_ids,'[]') AS TEXT)
+FROM findings f
+WHERE json_valid(COALESCE(f.asset_ids,'[]'))
+  AND json_array_length(COALESCE(f.asset_ids,'[]')) > 0
+  AND COALESCE(f.status,'') NOT IN ('false_positive','ignored','duplicate','resolved','fixed')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	stats := map[string]*assetFindingStats{}
+	for rows.Next() {
+		var severity, aidsJSON string
+		if err := rows.Scan(&severity, &aidsJSON); err != nil {
+			return nil, err
+		}
+		var ids []int64
+		if err := json.Unmarshal([]byte(aidsJSON), &ids); err != nil {
+			continue
+		}
+		touched := map[string]bool{}
+		for _, id := range ids {
+			if id <= 0 {
+				continue
+			}
+			key := assetKey(id)
+			if nodes[key] == nil {
+				continue
+			}
+			for k := key; k != "" && !touched[k]; k = parentOf[k] {
+				touched[k] = true
+			}
+		}
+		for key := range touched {
+			st := stats[key]
+			if st == nil {
+				st = &assetFindingStats{}
+				stats[key] = st
+			}
+			st.total++
+			switch severity {
+			case "critical":
+				st.critical++
+			case "high":
+				st.high++
+			case "medium":
+				st.medium++
+			case "low":
+				st.low++
+			}
+		}
+	}
+	return stats, rows.Err()
+}
+
 func assembleAssetLibraryNodes(byID map[int64]*assetRow) (map[string]*FindingAssetNode, map[string]string) {
 	nodes := map[string]*FindingAssetNode{}
 	parentOf := map[string]string{}
@@ -599,6 +687,10 @@ func sortAssetTreeNodes(nodes []AssetTreeNode) {
 		}
 		if rank[a.Kind] != rank[b.Kind] {
 			return rank[a.Kind] < rank[b.Kind]
+		}
+		// 同一父节点下先把有漏洞的目标排到前面,便于快速定位。
+		if a.Findings != b.Findings {
+			return a.Findings > b.Findings
 		}
 		return a.Label < b.Label
 	})

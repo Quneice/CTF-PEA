@@ -166,6 +166,21 @@ describe("AssetLibraryTree pagination and labels", () => {
     expect(onKeywordChange).toHaveBeenCalledWith("10.0");
   });
 
+  it("marks assets with findings and filters to vulnerable only", () => {
+    render(
+      tree({
+        nodes: [
+          { key: "a:1", kind: "ip", label: "121.229.168.64", assetId: 1, findings: 2, critical: 1, high: 1 },
+          { key: "a:2", kind: "ip", label: "10.0.0.2", assetId: 2 },
+        ],
+      }),
+    );
+    expect(screen.getByTitle("漏洞 2：严重 1 · 高危 1 · 中危 0 · 低危 0")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("只看有漏洞的资产"));
+    expect(screen.getByText("121.229.168.64")).toBeTruthy();
+    expect(screen.queryByText("10.0.0.2")).toBeNull();
+  });
+
   it("flattenTreeRows respects collapsed nodes", () => {
     const roots = [
       {

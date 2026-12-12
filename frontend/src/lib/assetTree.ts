@@ -40,15 +40,20 @@ export function flattenTreeRows(list: TreeNode[], isOpen: (node: TreeNode) => bo
   return out;
 }
 
-/** 树内标签搜索:保留标签命中的节点,以及需要展示命中后代的祖先。 */
-export function filterAssetLibraryTree(nodes: TreeNode[], keyword: string): TreeNode[] {
+/**
+ * 树内筛选:标签搜索保留命中节点及其祖先;onlyVuln=true 时只保留带漏洞的
+ * 节点(后端已按子树聚合 findings,祖先会因后代有漏洞而保留)。
+ */
+export function filterAssetLibraryTree(nodes: TreeNode[], keyword: string, onlyVuln = false): TreeNode[] {
   const kw = keyword.trim().toLowerCase();
-  if (!kw) return nodes;
+  if (!kw && !onlyVuln) return nodes;
   const out: TreeNode[] = [];
   for (const n of nodes) {
-    const children = filterAssetLibraryTree(n.children, kw);
-    if (n.label.toLowerCase().includes(kw) || children.length > 0) {
-      out.push({ ...n, children });
+    const children = filterAssetLibraryTree(n.children, keyword, onlyVuln);
+    if (!onlyVuln || (n.findings ?? 0) > 0) {
+      if (!kw || n.label.toLowerCase().includes(kw) || children.length > 0) {
+        out.push({ ...n, children });
+      }
     }
   }
   return out;

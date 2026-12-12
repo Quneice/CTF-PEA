@@ -110,6 +110,58 @@ func TestBuildAssetTreeIPHierarchyAndNetwork(t *testing.T) {
 	}
 }
 
+// 资产树节点应带漏洞聚合：同一 finding 挂 IP+服务时只计一次，严重度分桶，
+// 已标记误报的 finding 不计入。
+func TestBuildAssetTreeAggregatesFindings(t *testing.T) {
+	d := openNetworkTestDB(t)
+	as := d.Assets()
+
+	ipID, err := as.UpsertIP(UpsertIPReq{IP: "121.229.168.64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svcID, err := as.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL: "https://121.229.168.64:8280/cpasm4", IP: "121.229.168.64",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("finding tree test", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AddFinding(task.ID, 0, "rce", "CPAS RCE", "critical", "s", "e", "worker", []int64{ipID, svcID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AddFinding(task.ID, 0, "upload", "CPAS upload", "medium", "s", "e", "worker", []int64{svcID}); err != nil {
+		t.Fatal(err)
+	}
+	fpID, err := d.AddFinding(task.ID, 0, "fp", "false positive", "high", "s", "e", "worker", []int64{svcID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE findings SET status='false_positive' WHERE id=?1`, fpID); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := d.BuildAssetTree("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]AssetTreeNode{}
+	for _, n := range tree.Nodes {
+		byKey[n.Key] = n
+	}
+	ip := byKey[assetKey(ipID)]
+	if ip.Findings != 2 || ip.Critical != 1 || ip.Medium != 1 || ip.High != 0 {
+		t.Fatalf("ip findings = %+v, want total=2 critical=1 medium=1", ip)
+	}
+	svc := byKey[assetKey(svcID)]
+	if svc.Findings != 2 || svc.Critical != 1 || svc.Medium != 1 {
+		t.Fatalf("service findings = %+v, want total=2 critical=1 medium=1", svc)
+	}
+}
+
 func TestBuildAssetTreeNestsInternalNetworkUnderPivotEntry(t *testing.T) {
 	d := openNetworkTestDB(t)
 	as := d.Assets()
