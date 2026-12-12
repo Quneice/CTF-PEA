@@ -31,7 +31,7 @@ describe("App 启动失败页", () => {
         <App />
       </MemoryRouter>,
     );
-    // 空地址重试 5×300ms 后判失败(≤1.5s + 断言余量)
+    // BootState=failed 后立即进入失败页,不再空等
     await waitFor(() => expect(screen.getByText("后端启动失败")).toBeTruthy(), { timeout: 4000 });
     expect(screen.getByText(/占用者: CTF-PENTEST\.exe/)).toBeTruthy();
     expect(screen.getByText(/退出旧的 CTF-PENTEST 实例/)).toBeTruthy();
@@ -45,6 +45,29 @@ describe("App 启动失败页", () => {
       </MemoryRouter>,
     );
     await new Promise((r) => setTimeout(r, 300));
+    expect(screen.queryByText("后端启动失败")).toBeNull();
+  });
+
+  it("启动较慢(BootState=starting)时继续等待,不误报失败", async () => {
+    let polls = 0;
+    (window as unknown as { go: unknown }).go = {
+      main: {
+        App: {
+          BackendAddr: async () => (polls >= 3 ? "http://127.0.0.1:18787" : ""),
+          BootState: async () => {
+            polls++;
+            return polls >= 3 ? "ready" : "starting";
+          },
+          BootError: async () => "",
+        },
+      },
+    };
+    render(
+      <MemoryRouter>
+        <App />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(polls).toBeGreaterThanOrEqual(3), { timeout: 3000 });
     expect(screen.queryByText("后端启动失败")).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import AppRoutes from './router';
 import { setApiBase } from './lib/api';
+import { waitForBackend } from './lib/backendBoot';
 import { useAuthStore } from './stores/useAuthStore';
 
 type Boot = 'starting' | 'ready' | 'failed';
@@ -17,45 +18,40 @@ export default function App() {
     const w = window.go?.main?.App;
     // Boot 失败(典型:端口被旧实例占用)时 BackendAddr() 返回空串;此时任何 api 请求
     // 都会作为相对路径打到 Wails assetserver 上吃 404「Not Found」(backlog #18)。
-    // 必须停在失败页,绝不能带着空地址进入路由。 startup 与前端加载存在竞态,
-    // 空地址先小重试几次再判失败。
-    const resolveAddr = async (): Promise<string> => {
-      if (!w) {
-        setApiBase('http://127.0.0.1:18887');
-        return 'http://127.0.0.1:18887';
+    // 必须停在失败页,绝不能带着空地址进入路由。startup 与前端加载存在竞态,
+    // 且大库迁移可能耗时数十秒/数分钟 —— 轮询 BootState,不要几秒就判死。
+    (async () => {
+      const result = await waitForBackend(w);
+      if (cancelled) return;
+      if (!result.addr) {
+        setBootErr(result.error);
+        setBoot('failed');
+        return;
       }
-      for (let i = 0; i < 5; i++) {
-        const a = await w.BackendAddr();
-        if (a !== '') {
-          setApiBase(a);
-          return a;
-        }
-        await new Promise((r) => setTimeout(r, 300));
+      setApiBase(result.addr);
+      await bootstrap();
+      if (cancelled) return;
+      setBoot('ready');
+    })().catch((e: unknown) => {
+      if (!cancelled) {
+        setBootErr(e instanceof Error ? e.message : '后端启动失败');
+        setBoot('failed');
       }
-      return '';
-    };
-    resolveAddr()
-      .then(async (addr) => {
-        if (cancelled) return;
-        if (addr === '') {
-          setBootErr(w ? await w.BootError().catch(() => '') : '');
-          setBoot('failed');
-          return;
-        }
-        await bootstrap();
-        if (cancelled) return;
-        setBoot('ready');
-      })
-      .catch(() => {
-        if (!cancelled) setBoot('failed');
-      });
+    });
     return () => {
       cancelled = true;
     };
   }, [bootstrap]);
 
   if (boot === 'starting') {
-    return <div className="flex h-full items-center justify-center text-slate-500">启动中…</div>;
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-slate-500">
+        <p>启动中…</p>
+        <p className="max-w-xl text-xs text-slate-400 dark:text-slate-500">
+          首次启动可能需要迁移/回填数据库，请耐心等待（最长 5 分钟）。
+        </p>
+      </div>
+    );
   }
   if (boot === 'failed') {
     const occupied = /占用|listen/i.test(bootErr);
@@ -70,6 +66,13 @@ export default function App() {
         ) : (
           <p className="text-sm text-slate-600 dark:text-slate-300">请重启应用重试;若反复失败,查看日志或重新安装。</p>
         )}
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="rounded-md bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500"
+        >
+          重新尝试
+        </button>
       </div>
     );
   }
