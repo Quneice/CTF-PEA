@@ -1,10 +1,11 @@
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Bug, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { Company } from '@/lib/types';
 import type { ScopeWriteMode } from '@/stores/useAssetsStore';
 
 // components/asset/CompanyCard.tsx — 公司管理卡(资产库公司页签)。
 // 语义对照 up:assets/page.tsx(6997a46)公司表格行:头像(logo 缺省用名称首字母)、
-// 资产数、范围规则徽章(raw 展示)、操作:追加范围 / 覆盖范围 / 删除。
+// 资产数、范围规则徽章(raw 展示)、操作:查看漏洞 / 追加范围 / 覆盖范围 / 删除。
 // 桌面版改为卡片栅格;删除确认(含"连带删除资产"勾选)由页面统一承载。
 
 /** 范围徽章最多展示条数,超出折叠为 +N(上千条规则不撑爆卡片)。 */
@@ -37,8 +38,9 @@ interface CompanyCardProps {
   onDelete: (company: Company) => void;
 }
 
-/** 公司管理卡:头像 + 名称 + 资产数 + 范围规则徽章 + 追加/覆盖/删除操作。 */
+/** 公司管理卡:头像 + 名称 + 资产数 + 范围规则徽章 + 查看漏洞/追加/覆盖/删除操作。 */
 export default function CompanyCard({ company, onEditScope, onDelete }: CompanyCardProps) {
+  const navigate = useNavigate();
   const chips = (company.scope ?? []).map((row) => row.raw.trim()).filter(Boolean);
   const overflow = chips.length - MAX_SCOPE_CHIPS;
 
@@ -72,6 +74,14 @@ export default function CompanyCard({ company, onEditScope, onDelete }: CompanyC
       </div>
 
       <div className="flex items-center gap-1.5 border-t border-slate-100 pt-3 dark:border-slate-800">
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+          onClick={() => navigate(`/findings?company=${company.id}`)}
+        >
+          <Bug className="h-3 w-3" />
+          漏洞
+        </button>
         <button
           type="button"
           className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Bug, Download, FilterX } from 'lucide-react';
 import Tabs from '@/components/common/Tabs';
 import Pagination from '@/components/common/Pagination';
@@ -51,6 +51,7 @@ function detailPath(f: FindingRow): string {
 
 export default function FindingsPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const push = useToastStore((s) => s.push);
   const {
     items,
@@ -107,6 +108,7 @@ export default function FindingsPage() {
     setStatusFilter,
     setVulnclassFilter,
     setCompanyFilter,
+    initFromParams,
     loadCompanies,
     setQuery,
     setDateRange,
@@ -151,15 +153,21 @@ export default function FindingsPage() {
     if (view === 'assetTree') void loadAssetTree();
   }, [load, loadAssetTree, loadCases, view]);
 
-  // 首次挂载按当前视图拉数据;视图切换的加载由 store.setView 负责(避免重复请求)
+  // 首次挂载:先吃 URL 跳转参数(?company= / ?asset_scope=,资产页「查看漏洞」入口),
+  // 再按(可能已被参数切换的)视图拉数据;视图切换的加载由 store.setView 负责。
   const firstViewRef = useRef(true);
   useEffect(() => {
     if (!firstViewRef.current) return;
     firstViewRef.current = false;
-    if (view === 'cases') {
+    const sp = new URLSearchParams(location.search);
+    if (sp.get('company') || sp.get('asset_scope')) {
+      initFromParams({ company: sp.get('company') ?? undefined, asset_scope: sp.get('asset_scope') ?? undefined });
+    }
+    const v = useFindingsStore.getState().view;
+    if (v === 'cases') {
       void loadCases();
       void loadGroups();
-    } else if (view === 'assetTree') {
+    } else if (v === 'assetTree') {
       void loadAssetTree();
       void load();
     } else {

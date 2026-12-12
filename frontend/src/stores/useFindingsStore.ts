@@ -134,6 +134,8 @@ interface FindingsState {
   setStatusFilter: (v: string) => void;
   setVulnclassFilter: (v: string) => void;
   setCompanyFilter: (v: number) => void;
+  /** 跳转入口初始化:URL ?company= / ?asset_scope=(FindingsPage 挂载时调用) */
+  initFromParams: (params: { company?: string; asset_scope?: string }) => void;
   /** 拉公司下拉选项(GET /api/companies;best-effort) */
   loadCompanies: () => Promise<void>;
   setQuery: (v: string) => void;
@@ -366,6 +368,19 @@ export const useFindingsStore = create<FindingsState>()((set, get) => {
     setStatusFilter: (v) => set({ statusFilter: v, page: 1, casesPage: 1 }),
     setVulnclassFilter: (v) => set({ vulnclassFilter: v, page: 1, casesPage: 1 }),
     setCompanyFilter: (v) => set({ companyFilter: Number.isFinite(v) && v > 0 ? v : 0, page: 1, casesPage: 1 }),
+    initFromParams: (params) => {
+      const company = Number.parseInt(params.company ?? "", 10);
+      const assetScope = params.asset_scope?.trim() || "";
+      set({
+        companyFilter: Number.isFinite(company) && company > 0 ? company : 0,
+        assetScope,
+        page: 1,
+        casesPage: 1,
+        // asset_scope 仅在资产树视图生效(filterParams 契约),带它跳转必须切视图,
+        // 否则过滤落空 —— 用户会以为跳转坏了
+        ...(assetScope ? { view: "assetTree" as const } : {}),
+      });
+    },
 
     loadCompanies: async () => {
       try {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Bug, Plus, Radar, RefreshCw, Trash2, Upload } from 'lucide-react';
 import Asset360Drawer from '@/components/asset/Asset360Drawer';
 import AssetDetailSections from '@/components/asset/AssetDetailSections';
 import AssetFilterBar from '@/components/asset/AssetFilterBar';
@@ -48,6 +49,7 @@ export function assetLabel(a: Asset): string {
 }
 export default function AssetsPage() {
   const push = useToastStore((s) => s.push);
+  const navigate = useNavigate();
   const st = useAssetsStore();
   const categories = useAssetCategoriesStore((s) => s.catalog);
   const asset360 = useAsset360Store((s) => s.data);
@@ -365,13 +367,24 @@ export default function AssetsPage() {
       <Drawer open={detail !== null} onClose={() => setDetail(null)} title={`资产详情 · ${detail ? assetLabel(detail) : ''}`} width="60rem">
         {detail && (
           <div className="space-y-4">
-            <button
-              type="button"
-              onClick={() => setAsset360Id(detail.id)}
-              className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500"
-            >
-              查看 360 运营视图
-            </button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {/* 资产 → 漏洞联动:跳到漏洞发现页按该资产(含子树)过滤 */}
+              <button
+                type="button"
+                onClick={() => navigate(`/findings?asset_scope=a:${detail.id}`)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Bug className="h-3.5 w-3.5" />
+                查看该资产的漏洞
+              </button>
+              <button
+                type="button"
+                onClick={() => setAsset360Id(detail.id)}
+                className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500"
+              >
+                查看 360 运营视图
+              </button>
+            </div>
             {asset360AssetId === detail.id && asset360 && (asset360.privileges.length > 0 || asset360.footholds.length > 0) ? (
               <section className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 dark:border-amber-900/60 dark:bg-amber-950/20">
                 <PrivilegeFootholdPanel privileges={asset360.privileges} footholds={asset360.footholds} />

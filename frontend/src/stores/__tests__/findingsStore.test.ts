@@ -157,3 +157,28 @@ describe("useFindingsStore.load", () => {
     expect(useFindingsStore.getState().loading).toBe(false);
   });
 });
+
+describe("useFindingsStore.initFromParams", () => {
+  it("解析 company 与 asset_scope,并切到资产树视图", () => {
+    useFindingsStore.getState().initFromParams({ company: "5", asset_scope: "a:12" });
+    const s = useFindingsStore.getState();
+    expect(s.companyFilter).toBe(5);
+    expect(s.assetScope).toBe("a:12");
+    expect(s.page).toBe(1);
+    // asset_scope 只在资产树视图生效 → 带它跳转时切到资产树视图,否则过滤会落空
+    expect(s.view).toBe("assetTree");
+  });
+
+  it("非法/缺省值回退为不筛,且不改视图", () => {
+    useFindingsStore.getState().initFromParams({ company: "abc" });
+    let s = useFindingsStore.getState();
+    expect(s.companyFilter).toBe(0);
+    expect(s.assetScope).toBe("");
+    expect(s.view).toBe("list");
+
+    useFindingsStore.getState().initFromParams({});
+    s = useFindingsStore.getState();
+    expect(s.companyFilter).toBe(0);
+    expect(s.assetScope).toBe("");
+  });
+});
