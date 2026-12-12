@@ -34,6 +34,10 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 // captureRunSession is captureRun over an existing session, so a caller can run
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
+// textPartialFlushEvery 控制 text delta 的时间片提前落库间隔(流式渲染:长回答
+// 不再憋到回合结束,前端 running 时渐进渲染)。var 供测试收缩/放大。
+var textPartialFlushEvery = 800 * time.Millisecond
+
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
@@ -50,17 +54,37 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 
 	var tbuf strings.Builder
 	var tkind string
+	// partialBuf 累计当前 text 缓冲已按时间片发出的原文:KindResult 去重要用
+	// partialBuf+tbuf 与 Terminal.Text 对比;缓冲收尾时余量随之落账。
+	var partialBuf strings.Builder
+	partialAt := time.Now()
 	flush := func() {
-		if tbuf.Len() == 0 {
+		if tbuf.Len() == 0 && partialBuf.Len() == 0 {
+			tkind = ""
 			return
 		}
-		s := strings.TrimSpace(tbuf.String())
 		k := tkind
+		// 已切片的缓冲:把已发部分+余量合并成一条完整 "text" 落账 —— 历史里
+		// text_partial 仅 running 时渲染,完成后由这一条承载全文,不丢也不重。
+		s := strings.TrimSpace(partialBuf.String() + tbuf.String())
 		tbuf.Reset()
+		partialBuf.Reset()
 		tkind = ""
+		partialAt = time.Now()
 		if s != "" {
 			rec(db.Activity{Kind: k, Summary: firstLine(s, 200), Detail: s})
 		}
+	}
+	slicePartial := func() {
+		s := strings.TrimSpace(tbuf.String())
+		if s == "" {
+			tbuf.Reset()
+			return
+		}
+		rec(db.Activity{Kind: "text_partial", Summary: firstLine(s, 200), Detail: s})
+		partialBuf.WriteString(tbuf.String())
+		tbuf.Reset()
+		partialAt = time.Now()
 	}
 	addDelta := func(kind, text string) {
 		if text == "" {
@@ -71,6 +95,11 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		}
 		tkind = kind
 		tbuf.WriteString(text)
+		// 流式渲染:text 缓冲按时间片提前以 text_partial 发出(thinking 不切片,
+		// 避免噪声);计时从缓冲建立/上次切片起算,新缓冲有完整宽限。
+		if kind == "text" && time.Since(partialAt) >= textPartialFlushEvery {
+			slicePartial()
+		}
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
 	var lastUsage *llm.Usage
@@ -133,10 +162,12 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				}
 				finalText = ev.Terminal.Text
 				reason = ev.Terminal.Reason
-				// the buffered tail text usually equals Terminal.Text (final answer);
-				// drop it to avoid a duplicate record, the result row carries it.
-				if tkind == "text" && strings.TrimSpace(tbuf.String()) == strings.TrimSpace(ev.Terminal.Text) {
+				// the buffered text (+ any already-emitted partial slices) usually
+				// equals Terminal.Text (final answer); drop it to avoid a duplicate
+				// record, the result row carries it.
+				if tkind == "text" && strings.TrimSpace(partialBuf.String()+tbuf.String()) == strings.TrimSpace(ev.Terminal.Text) {
 					tbuf.Reset()
+					partialBuf.Reset()
 					tkind = ""
 				}
 				flush() // flush any trailing thinking / non-final text

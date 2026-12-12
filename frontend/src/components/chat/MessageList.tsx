@@ -172,6 +172,11 @@ export default function MessageList({ messages, running, runningHint, agents = [
         if (m.kind === 'user') {
           return <UserBubble key={m.seq} m={m} agents={agents} fetchDetail={fetchDetail} />;
         }
+        // 流式渲染的部分文本(text_partial)只在 running 时可见:完成后由
+        // result/text 行承载全文,历史视图不重复渲染
+        if (m.kind === 'text_partial' && !running) {
+          return null;
+        }
         if (m.kind === 'tool_use' || m.kind === 'tool_result') {
           return (
             <div key={m.seq} className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">

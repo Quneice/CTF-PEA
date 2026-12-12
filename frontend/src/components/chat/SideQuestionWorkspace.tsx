@@ -288,7 +288,8 @@ export default function SideQuestionWorkspace({ parent, label }: SideQuestionWor
                   </div>
                 </div>
                 <div className="mr-6">
-                  {item.status === 'running' ? (
+                  {item.status === 'running' && !(item.answer || '').trim() ? (
+                    // 尚无任何部分文本:阶段 spinner
                     <div className="flex items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       <span>
@@ -297,9 +298,19 @@ export default function SideQuestionWorkspace({ parent, label }: SideQuestionWor
                       </span>
                     </div>
                   ) : (
-                    <div className="markdown-body text-sm" data-kind="side-answer">
-                      {renderMarkdown(item.answer || item.error || '(无回答)')}
-                    </div>
+                    // 完成态,或 running 但后端已推送部分回答 → 渐进渲染已有文本
+                    // (后端每 250ms persist + SSE 推送,别把流式能力丢在 UI 里)
+                    <>
+                      <div className="markdown-body text-sm" data-kind="side-answer">
+                        {renderMarkdown(item.answer || item.error || '(无回答)')}
+                      </div>
+                      {item.status === 'running' && (
+                        <div className="mt-1 flex items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>生成中…</span>
+                        </div>
+                      )}
+                    </>
                   )}
                   {item.status === 'failed' && item.error && (
                     <div className="mt-1 text-xs text-red-500">{item.error}</div>

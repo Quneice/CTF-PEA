@@ -133,6 +133,11 @@ export default function ActivityItem({ a }: { a: Activity }) {
       </div>
     );
   }
+  // 流式渲染的部分文本(text_partial):任务活动流没有运行态上下文,一律由回合
+  // result 行承载全文,不渲染 partial(对话页 MessageList 有 running 判定,那边渐进渲染)
+  if (a.kind === 'text_partial') {
+    return null;
+  }
   // text / result / llm_switch / llm_failover / 其它带正文的类型
   const isError = a.isError === true;
   return (
