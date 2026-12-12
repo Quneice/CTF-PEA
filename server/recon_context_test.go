@@ -186,7 +186,7 @@ func TestReconContextBlockCachedPerTask(t *testing.T) {
 		t.Skip("asset store 未启用")
 	}
 	rs := as.Recon()
-	if err := rs.Upsert(&db.ReconRecord{JobID: "c1", ToolID: "pentest.scan.dir-enum", Target: "http://a.example.com", Summary: map[string]any{"total": 1.0}, JobCreatedAt: "2026-12-02T10:00:00Z"}); err != nil {
+	if err := rs.Upsert(&db.ReconRecord{JobID: "c1", ToolID: "pentest.scan.dir-enum", Target: "http://a.example.com", Summary: map[string]any{"total": 1.0}, JobCreatedAt: time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,7 +201,7 @@ func TestReconContextBlockCachedPerTask(t *testing.T) {
 	if err := rs.Upsert(&db.ReconRecord{
 		JobID: "c2", ToolID: "pentest.scan.port-scan", Target: "http://b.example.com",
 		Summary:      map[string]any{"ports": []any{map[string]any{"target": "1.2.3.4", "port": 22.0}}},
-		JobCreatedAt: "2026-12-02T11:00:00Z",
+		JobCreatedAt: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
 	}); err != nil {
 		t.Fatal(err)
 	}
