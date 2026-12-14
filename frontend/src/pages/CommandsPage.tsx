@@ -6,6 +6,7 @@ import Drawer from '@/components/common/Drawer';
 import EmptyState from '@/components/common/EmptyState';
 import Modal from '@/components/common/Modal';
 import Pagination from '@/components/common/Pagination';
+import ResizableTable from '@/components/common/ResizableTable';
 import Select from '@/components/common/Select';
 import {
   COMMAND_PAGE_SIZES,
@@ -109,7 +110,7 @@ export default function CommandsPage() {
 
       {/* 表格 */}
       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-        <table className="w-full text-sm">
+        <ResizableTable tableId="commands" className="w-full text-sm">
           <thead>
             <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
               <th className="px-4 py-2.5 font-medium">时间</th>
@@ -168,7 +169,7 @@ export default function CommandsPage() {
               ))
             )}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
 
       <Pagination page={page} totalPages={totalPages} total={total} onPage={(p) => void setPage(p)} />

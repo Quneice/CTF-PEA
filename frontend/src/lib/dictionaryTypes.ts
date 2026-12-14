@@ -9,11 +9,14 @@ export interface DictionaryEntry {
   tags?: string[];
 }
 
+export type DictionaryKind = 'path' | 'param';
+
 export interface Dictionary {
   schema_version?: number;
   id: string;
   name: string;
   description: string;
+  kind?: DictionaryKind;
   entries: DictionaryEntry[];
 }
 
@@ -21,6 +24,7 @@ export interface DictionarySummary {
   id: string;
   name: string;
   description: string;
+  kind?: DictionaryKind;
   count: number;
   builtin: boolean;
   updated_at?: string;
@@ -28,8 +32,9 @@ export interface DictionarySummary {
 
 const BASE = '/api/pentest-tools/dicts';
 
-export async function listDictionaries(): Promise<DictionarySummary[]> {
-  const result = await api<{ dicts?: DictionarySummary[] }>(BASE);
+export async function listDictionaries(kind?: DictionaryKind): Promise<DictionarySummary[]> {
+  const query = kind ? `?kind=${kind}` : '';
+  const result = await api<{ dicts?: DictionarySummary[] }>(`${BASE}${query}`);
   return result.dicts ?? [];
 }
 

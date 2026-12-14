@@ -32,14 +32,15 @@ type Planner struct {
 	steerWork         func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
 	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
 	proxyAddrFn       func() string
-	proxyCACert       string        // recording proxy's CA cert path (HTTPS verify)
-	webSearch         WebSearchOpts // web_search tool backend selection (off by default)
-	workDir           string        // shared work dir (surfaced in prompt as artifact-output target)
-	injectConstraints func() bool   // resolver: inject task operation constraints into system prompt? (nil = yes)
-	nonStreamingFn    func() bool   // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn      func() bool   // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn       func() int    // resolver: per-reply output cap (nil/0 = send no cap)
-	compactor         *Compactor    // cold-node compaction (§7); nil = disabled
+	proxyCACert       string          // recording proxy's CA cert path (HTTPS verify)
+	bashProxy         bashProxyConfig // capture-aware proxy/CA for Bash child processes
+	webSearch         WebSearchOpts   // web_search tool backend selection (off by default)
+	workDir           string          // shared work dir (surfaced in prompt as artifact-output target)
+	injectConstraints func() bool     // resolver: inject task operation constraints into system prompt? (nil = yes)
+	nonStreamingFn    func() bool     // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn      func() bool     // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn       func() int      // resolver: per-reply output cap (nil/0 = send no cap)
+	compactor         *Compactor      // cold-node compaction (§7); nil = disabled
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -93,6 +94,10 @@ func (p *Planner) compactionWindow() int {
 // it trusts to verify HTTPS through it (empty addr = direct).
 func (p *Planner) SetProxy(addr, caCert string)      { p.proxyAddr, p.proxyCACert = addr, caCert }
 func (p *Planner) SetProxyProvider(fn func() string) { p.proxyAddrFn = fn }
+
+// SetBashProxy points Bash child processes at the capture-aware forwarder and
+// the combined CA bundle (see Worker.SetBashProxy).
+func (p *Planner) SetBashProxy(addr, caBundle string) { p.bashProxy.Configure(addr, caBundle) }
 
 // SetWebSearch selects the web_search backend for the planner (off by default).
 func (p *Planner) SetWebSearch(o WebSearchOpts) { p.webSearch = o }
@@ -427,6 +432,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if p.proxyAddrFn != nil {
 		proxyAddr = p.proxyAddrFn()
 	}
+	bashProxyAddr, bashProxyCA := p.bashProxy.Resolve(proxyAddr, p.proxyCACert)
 	opts := agentcore.Options{
 		Provider:        p.prov,
 		SystemPrompt:    system,
@@ -445,8 +451,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		BraveSearchAPIKey:  p.webSearch.BraveKey,
 		TavilySearchAPIKey: p.webSearch.TavilyKey,
 		WebSearchProxy:     p.webSearch.Proxy,
-		BashEnv:            proxyEnv(proxyAddr, p.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:         taskDir,                            // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:            proxyEnv(bashProxyAddr, bashProxyCA), // Bash 子命令默认走捕获感知转发器+合并 CA
+		WorkingDir:         taskDir,                              // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:      cmdOutDir(taskDir),
 		MaxTurns:           p.maxTurns, // 0 = unlimited (configurable in agent management)
 		MaxDuration:        maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余

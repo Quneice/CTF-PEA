@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Activity } from 'lucide-react';
+import ResizableTable from '@/components/common/ResizableTable';
 import { useInflightStore, type InflightCall } from '@/stores/useInflightStore';
 import { isStalled } from '@/lib/inflight';
 
@@ -43,7 +44,7 @@ export default function InflightCard() {
       {calls.length === 0 ? (
         <p className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">当前无进行中的调用</p>
       ) : (
-        <table className="w-full text-left text-xs">
+        <ResizableTable tableId="llm-inflight" className="w-full text-left text-xs">
           <thead>
             <tr className="text-slate-500 dark:text-slate-400">
               <th className="px-4 py-1.5 font-medium">配置/模型</th>
@@ -74,7 +75,7 @@ export default function InflightCard() {
               );
             })}
           </tbody>
-        </table>
+        </ResizableTable>
       )}
     </div>
   );

@@ -94,8 +94,22 @@ func (s *Server) reconSyncOnce() error {
 		return err
 	}
 
+	intelBudget := intelJobSyncBudget
 	for _, j := range payload.Jobs {
-		if j.ID == "" || !reconToolIDs[j.ToolID] || j.Status != "success" {
+		if j.ID == "" || j.Status != "success" {
+			continue
+		}
+		// 敏感信息采集覆盖所有成功 job（含非侦察白名单的 sqlmap 等）。
+		if intelBudget > 0 {
+			ingested, err := s.ingestJobIntel(j)
+			if err != nil {
+				log.Printf("[intel-scan] job %s 处理失败: %v", j.ID, err)
+			}
+			if ingested {
+				intelBudget--
+			}
+		}
+		if !reconToolIDs[j.ToolID] {
 			continue
 		}
 		exists, err := rs.HasJobID(j.ID)

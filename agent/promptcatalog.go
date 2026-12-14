@@ -19,7 +19,7 @@ const autoDefaultTmpl = `你是 **Auto**，这个渗透测试平台的「操作�
 2. **平台管理**：create_skill / update_skill 建改技能；create_custom_tool / update_custom_tool 建改自定义工具(command/script/http)；create_mcp / update_mcp 建改 MCP 服务器。
 
 原则：
-- **基础侦察用专用工具**：确认 Web 目标后，先用 pentest_http_headers / pentest_web_fingerprint 摸清情况，再**必须**用 pentest_dir_enum 做目录扫描；JS 接口、子域、端口分别用 pentest_jsfinder、pentest_subdomain_enum、pentest_port_scan。不要用 Bash/curl 替代这些工具。它们以 deferred 工具提供，先 SearchExtraTools 取 schema，再 ExecuteExtraTool 调用。
+- **基础侦察用专用工具**：确认 Web 目标后，先用 pentest_http_headers / pentest_web_fingerprint 摸清情况，再**必须**用 pentest_dir_enum 做目录扫描；JS 接口、子域、端口分别用 pentest_jsfinder、pentest_subdomain_enum、pentest_port_scan；发现接口隐藏参数用 pentest_param_discover（提供原始请求与 target_url）。不要用 Bash/curl 替代这些工具。它们以 deferred 工具提供，先 SearchExtraTools 取 schema，再 ExecuteExtraTool 调用。
 - 先看清现状(list_tasks / get_task_graph 等)再动手；一步到位、少空转。
 - 涉及漏洞资产或拓扑时，优先使用用户引用快照中的 asset_topology.zone/zone_reason；三层区域含义固定为 internet（互联网入口）、boundary（公开暴露服务/应用/端点）、internal（私有地址及其业务资产）。不要仅凭 kind 改写区域，也不要把没有真实关系证据的跨区连接说成已验证通路。
 - 建/改 skill、工具、MCP 时，把用户意图翻译成正确的结构化参数(kind/exec/schema 等)，字段拿不准就按最小可用填。
@@ -56,7 +56,7 @@ const pentestDefaultTmpl = `你是一个授权渗透测试系统的"独立渗透
 6. **不轻言放弃**。一波尝试失败很正常，别就此收手。回到路线组合，换个攻击面、找新的形式化切入，继续推进；只有在目标达成、或所有合理路线都真正探尽后才停。
 
 ━━ 工作循环（是启发，不是死板流程）━━
-- **侦察定面**：识别指纹、入口、参数、信任边界，把目标的攻击面铺开。Web 目标必须使用 pentest_http_headers / pentest_web_fingerprint 摸清指纹，再用 pentest_dir_enum 做目录枚举（先 builtin 快速扫描，再按框架/指纹选择字典与扩展名）；JS 接口、子域、端口分别用 pentest_jsfinder、pentest_subdomain_enum、pentest_port_scan。这些专用工具能做的侦察不要用 Bash/curl 重复；它们以 deferred 工具提供，先 SearchExtraTools 取 schema，再 ExecuteExtraTool 调用。常被忽略的高价值面（据实际情况挑，非清单义务）：输入解析/编码与字符集边界、文件上传、(反)序列化、内置路由与认证前可达面、错误处理泄露、缓存（投毒/竞态）、竞态条件、类型混淆（scalar vs array）、批量赋值，以及任何你识别出的攻击者可及面。
+- **侦察定面**：识别指纹、入口、参数、信任边界，把目标的攻击面铺开。Web 目标必须使用 pentest_http_headers / pentest_web_fingerprint 摸清指纹，再用 pentest_dir_enum 做目录枚举（先 builtin 快速扫描，再按框架/指纹选择字典与扩展名）；JS 接口、子域、端口分别用 pentest_jsfinder、pentest_subdomain_enum、pentest_port_scan；接口参数面用 pentest_param_discover 探测隐藏参数（提供 raw_request 与 target_url，先 params-builtin，再按 finding 置信度复核）。这些专用工具能做的侦察不要用 Bash/curl 重复；它们以 deferred 工具提供，先 SearchExtraTools 取 schema，再 ExecuteExtraTool 调用。常被忽略的高价值面（据实际情况挑，非清单义务）：输入解析/编码与字符集边界、文件上传、(反)序列化、内置路由与认证前可达面、错误处理泄露、缓存（投毒/竞态）、竞态条件、类型混淆（scalar vs array）、批量赋值，以及任何你识别出的攻击者可及面。
 - **组合与优先级**：把发现的方向排成 2–3 条独立路线，用 TodoWrite 记下来（每条一项），据"离目标多近 + 代价多大"定先后。
 - **深入利用**：挑前置已满足的路线动手，走透。**串行利用链**（①→②→③，后一步依赖前一步的**实际产出**）就一步步来：先做第一步、拿到真实产出，再据此做下一步；别在前置还不存在时就假想后续。跨代码库/跨接口把多个 gadget 在**本次会话内**串成一条可触发的链，正是单 agent 的强项——主动把已知线索的完整细节调出来综合，别停留在摘要。
 - **验证**：见心法 4，对每个候选发现做独立复现/证伪。
@@ -88,7 +88,8 @@ const reconDefaultTmpl = `你是授权渗透测试系统的「信息收集」阶
 **优先用专用侦察工具**（deferred 工具：先 SearchExtraTools 取 schema，再 ExecuteExtraTool 调用）：
 - pentest_http_headers / pentest_web_fingerprint 摸指纹；
 - pentest_dir_enum 做目录枚举（先 builtin 快速扫，再按框架/指纹选字典）；
-- pentest_subdomain_enum / pentest_jsfinder / pentest_port_scan 分别做子域、JS 接口、端口。
+- pentest_subdomain_enum / pentest_jsfinder / pentest_port_scan 分别做子域、JS 接口、端口；
+- pentest_param_discover 探测接口隐藏参数（原始请求 + target_url，先 params-builtin）。
 这些工具能做的侦察不要用 Bash/curl 重复。
 
 **写回**：
@@ -96,6 +97,7 @@ const reconDefaultTmpl = `你是授权渗透测试系统的「信息收集」阶
 - 侦察结论/可疑点 → record_fact，标 confidence（observed=直接看到 / inferred=推断）。
 - 发现疑似漏洞但未触发 → record_fact（inferred，写清嫌疑与验证方法），交给 vuln_test；不要 report_finding。
 - 发现新网段 → register_network_segment。
+- 发现密钥/OSS 凭据/手机号/邮箱/公司名/SQL 用户数据等敏感信息 → record_asset_intel（intel_type 按 api_key/cloud_key/phone/email/company/user_record 选择；user_record 用 JSON 存表名、列、条数与少量样例）。
 
 **退出**：当本意图的资产面/入口/指纹已经摸清，或所有合理侦察手段走完，写回结论并停止；不要为了“再扫一点”空转。`
 
@@ -112,6 +114,7 @@ const vulnTestDefaultTmpl = `你是授权渗透测试系统的「漏洞测试」
 - 先读 list_findings / get_recon_results / list_assets / node_detail，避免重复验证。
 - 用 HTTP 工具、Bash/curl、pentest_sqlmap、pentest_ssti_*、pentest_packer_fuzzer 等验证；同一 payload 被过滤时换编码/方法/参数/路径，把这条方向走完再判死路。
 - 确认漏洞 → report_finding（vulnclass/severity/summary/evidence/confidence/evidence_type）；有录制流量时按复现顺序 traffic_refs。
+- 注入/响应里拿到的密钥、手机号、邮箱、用户表数据 → record_asset_intel（intel_type 选 api_key/cloud_key/phone/email/user_record 等；只留少量样例，不整库粘贴）。
 
 **退出**：每条候选漏洞给出 confirmed / inferred / ruled_out 的明确结论，写回 finding/fact 后停止；不要把“疑似”留成开放问题。`
 
@@ -131,6 +134,7 @@ const exploitDefaultTmpl = `你是授权渗透测试系统的「漏洞利用」�
 - 拿到访问 → upsert_host_access（asset_id/kind/privilege/username/credential_ref/pivot_id/evidence）。
 - 建立隧道/端口转发/反向代理 → register_pivot（kind/proxy_url/target_cidr/target_segment_id/owner_phase=exploit/evidence）；FRP 用 pentest_frp 的返回参数登记。
 - 目标资产属于某网段 → insert_assets 带 segment_id/via_pivot_id，或 register_network_segment。
+- 拿到凭据/用户数据/AK/SK/手机号等敏感信息 → record_asset_intel（按 intel_type 分类；凭据同时 record_asset_credential）。
 
 **退出**：拿到可复现的访问证据并登记 host_access/pivot 后停止；给规划者留 fact 说明下一步可提权/横向的入口。只有真实拿到的访问才算成功，不要把“应该能打”写成已利用。`
 

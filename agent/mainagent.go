@@ -28,6 +28,7 @@ type MainAgent struct {
 	proxyAddr       string            // recording proxy for WebFetch (empty = direct)
 	proxyAddrFn     func() string
 	proxyCACert     string                                 // recording proxy's CA cert path (HTTPS verify)
+	bashProxy       bashProxyConfig                        // capture-aware proxy/CA for Bash child processes
 	webSearch       WebSearchOpts                          // web_search tool backend selection (off by default)
 	workDir         string                                 // shared work dir (surfaced in prompt as artifact-output target)
 	steerWork       func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
@@ -75,6 +76,10 @@ func (m *MainAgent) compactionWindow() int {
 // cert it trusts to verify HTTPS through it (empty addr = direct).
 func (m *MainAgent) SetProxy(addr, caCert string)      { m.proxyAddr, m.proxyCACert = addr, caCert }
 func (m *MainAgent) SetProxyProvider(fn func() string) { m.proxyAddrFn = fn }
+
+// SetBashProxy points Bash child processes at the capture-aware forwarder and
+// the combined CA bundle (see Worker.SetBashProxy).
+func (m *MainAgent) SetBashProxy(addr, caBundle string) { m.bashProxy.Configure(addr, caBundle) }
 
 // SetWebSearch selects the web_search backend for the main agent (off by default).
 func (m *MainAgent) SetWebSearch(o WebSearchOpts) { m.webSearch = o }
@@ -153,6 +158,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	if m.proxyAddrFn != nil {
 		proxyAddr = m.proxyAddrFn()
 	}
+	bashProxyAddr, bashProxyCA := m.bashProxy.Resolve(proxyAddr, m.proxyCACert)
 	opts := agentcore.Options{
 		Provider:        m.prov,
 		SystemPrompt:    system,
@@ -171,8 +177,8 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		BraveSearchAPIKey:  m.webSearch.BraveKey,
 		TavilySearchAPIKey: m.webSearch.TavilyKey,
 		WebSearchProxy:     m.webSearch.Proxy,
-		BashEnv:            proxyEnv(proxyAddr, m.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:         mainDir,                            // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:            proxyEnv(bashProxyAddr, bashProxyCA), // Bash 子命令默认走捕获感知转发器+合并 CA
+		WorkingDir:         mainDir,                              // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:      cmdOutDir(mainDir),
 		MaxTurns:           m.maxTurns,                             // 0 = unlimited (configurable in agent management)
 		Compaction:         compactionConfig(m.compactionWindow()), // long chats stay within the window

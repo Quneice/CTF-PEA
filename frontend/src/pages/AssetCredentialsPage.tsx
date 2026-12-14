@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Copy, RefreshCw, Search } from "lucide-react";
 import EmptyState from "@/components/common/EmptyState";
+import ResizableTable from "@/components/common/ResizableTable";
 import { useAssetCredentialsStore } from "@/stores/useAssetCredentialsStore";
 
 export default function AssetCredentialsPage() {
@@ -64,7 +65,7 @@ export default function AssetCredentialsPage() {
         <EmptyState title="暂无凭据" hint="AI 从 insert_assets.auth / 情报中提取的凭据会自动进入这里。" />
       ) : (
         <div className="overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
-          <table className="min-w-full text-sm">
+          <ResizableTable tableId="asset-credentials" className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500 dark:bg-slate-900">
               <tr>
                 <th className="px-3 py-2">类型</th>
@@ -82,7 +83,7 @@ export default function AssetCredentialsPage() {
                   <td className="px-3 py-2 text-xs">{c.credentialType}</td>
                   <td className="px-3 py-2 font-mono text-xs">{c.account || "—"}</td>
                   <td className="px-3 py-2 font-mono text-xs">{c.domain || "—"}</td>
-                  <td className="max-w-xs break-all px-3 py-2 font-mono text-xs text-slate-700 dark:text-slate-300">
+                  <td className="break-all px-3 py-2 font-mono text-xs text-slate-700 dark:text-slate-300">
                     {c.secretValue || "—"}
                   </td>
                   <td className="px-3 py-2 text-xs">{c.status}</td>
@@ -101,7 +102,7 @@ export default function AssetCredentialsPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResizableTable>
         </div>
       )}
     </div>

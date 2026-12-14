@@ -26,6 +26,8 @@ function healthTone(health: string): string {
 export default function ProxyPoolCard() {
   const push = useToastStore((s) => s.push);
   const saving = useSystemSettingsStore((s) => s.saving);
+  const settings = useSystemSettingsStore((s) => s.settings);
+  const setEgressDirect = useSystemSettingsStore((s) => s.setEgressDirect);
   const pool = useSystemSettingsStore((s) => s.pool);
   const poolLoading = useSystemSettingsStore((s) => s.poolLoading);
   const poolSaving = useSystemSettingsStore((s) => s.poolSaving);
@@ -49,6 +51,10 @@ export default function ProxyPoolCard() {
   const [healthCheckInterval, setHealthCheckInterval] = useState('30');
   const [pendingDelete, setPendingDelete] = useState<ProxyPoolEntry | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [probeUrl, setProbeUrl] = useState('');
+  const [reconnectMax, setReconnectMax] = useState('3');
+  const [reconnectInterval, setReconnectInterval] = useState('30');
+  const [directBusy, setDirectBusy] = useState(false);
 
   useEffect(() => {
     if (pool) {
@@ -66,6 +72,34 @@ export default function ProxyPoolCard() {
     void loadPool();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    setProbeUrl(settings?.egressProbeUrl ?? '');
+    setReconnectMax(String(settings?.proxyReconnectMaxAttempts ?? 3));
+    setReconnectInterval(String(settings?.proxyReconnectIntervalSeconds ?? 30));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings?.egressProbeUrl, settings?.proxyReconnectMaxAttempts, settings?.proxyReconnectIntervalSeconds]);
+
+  const handleDirect = () => {
+    if (!window.confirm('切到直连会暴露真实出口 IP，仅建议在代理全部不可用时临时使用。继续？')) return;
+    setDirectBusy(true);
+    setEgressDirect()
+      .then(() => push('已切到直连；恢复代理请在列表里重新激活任一成员', 'success'))
+      .catch(() => push(useSystemSettingsStore.getState().error || '切换直连失败', 'error'))
+      .finally(() => setDirectBusy(false));
+  };
+
+  const handleSaveReconnect = () => {
+    const max = Number(reconnectMax);
+    const interval = Number(reconnectInterval);
+    if (!Number.isInteger(max) || max <= 0 || !Number.isInteger(interval) || interval <= 0) {
+      push('重连次数与间隔必须为正整数', 'error');
+      return;
+    }
+    save({ proxyReconnectMaxAttempts: max, proxyReconnectIntervalSeconds: interval })
+      .then(() => push('重连策略已保存', 'success'))
+      .catch(() => push(useSystemSettingsStore.getState().error || '保存失败', 'error'));
+  };
 
   const handleImport = () => {
     if (importText.trim() === '') return;
@@ -135,10 +169,32 @@ export default function ProxyPoolCard() {
 
   return (
     <SettingsCard
-      title="代理池"
+      title="出口代理"
       icon={ListOrdered}
-      description="多条出口代理轮换使用;按健康度自动切换,故障时暂停任务并在恢复后继续。"
+      description="统一出口:代理池成员轮换/健康切换,或直连;所有目标流量、抓包上游与网络搜索都走这里。"
     >
+      {/* 当前出口 + 直连 */}
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-slate-900/40">
+        <span className="text-slate-500 dark:text-slate-400">当前出口:</span>
+        <span className="font-medium">
+          {pool ? (pool.entries.find((e) => e.id === pool.activeId)?.name || pool.entries.find((e) => e.id === pool.activeId)?.url || '直连') : '加载中…'}
+        </span>
+        {pool?.activeId ? (
+          <button
+            type="button"
+            className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/40"
+            disabled={directBusy || poolSaving}
+            onClick={handleDirect}
+            title="代理全部不可用时临时直连;会暴露真实出口 IP"
+          >
+            {directBusy ? '切换中…' : '切到直连'}
+          </button>
+        ) : (
+          <span className="text-xs text-amber-600 dark:text-amber-400">直连中(真实出口 IP)</span>
+        )}
+        <span className="ml-auto text-xs text-slate-400 dark:text-slate-500">抓包只负责录制;出网统一走这里</span>
+      </div>
+
       {/* 导入 */}
       <div className="grid gap-2">
         <label className="text-xs text-slate-500 dark:text-slate-400">
@@ -286,6 +342,52 @@ export default function ProxyPoolCard() {
         >
           保存健康配置
         </button>
+      </div>
+
+      {/* 出口显示与重连 */}
+      <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
+        <SwitchRow
+          label="在页面顶部展示出口 IP"
+          hint="开启后系统设置页顶部显示当前出口(直连/代理)IP与链路"
+          checked={!!settings?.showEgressIp}
+          disabled={saving}
+          onChange={(v) => save({ showEgressIp: v })
+            .then(() => push(v ? '已开启出口 IP 展示' : '已关闭出口 IP 展示', 'success'))
+            .catch(() => push(useSystemSettingsStore.getState().error || '保存失败', 'error'))}
+        />
+        <div className="mt-2 flex items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <label className="text-xs text-slate-500 dark:text-slate-400">自定义探测地址(留空 = 默认公共回显服务;内网环境可指向内网回显端点)</label>
+            <input className="input font-mono" placeholder="https://ip.example.com" value={probeUrl} disabled={saving} onChange={(e) => setProbeUrl(e.target.value)} />
+          </div>
+          <button
+            type="button"
+            className="shrink-0 rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            disabled={saving}
+            onClick={() => save({ egressProbeUrl: probeUrl.trim() })
+              .then(() => push('探测地址已保存', 'success'))
+              .catch(() => push(useSystemSettingsStore.getState().error || '保存失败', 'error'))}
+          >
+            保存
+          </button>
+        </div>
+        <details className="mt-2 text-xs">
+          <summary className="cursor-pointer select-none text-slate-500 dark:text-slate-400">断线重连策略(代理故障自动暂停任务后的恢复行为)</summary>
+          <div className="mt-2 flex flex-col gap-2 rounded-md border border-slate-200 p-3 dark:border-slate-800">
+            <div className="grid grid-cols-2 gap-2">
+              <NumberField label="重试次数上限" value={reconnectMax} min={1} disabled={saving} onChange={setReconnectMax} />
+              <NumberField label="重试间隔(秒)" value={reconnectInterval} min={1} disabled={saving} onChange={setReconnectInterval} />
+            </div>
+            <button
+              type="button"
+              className="self-start rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              disabled={saving}
+              onClick={handleSaveReconnect}
+            >
+              保存策略
+            </button>
+          </div>
+        </details>
       </div>
 
       {/* 切换记录 */}

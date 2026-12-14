@@ -118,3 +118,39 @@ WHERE name IN ('open_ports','auth','params','technologies','detail_kind','online
 		t.Fatalf("view exposes %d/7 expected legacy+projection columns", cols)
 	}
 }
+
+func TestDSLCompanyNameSearch(t *testing.T) {
+	d, store, cs := testSetup(t)
+	defer d.Close()
+
+	cid, _, err := cs.UpsertCompany("郑州三晖电气股份有限公司居民用电管理系统", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL: "http://61.173.156.75:8001", CompanyID: &cid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, dsl := range []string{"company=三晖", "company_name=三晖", "三晖", `company=="郑州三晖电气股份有限公司居民用电管理系统"`} {
+		got, err := store.QueryDSL(dsl, "", 0, 20, 0)
+		if err != nil {
+			t.Fatalf("QueryDSL(%q): %v", dsl, err)
+		}
+		if len(got) == 0 {
+			t.Fatalf("QueryDSL(%q) returned no assets", dsl)
+		}
+		for _, a := range got {
+			if a.CompanyID == nil || *a.CompanyID != cid {
+				t.Fatalf("QueryDSL(%q) returned asset outside company: %#v", dsl, a)
+			}
+		}
+	}
+	got, err := store.QueryDSL("company!=三晖", "", 0, 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("company!=三晖 returned %d assets", len(got))
+	}
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import AccessPathPanel from "@/components/asset/AccessPathPanel";
+import ResizableTable from "@/components/common/ResizableTable";
 import PrivilegeFootholdPanel from "@/components/asset/PrivilegeFootholdPanel";
 import type { TaskAssetContextRow } from "@/lib/api";
 import { getTaskAssetContext } from "@/lib/api";
@@ -35,7 +36,7 @@ export default function AssetOpsTab({ taskId }: TaskTabProps) {
           <p className="text-xs text-slate-400">暂无资产上下文</p>
         ) : (
           <div className="overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
-            <table className="min-w-full text-sm">
+            <ResizableTable tableId="asset-ops" className="min-w-full text-sm">
               <thead className="bg-slate-50 text-left text-xs text-slate-500 dark:bg-slate-900">
                 <tr>
                   <th className="px-3 py-2">资产</th>
@@ -58,7 +59,7 @@ export default function AssetOpsTab({ taskId }: TaskTabProps) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ResizableTable>
           </div>
         )}
       </section>

@@ -18,4 +18,7 @@ func TestPhasePromptSeeds(t *testing.T) {
 			t.Fatalf("cleanup prompt missing %q:\n%s", want, cleanup)
 		}
 	}
+	if !strings.Contains(seeds["recon"], "pentest_param_discover") {
+		t.Fatalf("recon prompt missing pentest_param_discover:\n%s", seeds["recon"])
+	}
 }

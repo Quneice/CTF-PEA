@@ -346,6 +346,8 @@ export interface AssetOpsListParams {
   company_id?: number;
   asset_id?: number;
   status?: string;
+  intel_type?: string;
+  q?: string;
   limit?: number;
   offset?: number;
 }
@@ -375,6 +377,44 @@ export function updateAccessPathStatus(
 
 export function listAssetCredentials(params: AssetOpsListParams = {}): Promise<unknown[]> {
   return api<unknown[]>(`/api/asset-credentials${assetOpsQuery(params)}`);
+}
+
+/** 敏感信息中心列表（server/intel_api.go）。 */
+export interface IntelItemsPage {
+  items: unknown[];
+  total: number;
+  counts: Record<string, number>;
+}
+
+export function listIntelItems(params: AssetOpsListParams = {}): Promise<IntelItemsPage> {
+  return api<IntelItemsPage>(`/api/intel-items${assetOpsQuery(params)}`);
+}
+
+export function updateIntelItemStatus(id: number, status: string): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>(`/api/intel-items/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+}
+
+export interface IntelScanState {
+  enabled: boolean;
+  cursor: number;
+}
+
+export function getIntelScanState(): Promise<IntelScanState> {
+  return api<IntelScanState>("/api/intel-scan/state");
+}
+
+export function setIntelScanEnabled(enabled: boolean): Promise<{ ok: boolean; enabled: boolean }> {
+  return api<{ ok: boolean; enabled: boolean }>("/api/intel-scan/state", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function rescanIntel(): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>("/api/intel-scan/rescan", { method: "POST", body: "{}" });
 }
 
 export function recordCredentialUsage(
@@ -430,6 +470,17 @@ export interface TaskAssetContextRow {
 
 export function getTaskAssetContext(taskId: number): Promise<TaskAssetContextRow[]> {
   return api<TaskAssetContextRow[]>(`/api/tasks/${taskId}/asset-context`);
+}
+
+/** 任务元数据（server/task_metadata.go）：名称/置顶/备注/共享全局资产。 */
+export function updateTaskMetadata(
+  taskId: string | number,
+  patch: { name?: string; pinned?: boolean; remark?: string; share_global_assets?: boolean },
+): Promise<unknown> {
+  return api(`/api/tasks/${encodeURIComponent(String(taskId))}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
 }
 
 /** 搜索引擎凭据(GET 脱敏形态,由调用方维护未改动字段)。 */

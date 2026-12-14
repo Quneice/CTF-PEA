@@ -90,3 +90,24 @@ func TestDynamicForwardProxyLoopbackConnectBypassesUpstream(t *testing.T) {
 		t.Fatalf("tunnel bytes = %q", buf)
 	}
 }
+
+func TestDynamicForwardProxyMarksUpstreamFailure(t *testing.T) {
+	fp, err := newDynamicForwardProxy(func() string { return "http://127.0.0.1:1" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fp.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	rec := httptest.NewRecorder()
+	fp.serveHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	if got := rec.Header().Get(EgressErrorHeader); got != EgressProxyUnavailable {
+		t.Fatalf("egress header = %q", got)
+	}
+	if !strings.Contains(rec.Body.String(), "proxy unavailable") {
+		t.Fatalf("body = %q", rec.Body.String())
+	}
+}

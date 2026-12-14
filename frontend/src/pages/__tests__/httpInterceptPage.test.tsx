@@ -6,6 +6,8 @@ import HttpInterceptPage from '../HttpInterceptPage';
 import { setApiBase, setApiToken } from '@/lib/api';
 import { useHttpInterceptStore } from '@/stores/useHttpInterceptStore';
 import { useRepeaterStore } from '@/stores/useRepeaterStore';
+import { useSystemSettingsStore } from '@/stores/useSystemSettingsStore';
+import type { SystemSettings } from '@/lib/types';
 
 // 页面契约(Task 5 brief):
 // - 控制条:拦截开关、超时输入、规则编辑、启动浏览器、CA 下载/安装
@@ -186,6 +188,32 @@ describe('HttpInterceptPage', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /启动浏览器/ }));
     expect(await screen.findByText(/仅桌面版|未检测到|不可用/)).toBeTruthy();
+  });
+
+  it('桌面启动浏览器成功后把捕获状态同步到顶栏 store', async () => {
+    const launch = vi.fn().mockResolvedValue({ pid: 4321, proxyAddr: 'http://127.0.0.1:18888' });
+    vi.stubGlobal('go', {
+      main: {
+        App: {
+          BrowserLaunch: launch,
+          BackendAddr: async () => 'http://test.local',
+        },
+      },
+    });
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/traffic/intercept')) return jsonResponse(200, STATE);
+      if (url.endsWith('/pending')) return jsonResponse(200, []);
+      if (url === 'http://test.local/api/settings') return jsonResponse(200, { traffic_capture: false });
+      return jsonResponse(404, { error: 'unexpected ' + url });
+    });
+    useSystemSettingsStore.setState({ settings: { trafficCapture: false } as SystemSettings, saving: false, error: null });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /启动浏览器/ }));
+
+    await waitFor(() => expect(launch).toHaveBeenCalled());
+    await waitFor(() => expect(useSystemSettingsStore.getState().settings?.trafficCapture).toBe(true));
   });
 });
 

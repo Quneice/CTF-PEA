@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import DebouncedSearch from '@/components/common/DebouncedSearch';
+import ResizableTable from '@/components/common/ResizableTable';
 import EmptyState from '@/components/common/EmptyState';
 import Tabs from '@/components/common/Tabs';
 import type { SSProject, SSTask, SyncResult, SyncStatus } from '@/lib/types';
@@ -350,7 +351,7 @@ function SyncWorkbench() {
 
       {/* 目标列表 */}
       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-        <table className="w-full text-sm">
+        <ResizableTable tableId="sync-rules" className="w-full text-sm">
           <thead>
             <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
               <th className="w-10 px-3 py-2.5">
@@ -391,7 +392,7 @@ function SyncWorkbench() {
               </tr>
             )}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
 
       {/* 服务端分页:行数满页才可能还有下一页(上游同款) */}

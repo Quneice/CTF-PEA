@@ -11,7 +11,7 @@ import (
 )
 
 // reconToolEnum 是 get_recon_results 的 tool_id 枚举说明（与 server 白名单一致）。
-const reconToolEnum = "pentest.scan.dir-enum | pentest.scan.port-scan | pentest.scan.web-fingerprint | pentest.scan.subdomain-enum | pentest.scan.jsfinder | web.http_headers"
+const reconToolEnum = "pentest.scan.dir-enum | pentest.scan.port-scan | pentest.scan.web-fingerprint | pentest.scan.subdomain-enum | pentest.scan.jsfinder | pentest.scan.param-discover | web.http_headers"
 
 // getReconResults 注册只读查询工具；store 经 SetAssetStore 注入（t.as.Recon()）。
 func (t *ToolSet) getReconResults() actool.CoreTool {

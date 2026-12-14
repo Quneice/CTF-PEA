@@ -15,6 +15,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import Drawer from '@/components/common/Drawer';
 import EmptyState from '@/components/common/EmptyState';
 import Modal from '@/components/common/Modal';
+import ResizableTable from '@/components/common/ResizableTable';
 import { formatBytes } from '@/lib/formatters';
 import type { WorkspaceEntry } from '@/lib/types';
 import { crumbsOf, useWorkspaceStore } from '@/stores/useWorkspaceStore';
@@ -194,7 +195,7 @@ export default function WorkspacePage() {
         />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-sm">
+          <ResizableTable tableId="workspace" className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="px-4 py-2.5 font-medium">名称</th>
@@ -263,7 +264,7 @@ export default function WorkspacePage() {
                 </tr>
               )}
             </tbody>
-          </table>
+          </ResizableTable>
         </div>
       )}
 

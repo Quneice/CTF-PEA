@@ -31,6 +31,10 @@ type ndayStatusResponse struct {
 	Pocs        int            `json:"pocs"`
 	Build       ndayBuildState `json:"build"`
 	Error       string         `json:"error,omitempty"`
+
+	NucleiPath    string `json:"nuclei_path,omitempty"`
+	NucleiFound   bool   `json:"nuclei_found"`
+	NucleiVersion string `json:"nuclei_version,omitempty"`
 }
 
 // initNday reads the saved root and starts a background sync when it exists.
@@ -127,6 +131,8 @@ func (s *Server) ndayStatusSnapshot() ndayStatusResponse {
 	build := s.ndayBuild
 	s.ndayMu.Unlock()
 	resp := ndayStatusResponse{Root: root, Build: build}
+	resp.NucleiPath, resp.NucleiVersion = s.nucleiInfo()
+	resp.NucleiFound = resp.NucleiPath != ""
 	if s.m != nil && s.m.pg != nil {
 		if _, ok, err := s.m.pg.GetSetting("nday.root"); err == nil && !ok {
 			resp.DefaultRoot = ndaylib.DefaultRoot()
@@ -154,4 +160,36 @@ func (s *Server) ndayRootPath() string {
 	s.ndayMu.Lock()
 	defer s.ndayMu.Unlock()
 	return s.ndayRoot
+}
+
+// nucleiInfo resolves and caches the configured/detected nuclei binary. Version
+// probing spawns the binary, so it runs once per settings change.
+func (s *Server) nucleiInfo() (path, version string) {
+	saved := ""
+	if s.m != nil && s.m.pg != nil {
+		if v, ok, err := s.m.pg.GetSetting("nday.nuclei"); err == nil && ok {
+			saved = v
+		}
+	}
+	s.ndayMu.Lock()
+	defer s.ndayMu.Unlock()
+	if s.ndayNucleiChecked && s.ndayNucleiSaved == saved {
+		return s.ndayNucleiPath, s.ndayNucleiVersion
+	}
+	path = ndaylib.ResolveNucleiPath(saved)
+	version = ""
+	if path != "" {
+		version = ndaylib.NucleiVersion(path)
+	}
+	s.ndayNucleiSaved = saved
+	s.ndayNucleiPath = path
+	s.ndayNucleiVersion = version
+	s.ndayNucleiChecked = true
+	return path, version
+}
+
+func (s *Server) invalidateNucleiCache() {
+	s.ndayMu.Lock()
+	s.ndayNucleiChecked = false
+	s.ndayMu.Unlock()
 }

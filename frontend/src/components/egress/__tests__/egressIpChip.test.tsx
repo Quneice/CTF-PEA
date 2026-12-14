@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import EgressIpChip from "../EgressIpChip";
 import type { SystemSettings } from "@/lib/types";
@@ -60,6 +60,34 @@ describe("EgressIpChip", () => {
     });
     render(<EgressIpChip />);
     expect((await screen.findByText("探测失败")).textContent).toBe("探测失败");
+  });
+
+
+  it("代理失败时显示直连按钮并 POST /api/egress/direct", async () => {
+    useEgressIpStore.setState({
+      data: snapshot({ ok: false, ip: "", error: "proxy unavailable" }),
+      loading: false,
+      error: null,
+    });
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    let directCalled = false;
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input) === "/api/egress/direct") {
+        directCalled = true;
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, direct: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      const body = directCalled
+        ? { ok: true, ip: "1.2.3.4", route: "direct", route_label: "直连" }
+        : { ok: false, route: "global", route_label: "全局代理", error: "proxy unavailable" };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    render(<EgressIpChip />);
+    fireEvent.click(await screen.findByRole("button", { name: "切到直连" }));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u, init]) => String(u) === "/api/egress/direct" && init?.method === "POST")).toBe(true);
+    });
+    expect(confirmSpy).toHaveBeenCalled();
+    confirmSpy.mockRestore();
   });
 
   it("hides when show_egress_ip is off", () => {

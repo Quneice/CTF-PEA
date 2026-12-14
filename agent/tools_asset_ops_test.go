@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Quneice/CTF-PEA/db"
@@ -293,4 +295,107 @@ func jsonID(t *testing.T, v any) int64 {
 		t.Fatalf("result id = %v", m["id"])
 	}
 	return int64(f)
+}
+
+func TestRecordAssetIntelToolTypeEnum(t *testing.T) {
+	ts := NewToolSet(nil, "")
+	raw, err := json.Marshal(ts.recordAssetIntelTool().InputSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := string(raw)
+	for _, want := range []string{"api_key", "cloud_key", "user_record", "company", "phone"} {
+		if !strings.Contains(schema, `"`+want+`"`) {
+			t.Fatalf("schema missing intel type %q: %s", want, schema)
+		}
+	}
+	readSchema, _ := json.Marshal(ts.listAssetIntelTool().InputSchema())
+	if !strings.Contains(string(readSchema), `"intel_type"`) || !strings.Contains(string(readSchema), `"query"`) {
+		t.Fatalf("read schema missing filters: %s", readSchema)
+	}
+}
+
+func TestListAssetsHintsWhenGlobalAssetsNotShared(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	as := d.Assets()
+	cs := d.Companies()
+	cid, _, err := cs.UpsertCompany("郑州三晖电气股份有限公司居民用电管理系统", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+		URL: "http://61.173.156.75:8001", CompanyID: &cid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("company-lookup", "hint test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(as, cs)
+	ts.taskID = task.ID
+
+	out, ok := callReadJSON(t, ts.listAssets(), `{"dsl":"三晖"}`).(map[string]any)
+	if !ok {
+		t.Fatal("unexpected result shape")
+	}
+	if n, _ := out["count"].(float64); n != 0 {
+		t.Fatalf("isolated task should not see global assets: %#v", out)
+	}
+	hint, _ := out["hint"].(string)
+	if !strings.Contains(hint, "共享全局资产") {
+		t.Fatalf("missing sharing hint: %#v", out)
+	}
+
+	// 公司名可以跨任务查到（只给名称/资产数，不泄露资产明细）。
+	companiesOut, ok := callReadJSON(t, ts.listCompanies(), `{"search":"三晖"}`).(map[string]any)
+	if !ok {
+		t.Fatal("unexpected companies result shape")
+	}
+	companies, _ := companiesOut["companies"].([]any)
+	if len(companies) != 1 {
+		t.Fatalf("global company search = %#v", companiesOut)
+	}
+	found := companies[0].(map[string]any)
+	if found["id"] != float64(cid) || found["visible"] != false {
+		t.Fatalf("global company match = %#v", found)
+	}
+	if n, _ := found["asset_count"].(float64); n == 0 {
+		t.Fatalf("global company asset_count = %#v", found)
+	}
+	if ch, _ := companiesOut["hint"].(string); !strings.Contains(ch, "未共享") {
+		t.Fatalf("global search hint = %#v", companiesOut)
+	}
+	// 不传 search 也应能看到全局公司名称（visible=false）。
+	allOut, _ := callReadJSON(t, ts.listCompanies(), `{}`).(map[string]any)
+	all, _ := allOut["companies"].([]any)
+	foundInAll := false
+	for _, c := range all {
+		row, _ := c.(map[string]any)
+		if row["id"] == float64(cid) {
+			foundInAll = true
+			if row["visible"] != false {
+				t.Fatalf("unshared company should be visible=false: %#v", row)
+			}
+		}
+	}
+	if !foundInAll {
+		t.Fatalf("unshared company missing from default list: %#v", allOut)
+	}
+
+	if _, err := d.Exec(`UPDATE tasks SET share_global_assets=1 WHERE id=?1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	out, ok = callReadJSON(t, ts.listAssets(), `{"dsl":"三晖"}`).(map[string]any)
+	if !ok {
+		t.Fatal("unexpected result shape")
+	}
+	if n, _ := out["count"].(float64); n == 0 {
+		t.Fatalf("shared task should see company assets: %#v", out)
+	}
+	if _, exists := out["hint"]; exists {
+		t.Fatalf("unexpected hint on shared task: %#v", out)
+	}
 }

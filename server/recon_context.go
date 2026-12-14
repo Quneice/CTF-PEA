@@ -223,6 +223,20 @@ func reconToolLines(r db.ReconRecord) []string {
 				return []string{"- 子域：" + strings.Join(parts, "、")}
 			}
 		}
+	case "pentest.scan.param-discover":
+		if rows := capAny(r.Summary["rows"], reconCtxLinesPerTool); len(rows) > 0 {
+			parts := make([]string, 0, len(rows))
+			for _, row := range rows {
+				m, ok := row.(map[string]any)
+				if !ok {
+					continue
+				}
+				parts = append(parts, fmt.Sprintf("%s(%s)", reconSafe(m["param"]), reconSafe(m["confidence"])))
+			}
+			if len(parts) > 0 {
+				return []string{"- 隐藏参数：" + strings.Join(parts, "、")}
+			}
+		}
 	case "pentest.scan.dir-enum":
 		if rows := capAny(r.Summary["rows"], reconCtxLinesPerTool); len(rows) > 0 {
 			parts := make([]string, 0, len(rows))

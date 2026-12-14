@@ -43,10 +43,11 @@ var BuildVersion = "v0.3.30-ctf-pentest.3"
 // Server exposes the CTF-PENTEST backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	scheduleMu sync.Mutex
-	m          *Manager
-	engine     *Engine
-	ctx        context.Context
+	scheduleMu  sync.Mutex
+	intelScanMu sync.Mutex
+	m           *Manager
+	engine      *Engine
+	ctx         context.Context
 	dataDir    string
 	fuzzMu     sync.Mutex
 	fuzz       *fuzzRegistry
@@ -65,6 +66,12 @@ type Server struct {
 	ndayRunning map[int64]bool
 	ndayWG      sync.WaitGroup
 	ndayOnce    sync.Once
+
+	// Cached nuclei detection (guarded by ndayMu).
+	ndayNucleiSaved   string
+	ndayNucleiPath    string
+	ndayNucleiVersion string
+	ndayNucleiChecked bool
 
 	skillDir  string // root directory for skill subdirectories
 	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
@@ -618,6 +625,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent = agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win) // chat page runner
 	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	s.chatAgent.SetProxyProvider(s.m.ProxyAddr)
+	s.chatAgent.SetBashProxy(s.m.AgentBashProxyAddr(), s.m.AgentBashCA())
 	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
 	s.chatAgent.SetGuard(s.chatGuard())
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
@@ -822,6 +830,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetProxyProvider(s.m.ProxyAddr)
+	ca.SetBashProxy(s.m.AgentBashProxyAddr(), s.m.AgentBashCA())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
@@ -892,6 +901,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/nday/docs/{id}/generate-poc", s.ndayGeneratePoc)
 	mux.HandleFunc("GET /api/nday/generations/{id}", s.ndayGetGeneration)
 	mux.HandleFunc("GET /api/nday/pocs", s.ndayListPocs)
+	mux.HandleFunc("POST /api/nday/pocs/export", s.ndayExportPocs)
 	mux.HandleFunc("GET /api/nday/pocs/{id}", s.ndayGetPoc)
 	mux.HandleFunc("PUT /api/nday/pocs/{id}", s.ndayUpdatePoc)
 	mux.HandleFunc("POST /api/nday/pocs/{id}/validate", s.ndayValidatePoc)
@@ -1029,6 +1039,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/asset-credentials/{id}/usages", s.recordCredentialUsage)
 	mux.HandleFunc("GET /api/asset-privileges", s.listAssetPrivileges)
 	mux.HandleFunc("GET /api/asset-footholds", s.listAssetFootholds)
+	// 敏感信息中心：自动扫描（流量 + 工具产物）与人工记录的统一查询/确认。
+	mux.HandleFunc("GET /api/intel-items", s.listIntelItems)
+	mux.HandleFunc("PATCH /api/intel-items/{id}", s.patchIntelItem)
+	mux.HandleFunc("GET /api/intel-scan/state", s.getIntelScanState)
+	mux.HandleFunc("PUT /api/intel-scan/state", s.putIntelScanState)
+	mux.HandleFunc("POST /api/intel-scan/rescan", s.rescanIntel)
 	mux.HandleFunc("GET /api/attack-steps", s.listAttackSteps)
 	mux.HandleFunc("GET /api/network/options", s.networkOptions)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
@@ -1102,6 +1118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("POST /api/gc", s.gc)
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)
+	mux.HandleFunc("GET /api/traffic/stats", s.getTrafficStats)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
 	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
 	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
@@ -1159,6 +1176,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/proxy/test", s.testEgressProxy)
 	// 当前实际出口 IP（捕获开经 MITM，关经全局代理/直连），供顶栏实时展示。
 	mux.HandleFunc("GET /api/egress/ip", s.getCurrentEgress)
+	// 出口代理全部不可用时，用户确认风险后临时直连（持久化，可在代理池重新激活代理）。
+	mux.HandleFunc("POST /api/egress/direct", s.setEgressDirect)
 	mux.HandleFunc("GET /api/settings/proxy-pool", s.getProxyPool)
 	mux.HandleFunc("POST /api/settings/proxy-pool/import", s.importProxyPool)
 	mux.HandleFunc("PUT /api/settings/proxy-pool/{id}", s.updateProxyPool)
@@ -4382,9 +4401,12 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Backend) != "" {
 		backend = req.Backend
 	}
-	// Proxy is taken from the form as-is (empty = direct), so testing reflects exactly
-	// what's shown — including an intentional "clear proxy to test direct" before saving.
+	// 搜索出口已合并到统一出口：请求未显式给代理时，使用本地转发器
+	// （代理池/直连/捕获上游统一解析），不再测试“直连”。
 	proxy := strings.TrimSpace(req.Proxy)
+	if proxy == "" {
+		proxy = s.m.ForwardProxyAddr()
+	}
 	// API keys are secrets the form omits when already saved, so fall back to stored.
 	braveKey := storedBraveKey
 	if strings.TrimSpace(req.BraveKey) != "" {

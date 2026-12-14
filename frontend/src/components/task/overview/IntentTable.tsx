@@ -1,5 +1,6 @@
 import { AlertTriangle, Compass, Loader2, RotateCw } from 'lucide-react';
 import EmptyState from '@/components/common/EmptyState';
+import ResizableTable from '@/components/common/ResizableTable';
 import { formatDate } from '@/lib/formatters';
 import { isRerunnable, useTaskOverviewStore } from '@/stores/useTaskOverviewStore';
 
@@ -98,7 +99,7 @@ export default function IntentTable({ taskId }: IntentTableProps) {
       {error && <p className="text-xs text-red-500">{error}</p>}
 
       <div className="max-h-96 overflow-y-auto pr-1">
-        <table className="w-full text-sm">
+        <ResizableTable tableId="task-intents" className="w-full text-sm">
           <thead className="sticky top-0 bg-white dark:bg-slate-900">
             <tr className="border-b border-slate-200 text-left text-xs text-slate-400 dark:border-slate-700 dark:text-slate-500">
               <th className="py-1.5 pr-3 font-medium">状态</th>
@@ -147,7 +148,7 @@ export default function IntentTable({ taskId }: IntentTableProps) {
               );
             })}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
     </div>
   );

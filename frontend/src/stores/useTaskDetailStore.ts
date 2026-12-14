@@ -3,7 +3,7 @@
 // sessions: GET /api/exploration/main-sessions?task=<id> → {sessions:[{seq,created_at}],current}
 // findings: GET /api/exploration/findings?task=<id>      → FindingDTO[](节点态)
 import { create } from "zustand";
-import { ApiError, api } from "../lib/api";
+import { ApiError, api, updateTaskMetadata } from "../lib/api";
 import { mapFindingAssets, type FindingAssetVm, type RawFindingAsset } from "./findingDto";
 import type { FindingSeverity } from "./useTasksStore";
 
@@ -15,6 +15,7 @@ export interface TaskOverview {
   remark: string;
   status: string;
   paused: boolean;
+  shareGlobalAssets?: boolean;
   goalsTotal: number;
   goalsMet: number;
   inFlight: number;
@@ -53,6 +54,7 @@ interface RawOverview {
   remark?: string;
   status?: string;
   paused?: boolean;
+  share_global_assets?: boolean;
   goals_total?: number;
   goals_met?: number;
   in_flight?: number;
@@ -84,6 +86,7 @@ interface TaskDetailState {
   error: string | null;
   open: (id: string) => Promise<void>;
   control: (action: "pause" | "resume") => Promise<boolean>;
+  setShareGlobalAssets: (value: boolean) => Promise<void>;
   /** 处置状态 PATCH 成功后就地更新对应行(按节点 id),无需重新拉接口 */
   updateFindingStatus: (nodeId: string, status: string) => void;
   close: () => void;
@@ -105,6 +108,7 @@ function mapOverview(t: RawOverview): TaskOverview {
     remark: t.remark ?? "",
     status: t.status ?? "created",
     paused: t.paused ?? false,
+    shareGlobalAssets: t.share_global_assets ?? false,
     goalsTotal: t.goals_total ?? 0,
     goalsMet: t.goals_met ?? 0,
     inFlight: t.in_flight ?? 0,
@@ -174,6 +178,17 @@ export const useTaskDetailStore = create<TaskDetailState>()((set, get) => ({
     } catch (e) {
       set({ error: e instanceof ApiError ? e.message : "操作失败" });
       return false;
+    }
+  },
+
+  setShareGlobalAssets: async (value) => {
+    const id = get().taskId;
+    if (!id) return;
+    try {
+      await updateTaskMetadata(id, { share_global_assets: value });
+      set((s) => (s.overview ? { overview: { ...s.overview, shareGlobalAssets: value } } : {}));
+    } catch (e) {
+      set({ error: e instanceof ApiError ? e.message : "更新共享全局资产失败" });
     }
   },
 

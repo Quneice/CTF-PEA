@@ -13,6 +13,7 @@ import {
   Shield,
   Smartphone,
 } from 'lucide-react';
+import ResizableTable from '@/components/common/ResizableTable';
 import type { AssetTreeNode } from '@/lib/types';
 import { formatDate } from '@/lib/formatters';
 import {
@@ -418,18 +419,11 @@ export default function AssetLibraryTree({
         </p>
       )}
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
-        <table className="w-full min-w-[980px] table-fixed border-collapse text-sm">
-          <colgroup>
-            <col className="w-[22%]" />
-            <col className="w-[20%]" />
-            <col className="w-[8%]" />
-            <col className="w-[8%]" />
-            <col className="w-[9%]" />
-            <col className="w-[7%]" />
-            <col className="w-[13%]" />
-            <col className="w-[8%]" />
-            <col className="w-[5%]" />
-          </colgroup>
+        <ResizableTable
+          tableId="asset-library"
+          className="w-full min-w-[980px] border-collapse text-sm"
+          initialWidths={[0.22, 0.2, 0.08, 0.08, 0.09, 0.07, 0.13, 0.08, 0.05]}
+        >
           <thead className="sticky top-0 z-10 bg-slate-50 text-left text-[11px] text-slate-500 dark:bg-slate-900 dark:text-slate-400">
             <tr>
               <th className="px-2 py-1.5 font-medium">资产</th>
@@ -475,7 +469,7 @@ export default function AssetLibraryTree({
               ))
             )}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
       {flatRows.length > TREE_PAGE_SIZE && !loading ? (
         <Pagination page={currentPage} totalPages={totalPages} onPage={setPage} total={flatRows.length} />

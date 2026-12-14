@@ -23,6 +23,7 @@ export interface ReconRecord {
 /** 工作台内置的 6 个侦察工具(顺序即 tab 顺序)。 */
 export const RECON_TOOLS: { id: string; label: string }[] = [
   { id: 'pentest.scan.dir-enum', label: '目录枚举' },
+  { id: 'pentest.scan.param-discover', label: '隐藏参数' },
   { id: 'pentest.scan.port-scan', label: '端口扫描' },
   { id: 'pentest.scan.web-fingerprint', label: 'Web 指纹' },
   { id: 'pentest.scan.subdomain-enum', label: '子域名枚举' },

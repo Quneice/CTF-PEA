@@ -35,29 +35,50 @@ func (s *Server) ndaySaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Root string `json:"root"`
+		Root       *string `json:"root"`
+		NucleiPath *string `json:"nuclei_path"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "无效的请求体")
 		return
 	}
-	root := strings.TrimSpace(req.Root)
-	if root != "" {
-		fi, err := os.Stat(root)
-		if err != nil || !fi.IsDir() {
-			writeErr(w, http.StatusBadRequest, "根目录不存在或不是目录")
+	root := ""
+	if req.Root != nil {
+		root = strings.TrimSpace(*req.Root)
+		if root != "" {
+			fi, err := os.Stat(root)
+			if err != nil || !fi.IsDir() {
+				writeErr(w, http.StatusBadRequest, "根目录不存在或不是目录")
+				return
+			}
+		}
+		if err := s.m.pg.SetSetting("nday.root", root); err != nil {
+			writeErr(w, http.StatusInternalServerError, "保存根目录失败: "+err.Error())
 			return
 		}
 	}
-	if err := s.m.pg.SetSetting("nday.root", root); err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存根目录失败: "+err.Error())
-		return
+	if req.NucleiPath != nil {
+		nucleiPath := strings.TrimSpace(*req.NucleiPath)
+		if nucleiPath != "" {
+			fi, err := os.Stat(nucleiPath)
+			if err != nil || fi.IsDir() {
+				writeErr(w, http.StatusBadRequest, "Nuclei 可执行文件不存在")
+				return
+			}
+		}
+		if err := s.m.pg.SetSetting("nday.nuclei", nucleiPath); err != nil {
+			writeErr(w, http.StatusInternalServerError, "保存 Nuclei 路径失败: "+err.Error())
+			return
+		}
+		s.invalidateNucleiCache()
 	}
-	s.ndayMu.Lock()
-	s.ndayRoot = root
-	s.ndayMu.Unlock()
-	if root != "" {
-		s.startNdayBuild(root)
+	if req.Root != nil {
+		s.ndayMu.Lock()
+		s.ndayRoot = root
+		s.ndayMu.Unlock()
+		if root != "" {
+			s.startNdayBuild(root)
+		}
 	}
 	writeJSON(w, http.StatusOK, s.ndayStatusSnapshot())
 }

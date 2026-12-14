@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useFuzzStore } from "../../stores/useFuzzStore";
+import ResizableTable from "../common/ResizableTable";
 
 const BTN =
   "inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800";
@@ -156,7 +157,7 @@ export default function FuzzCaptchaPanel({ positions }: { positions: string[] })
           </div>
 
           {probeResults && probeResults.length > 0 && (
-            <table className="w-full text-left text-xs">
+            <ResizableTable tableId="fuzz-captcha" className="w-full text-left text-xs">
               <thead className="text-slate-500 dark:text-slate-400">
                 <tr>
                   <th className="px-2 py-1">策略</th>
@@ -175,7 +176,7 @@ export default function FuzzCaptchaPanel({ positions }: { positions: string[] })
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ResizableTable>
           )}
 
           {push ? <p className="text-xs text-rose-500">{push}</p> : null}

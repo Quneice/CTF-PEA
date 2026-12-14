@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Ban, Pencil, Plus, Trash2 } from 'lucide-react';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
+import ResizableTable from '@/components/common/ResizableTable';
 import Drawer from '@/components/common/Drawer';
 import EmptyState from '@/components/common/EmptyState';
 import Select from '@/components/common/Select';
@@ -144,7 +145,7 @@ export default function InterceptAssetsPage() {
             />
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <ResizableTable tableId="intercept-assets" className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="w-32 px-4 py-2.5 font-medium">类型</th>
@@ -163,8 +164,8 @@ export default function InterceptAssetsPage() {
                   <td className="px-4 py-2.5">
                     <KindBadge kind={rule.kind} />
                   </td>
-                  <td className="max-w-[280px] px-4 py-2.5">
-                    <code className="block truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">{rule.pattern}</code>
+                  <td className="px-4 py-2.5">
+                    <code className="block break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">{rule.pattern}</code>
                   </td>
                   <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">
                     <div className="flex items-center gap-1.5">
@@ -202,7 +203,7 @@ export default function InterceptAssetsPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResizableTable>
         )}
       </div>
 

@@ -296,6 +296,57 @@ func TestPhaseSkillCatalogCoversBundledSkills(t *testing.T) {
 	}
 }
 
+func TestEnsurePhaseMCPGroupParamDiscover(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if _, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	reconID, err := d.SaveMCP(&db.MCPServer{
+		Name: pentestToolsMCPName + " · 信息收集", Transport: "http", URL: "http://127.0.0.1:1",
+		Enabled: true, ToolFilter: []string{"pentest_dir_enum"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An empty filter means "user has not narrowed this group"; the migration
+	// must not inject tools into it.
+	vulnID, err := d.SaveMCP(&db.MCPServer{
+		Name: pentestToolsMCPName + " · 漏洞测试", Transport: "http", URL: "http://127.0.0.1:1",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSetting("phase_agents_mcp_groups_v1", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range rows {
+		switch m.ID {
+		case reconID:
+			if !containsString(m.ToolFilter, "pentest_param_discover") {
+				t.Fatalf("param_discover not added to recon: %#v", m.ToolFilter)
+			}
+			if !containsString(m.ToolFilter, "pentest_dir_enum") {
+				t.Fatalf("existing recon filter lost: %#v", m.ToolFilter)
+			}
+		case vulnID:
+			if len(m.ToolFilter) != 0 {
+				t.Fatalf("empty filter must stay empty: %#v", m.ToolFilter)
+			}
+		}
+	}
+	if v, _, _ := d.GetSetting("phase_agents_mcp_groups_param_discover_v1"); v != "true" {
+		t.Fatalf("migration flag = %q", v)
+	}
+}
+
 func TestEnsurePhaseMCPGroupListener(t *testing.T) {
 	s, d, _ := newPhaseSeedServer(t)
 	if _, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true}); err != nil {
@@ -338,5 +389,120 @@ func TestEnsurePhaseMCPGroupListener(t *testing.T) {
 	}
 	if v, _, _ := d.GetSetting("phase_agents_mcp_groups_listener_v1"); v != "true" {
 		t.Fatalf("migration flag = %q", v)
+	}
+}
+
+func TestSeedPhaseAgentIntelTools(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	tools := []string{"record_asset_intel", "list_asset_intel"}
+	for _, key := range tools {
+		if err := d.SeedTool(key, "", json.RawMessage(`{}`), json.RawMessage(`["worker"]`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.seedPhaseAgentIntelTools(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentIntelTools(); err != nil { // 幂等
+		t.Fatal(err)
+	}
+	phases := []string{"recon", "vuln_test", "exploit"}
+	for _, key := range tools {
+		var raw []byte
+		if err := d.QueryRow(`SELECT agents FROM tools WHERE key=?1`, key).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var agents []string
+		if err := json.Unmarshal(raw, &agents); err != nil {
+			t.Fatal(err)
+		}
+		for _, phase := range phases {
+			count := 0
+			for _, a := range agents {
+				if a == phase {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("%s bound to %s %d times: %v", key, phase, count, agents)
+			}
+		}
+	}
+	if v, _, _ := d.GetSetting("phase_agents_intel_tools_v1"); v != "true" {
+		t.Fatalf("migration flag = %q", v)
+	}
+}
+
+func TestSeedPhaseAgentCompanyTool(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if err := d.SeedTool("list_companies", "", json.RawMessage(`{}`), json.RawMessage(`["mainagent"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentCompanyTool(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentCompanyTool(); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := d.QueryRow(`SELECT agents FROM tools WHERE key='list_companies'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var agents []string
+	if err := json.Unmarshal(raw, &agents); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"recon", "vuln_test", "exploit", "privesc", "lateral"} {
+		count := 0
+		for _, a := range agents {
+			if a == phase {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("list_companies bound to %s %d times: %v", phase, count, agents)
+		}
+	}
+	if v, _, _ := d.GetSetting("phase_agents_company_tool_v1"); v != "true" {
+		t.Fatalf("migration flag = %q", v)
+	}
+}
+
+func TestRefreshBuiltinToolSpecsPreservesUserEdits(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if err := d.SeedTool("list_assets",
+		"查询资产库：DSL 表达式搜索，旧描述 port/status_code/company_id(整数)。",
+		json.RawMessage(`{}`), json.RawMessage(`["worker"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SeedTool("list_companies",
+		"旧描述。可选 search 按公司名模糊过滤(不区分大小写)，留空返回全部。",
+		json.RawMessage(`{}`), json.RawMessage(`["mainagent"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SeedTool("record_asset_intel", "用户自定义描述", json.RawMessage(`{}`), json.RawMessage(`["worker"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refreshBuiltinToolSpecs(); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"list_assets":    "company/company_name",
+		"list_companies": "visible=false",
+	} {
+		var desc string
+		if err := d.QueryRow(`SELECT description FROM tools WHERE key=?1`, key).Scan(&desc); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(desc, want) {
+			t.Fatalf("%s description not refreshed: %q", key, desc)
+		}
+	}
+	var custom string
+	if err := d.QueryRow(`SELECT description FROM tools WHERE key='record_asset_intel'`).Scan(&custom); err != nil {
+		t.Fatal(err)
+	}
+	if custom != "用户自定义描述" {
+		t.Fatalf("user-edited description overwritten: %q", custom)
 	}
 }

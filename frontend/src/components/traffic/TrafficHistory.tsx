@@ -21,7 +21,9 @@ import ConfirmDialog from "../common/ConfirmDialog";
 import DebouncedSearch from "../common/DebouncedSearch";
 import Drawer from "../common/Drawer";
 import Pagination from "../common/Pagination";
+import ResizableTable from "../common/ResizableTable";
 import Select from "../common/Select";
+import TrafficStats from "./TrafficStats";
 
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const PAGE_SIZES = [25, 50, 100, 200];
@@ -193,6 +195,8 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
   const [sending, setSending] = useState<string | null>(null);
   // 高级筛选行收起态:默认收起,给列表让行数
   const [advOpen, setAdvOpen] = useState(false);
+  // 「列表 / 统计」视图:统计视图复用同一套筛选与任务域
+  const [view, setView] = useState<"list" | "stats">("list");
 
   // 文本筛选的本地输入态:关键词走 DebouncedSearch 自带防抖,其余 300ms 防抖提交
   const [qInput, setQInput] = useState(filters.q);
@@ -207,9 +211,15 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
   // 任务域切换(全局页 ↔ 详情 tab):重置筛选并重新拉取;卸载停掉自动刷新
   useEffect(() => {
     void applyScope(taskIdScope);
-    startAutoRefresh();
     return () => stopAutoRefresh();
-  }, [taskIdScope, applyScope, startAutoRefresh, stopAutoRefresh]);
+  }, [taskIdScope, applyScope, stopAutoRefresh]);
+
+  // 列表视图才跑 5s 自动刷新;统计视图有自己的手动刷新,避免后台空拉列表
+  useEffect(() => {
+    if (view === "list") startAutoRefresh();
+    else stopAutoRefresh();
+    return () => stopAutoRefresh();
+  }, [view, startAutoRefresh, stopAutoRefresh]);
 
   /** 行操作「发送到 Repeater」:拉原文 → seedFromEvidence → 跳工作台。 */
   async function sendToRepeater(e: TrafficExchange) {
@@ -268,8 +278,34 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
         )}
       </div>
 
-      {/* 工具条:host 下拉 / 方法 / 关键词 / 页大小 / 刷新 / 删除(仅全局页) */}
+      {/* 工具条:视图切换 / host 下拉 / 方法 / 关键词 / 页大小 / 刷新 / 删除(仅全局页) */}
       <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex overflow-hidden rounded-md border border-slate-300 text-xs dark:border-slate-700">
+          <button
+            type="button"
+            onClick={() => setView("list")}
+            aria-pressed={view === "list"}
+            className={
+              view === "list"
+                ? "bg-emerald-600 px-2.5 py-1.5 font-medium text-white"
+                : "px-2.5 py-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            }
+          >
+            列表
+          </button>
+          <button
+            type="button"
+            onClick={() => setView("stats")}
+            aria-pressed={view === "stats"}
+            className={
+              view === "stats"
+                ? "bg-emerald-600 px-2.5 py-1.5 font-medium text-white"
+                : "px-2.5 py-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            }
+          >
+            统计
+          </button>
+        </div>
         <Select
           value={filters.host}
           onChange={(v) => setFilter({ host: v })}
@@ -302,46 +338,50 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
           {advOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
           高级筛选
         </button>
-        <Select
-          value={String(size)}
-          onChange={(v) => setSize(Number(v))}
-          options={PAGE_SIZES.map((n) => ({ value: String(n), label: `${n} 条/页` }))}
-        />
-        <button
-          type="button"
-          onClick={() => useTrafficStore.getState().load()}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          disabled={loading}
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          刷新
-        </button>
-        {!taskIdScope && (
+        {view === "list" && (
           <>
+            <Select
+              value={String(size)}
+              onChange={(v) => setSize(Number(v))}
+              options={PAGE_SIZES.map((n) => ({ value: String(n), label: `${n} 条/页` }))}
+            />
             <button
               type="button"
-              onClick={() => setDeleteMode("filter")}
-              disabled={!filters.host.trim() || deleting}
-              title={filters.host.trim() ? undefined : "先在 host 下拉选定目标,再删除其全部流量"}
-              className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1.5 text-xs text-white hover:bg-red-500 disabled:opacity-50"
+              onClick={() => useTrafficStore.getState().load()}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              disabled={loading}
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              删除该目标流量
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              刷新
             </button>
-            <button
-              type="button"
-              onClick={() => setDeleteMode("all")}
-              disabled={deleting || count === 0}
-              title={count > 0 ? undefined : "当前没有可清空的流量"}
-              className="inline-flex items-center gap-1 rounded-md border border-red-300 px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
-            >
-              清空全部
-            </button>
+            {!taskIdScope && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDeleteMode("filter")}
+                  disabled={!filters.host.trim() || deleting}
+                  title={filters.host.trim() ? undefined : "先在 host 下拉选定目标,再删除其全部流量"}
+                  className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1.5 text-xs text-white hover:bg-red-500 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除该目标流量
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteMode("all")}
+                  disabled={deleting || count === 0}
+                  title={count > 0 ? undefined : "当前没有可清空的流量"}
+                  className="inline-flex items-center gap-1 rounded-md border border-red-300 px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
+                >
+                  清空全部
+                </button>
+              </>
+            )}
+            <span className="ml-auto text-xs text-slate-400 dark:text-slate-500">
+              {page === 0 ? `${TRAFFIC_AUTO_REFRESH_MS / 1000}s 自动刷新中` : "翻页回看时暂停自动刷新"}
+            </span>
           </>
         )}
-        <span className="ml-auto text-xs text-slate-400 dark:text-slate-500">
-          {page === 0 ? `${TRAFFIC_AUTO_REFRESH_MS / 1000}s 自动刷新中` : "翻页回看时暂停自动刷新"}
-        </span>
       </div>
 
       {/* 高级筛选行:响应正文 / 路径 / 状态段 / 响应长度区间(上游 issue #177 语义);默认收起 */}
@@ -395,9 +435,17 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
         </p>
       )}
 
+      {view === "stats" ? (
+        <TrafficStats />
+      ) : (
+        <>
       {/* 列表 */}
       <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-        <table className="w-full text-left text-sm" aria-busy={loading}>
+        <ResizableTable
+          tableId="traffic-history"
+          className="w-full text-left text-sm"
+          aria-busy={loading}
+        >
           <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-900 dark:text-slate-400">
             <tr>
               <SortHead field="ts" label="时间" className="w-40 whitespace-nowrap" />
@@ -461,10 +509,12 @@ export default function TrafficHistory({ taskId }: { taskId?: string }) {
               </tr>
             )}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
 
       <Pagination page={page + 1} totalPages={totalPages} total={total} onPage={(p) => setPage(p - 1)} />
+        </>
+      )}
       <ExchangeDetail onSendToRepeater={(e) => void sendToRepeater(e)} sending={sending} />
 
       <ConfirmDialog

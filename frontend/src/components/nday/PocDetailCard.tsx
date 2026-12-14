@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import ResizableTable from '@/components/common/ResizableTable';
 import type { NdayPoc, NdayPocRun, NdayValidation } from '@/lib/ndayTypes';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -92,8 +93,14 @@ export default function PocDetailCard({
             <span className="text-xs text-slate-400 dark:text-slate-500">#{poc.id}</span>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {poc.source} · {poc.cve || '无 CVE'} · {poc.product || '未知产品'} · code {poc.code_hash.slice(0, 12)}…
+            {poc.language === 'nuclei' ? 'Nuclei YAML' : 'Python'} · {poc.source} · {poc.cve || '无 CVE'} ·{' '}
+            {poc.product || '未知产品'} · code {poc.code_hash.slice(0, 12)}…
           </p>
+          {(poc.nd_code || poc.category || poc.vendor) && (
+            <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+              {[poc.nd_code, poc.category, poc.vendor].filter(Boolean).join(' · ')}
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -105,7 +112,9 @@ export default function PocDetailCard({
       </div>
 
       <label className="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
-        POC 代码（Python 3 标准库；--target/--proxy/--json）
+        {poc.language === 'nuclei'
+          ? 'Nuclei YAML 模板（Host 使用 {{Hostname}}；运行依赖 nuclei.exe）'
+          : 'POC 代码（Python 3 标准库；--target/--proxy/--json）'}
         <textarea
           aria-label="POC 代码"
           className="min-h-80 w-full rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 outline-none focus:border-emerald-400 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-100"
@@ -231,7 +240,7 @@ export default function PocDetailCard({
           ) : runs.length === 0 ? (
             <p className="text-xs text-slate-400 dark:text-slate-500">暂无运行记录。</p>
           ) : (
-            <table className="w-full text-xs">
+            <ResizableTable tableId="poc-detail" className="w-full text-xs">
               <thead>
                 <tr className="text-left text-slate-400 dark:text-slate-500">
                   <th className="py-1 font-medium">#</th>
@@ -245,12 +254,12 @@ export default function PocDetailCard({
                   <tr key={run.id} className="border-t border-slate-100 dark:border-slate-800/60">
                     <td className="py-1 text-slate-400">{run.id}</td>
                     <td className="py-1">{RUN_STATUS_LABEL[run.status] ?? run.status}</td>
-                    <td className="max-w-64 truncate py-1 font-mono text-slate-500">{run.target}</td>
-                    <td className="max-w-64 truncate py-1 text-slate-500">{run.evidence || run.stderr || '—'}</td>
+                    <td className="py-1 font-mono text-slate-500 [overflow-wrap:anywhere]">{run.target}</td>
+                    <td className="py-1 text-slate-500 [overflow-wrap:anywhere]">{run.evidence || run.stderr || '—'}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ResizableTable>
           )}
         </div>
       </section>

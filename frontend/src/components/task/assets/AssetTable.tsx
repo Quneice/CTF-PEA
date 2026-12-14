@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Trash2 } from 'lucide-react';
 import EmptyState from '@/components/common/EmptyState';
+import ResizableTable from '@/components/common/ResizableTable';
 import { formatBytes } from '@/lib/formatters';
 import type { Asset, AssetKind } from '@/lib/types';
 import { assetSourceLabel } from '@/stores/useTaskAssetsStore';
@@ -184,7 +185,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell mono>{a.domain || DASH}</Cell>
             <Cell mono>{a.rootDomain || DASH}</Cell>
             <Cell>{a.recordType || DASH}</Cell>
-            <Cell mono title={Array.isArray(a.recordValue) ? a.recordValue.join(', ') : a.recordValue} truncateClass="max-w-xs truncate">
+            <Cell mono title={Array.isArray(a.recordValue) ? a.recordValue.join(', ') : a.recordValue} truncateClass="[overflow-wrap:anywhere]">
               {(Array.isArray(a.recordValue) ? a.recordValue.join(', ') : a.recordValue) || DASH}
             </Cell>
             <OpsCell asset={a} />
@@ -200,12 +201,12 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
         head: ['应用', 'URL', '分类', '页面标题', '技术', '运营', '来源', ''],
         row: (a) => (
           <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
-            <Cell truncateClass="max-w-48 truncate">{a.appName || DASH}</Cell>
-            <Cell mono title={a.url} truncateClass="max-w-xs truncate">
+            <Cell truncateClass="[overflow-wrap:anywhere]">{a.appName || DASH}</Cell>
+            <Cell mono title={a.url} truncateClass="[overflow-wrap:anywhere]">
               {a.url || DASH}
             </Cell>
             <Cell>{a.category || DASH}</Cell>
-            <Cell truncateClass="max-w-48 truncate">{a.pageTitle || DASH}</Cell>
+            <Cell truncateClass="[overflow-wrap:anywhere]">{a.pageTitle || DASH}</Cell>
             <Cell>
               <Chips items={a.technologies ?? []} />
             </Cell>
@@ -225,10 +226,10 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
           const address = isHttp ? a.url || '' : a.serviceName || [a.ip || a.domain, a.port].filter(Boolean).join(':');
           return (
             <tr key={a.id} className="border-t border-slate-100 dark:border-slate-800">
-              <Cell mono title={address} truncateClass="max-w-xs truncate">
+              <Cell mono title={address} truncateClass="[overflow-wrap:anywhere]">
                 {address || DASH}
               </Cell>
-              <Cell mono title={a.domain} truncateClass="max-w-48 truncate">
+              <Cell mono title={a.domain} truncateClass="[overflow-wrap:anywhere]">
                 {a.domain || DASH}
               </Cell>
               <Cell mono>{a.ip || DASH}</Cell>
@@ -240,7 +241,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
                   DASH
                 )}
               </Cell>
-              <Cell truncateClass="max-w-48 truncate">{a.pageTitle || DASH}</Cell>
+              <Cell truncateClass="[overflow-wrap:anywhere]">{a.pageTitle || DASH}</Cell>
               <Cell mono>{a.contentLength != null && a.contentLength > 0 ? formatBytes(a.contentLength) : DASH}</Cell>
               <Cell>
                 <Chips items={a.technologies ?? []} />
@@ -262,7 +263,7 @@ function columnsFor(kind: AssetKind, onRemove: (asset: Asset) => void, removing:
             <Cell>
               <MethodBadge method={a.method || ''} />
             </Cell>
-            <Cell mono title={a.url} truncateClass="max-w-sm truncate">
+            <Cell mono title={a.url} truncateClass="[overflow-wrap:anywhere]">
               {a.url || DASH}
             </Cell>
             <Cell>
@@ -302,7 +303,10 @@ export default function AssetTable({ kind, assets, loading, appliedDsl, removing
   const emptyHint = appliedDsl ? '调整 DSL 条件,或清空搜索回看全部。' : '推进任务探索,或用「批量导入范围」「绑定已有资产」补齐目标。';
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-      <table className="w-full min-w-max border-collapse text-left">
+      <ResizableTable
+        tableId={`assets:${kind}`}
+        className="w-full min-w-max border-collapse text-left"
+      >
         <thead>
           <tr className="border-b border-slate-200 dark:border-slate-800">
             {head.map((h, i) => (
@@ -329,7 +333,7 @@ export default function AssetTable({ kind, assets, loading, appliedDsl, removing
             </tr>
           )}
         </tbody>
-      </table>
+      </ResizableTable>
     </div>
   );
 }

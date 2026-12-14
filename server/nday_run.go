@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -70,9 +69,25 @@ func (s *Server) runNdayPoc(ctx context.Context, pocID, taskID int64, target str
 			return nil, fmt.Errorf("%s（POC 运行要求目标在任务 scope 内）", reason)
 		}
 	}
-	python := s.pythonInterpreter()
-	if python == "" {
-		return nil, fmt.Errorf("未检测到 Python 解释器，无法运行 POC")
+	language := poc.Language
+	if language == "" {
+		language = ndaylib.PocLanguagePython
+	}
+	python := ""
+	nucleiPath := ""
+	switch language {
+	case ndaylib.PocLanguagePython:
+		python = s.pythonInterpreter()
+		if python == "" {
+			return nil, fmt.Errorf("未检测到 Python 解释器，无法运行 POC")
+		}
+	case ndaylib.PocLanguageNuclei:
+		nucleiPath, _ = s.nucleiInfo()
+		if nucleiPath == "" {
+			return nil, fmt.Errorf("未检测到 nuclei，可在 Nday 设置中指定 nuclei.exe 路径")
+		}
+	default:
+		return nil, fmt.Errorf("不支持的 POC 语言 %q", language)
 	}
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -98,11 +113,22 @@ func (s *Server) runNdayPoc(ctx context.Context, pocID, taskID int64, target str
 	if err != nil {
 		return nil, err
 	}
-	pocPath := filepath.Join(st.PocsDir(), filepath.Base(poc.CodePath))
-	res, err := ndaylib.RunPoc(ctx, ndaylib.RunRequest{
-		PocID: poc.ID, PocPath: pocPath, TaskID: taskID, Target: target, Timeout: timeout,
-		PythonPath: python, ProxyAddr: s.m.ProxyAddr(), CACert: s.m.ProxyCACert(),
-	})
+	pocPath, err := ndaylib.SafePocPath(st.PocsDir(), poc.CodePath)
+	if err != nil {
+		return nil, err
+	}
+	var res ndaylib.RunResult
+	if language == ndaylib.PocLanguageNuclei {
+		res, err = ndaylib.RunNuclei(ctx, ndaylib.NucleiRunRequest{
+			PocPath: pocPath, Target: target, NucleiPath: nucleiPath, Timeout: timeout,
+			ProxyAddr: s.m.ProxyAddr(), CACert: s.m.ProxyCACert(),
+		})
+	} else {
+		res, err = ndaylib.RunPoc(ctx, ndaylib.RunRequest{
+			PocID: poc.ID, PocPath: pocPath, TaskID: taskID, Target: target, Timeout: timeout,
+			PythonPath: python, ProxyAddr: s.m.ProxyAddr(), CACert: s.m.ProxyCACert(),
+		})
+	}
 	if err != nil {
 		_ = st.FinishPocRun(runID, ndaylib.RunError, -1, "", err.Error(), "", "")
 		return &ndaylib.RunResult{RunID: runID, Status: ndaylib.RunError, Stderr: err.Error()}, nil

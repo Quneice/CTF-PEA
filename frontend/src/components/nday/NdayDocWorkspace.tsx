@@ -136,19 +136,41 @@ function GenerationStatus({
   if (generation.status === 'failed') {
     return <p className="mt-2 text-xs text-rose-500">{generation.error || '生成失败'}</p>;
   }
-  if ((generation.status === 'eligible' || generation.status === 'invalid') && generation.poc_id) {
+  if (generation.status === 'invalid' && !generation.poc_id && !generation.nuclei_poc_id) {
+    return (
+      <p className="mt-2 text-xs text-rose-500">
+        {generation.error || generation.reason || '已生成，但静态校验未通过，且未保存 POC'}
+      </p>
+    );
+  }
+  if ((generation.status === 'eligible' || generation.status === 'invalid') &&
+    (generation.poc_id || generation.nuclei_poc_id)) {
+    const hasBoth = Boolean(generation.poc_id && generation.nuclei_poc_id);
     return (
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
         <span className={generation.status === 'eligible' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-          {generation.status === 'eligible' ? '已生成 POC 并通过静态校验' : '已生成 POC，但静态校验未通过'}
+          {generation.status === 'eligible'
+            ? `已生成 POC${hasBoth ? '（Python + Nuclei）' : ''}并通过静态校验`
+            : `已生成 POC${hasBoth ? '（Python + Nuclei）' : ''}，但静态校验未通过`}
         </span>
-        <button
-          type="button"
-          className="rounded-md border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          onClick={() => onOpenPoc?.(generation.poc_id!)}
-        >
-          查看 POC
-        </button>
+        {generation.poc_id && (
+          <button
+            type="button"
+            className="rounded-md border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            onClick={() => onOpenPoc?.(generation.poc_id!)}
+          >
+            {hasBoth ? '查看 Python POC' : '查看 POC'}
+          </button>
+        )}
+        {generation.nuclei_poc_id && (
+          <button
+            type="button"
+            className="rounded-md border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            onClick={() => onOpenPoc?.(generation.nuclei_poc_id!)}
+          >
+            查看 Nuclei POC
+          </button>
+        )}
       </div>
     );
   }

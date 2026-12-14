@@ -2,6 +2,7 @@ package nday
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -11,8 +12,9 @@ import (
 
 func seedDoc(t *testing.T, s *Store) int64 {
 	t.Helper()
-	res, err := s.db.Exec(`INSERT INTO docs(source,title,cve,rel_path,body)
-VALUES('writeup','Confluence RCE','CVE-2022-26134','fixture/confluence.md','body')`)
+	res, err := s.db.Exec(`INSERT INTO docs(source,category,category_code,vendor,vendor_code,title,cve,rel_path,body)
+VALUES('writeup','后台管理系统','Z201','银达汇智智慧综合管理平台','S15','Confluence RCE','CVE-2022-26134',
+'Z201_后台管理系统/S15_银达汇智智慧综合管理平台/ND003_confluence.md','body')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,12 +37,16 @@ func TestCreatePocWritesFileAndHash(t *testing.T) {
 	if !v.OK {
 		t.Fatalf("fixture invalid: %+v", v)
 	}
-	p, err := s.CreatePoc(docID, "Confluence RCE", validPocFixture, "ai", "CVE-2022-26134", "Confluence", v)
+	p, err := s.CreatePoc(docID, "Confluence RCE", validPocFixture, "ai", "CVE-2022-26134", "Confluence", PocLanguagePython, v)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p.ID <= 0 || p.Status != "ready" || p.CodeHash != sha256Hex(validPocFixture) {
 		t.Fatalf("poc = %+v", p)
+	}
+	wantPath := "python/Z201_后台管理系统/S15_银达汇智智慧综合管理平台/ND003_confluence.py"
+	if p.CodePath != wantPath || p.CategoryCode != "Z201" || p.VendorCode != "S15" || p.NDCode != "ND003" || p.Language != PocLanguagePython {
+		t.Fatalf("poc path/meta = %q %+v", p.CodePath, p)
 	}
 	path := filepath.Join(s.PocsDir(), p.CodePath)
 	body, err := os.ReadFile(path)
@@ -63,7 +69,7 @@ func TestCreatePocRejectsInvalidCode(t *testing.T) {
 	s := testStore(t)
 	docID := seedDoc(t, s)
 	bad := validPocFixture + "\nimport subprocess\n"
-	p, err := s.CreatePoc(docID, "bad", bad, "ai", "", "", StaticValidate(bad))
+	p, err := s.CreatePoc(docID, "bad", bad, "ai", "", "", PocLanguagePython, StaticValidate(bad))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +84,7 @@ func TestCreatePocRejectsInvalidCode(t *testing.T) {
 func TestUpdatePocChangesHashAndStatus(t *testing.T) {
 	s := testStore(t)
 	docID := seedDoc(t, s)
-	p, err := s.CreatePoc(docID, "p", validPocFixture, "ai", "", "", StaticValidate(validPocFixture))
+	p, err := s.CreatePoc(docID, "p", validPocFixture, "ai", "", "", PocLanguagePython, StaticValidate(validPocFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,23 +118,180 @@ func TestUpdatePocChangesHashAndStatus(t *testing.T) {
 	}
 }
 
+const testNucleiPoc = `id: ND003_test
+info:
+  name: fixture
+  author: ctf-pentest
+  severity: high
+http:
+  - raw:
+      - |
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+
+func TestCreatePocNucleiLanguage(t *testing.T) {
+	s := testStore(t)
+	docID := seedDoc(t, s)
+	p, err := s.CreatePoc(docID, "nuclei fixture", testNucleiPoc, "ai", "CVE-2022-26134", "Confluence", PocLanguageNuclei, ValidateNucleiYAML(testNucleiPoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Language != PocLanguageNuclei || p.Status != PocReady {
+		t.Fatalf("poc = %+v", p)
+	}
+	if want := "nuclei/Z201_后台管理系统/S15_银达汇智智慧综合管理平台/ND003_confluence.yaml"; p.CodePath != want {
+		t.Fatalf("path = %q, want %q", p.CodePath, want)
+	}
+	body, err := os.ReadFile(filepath.Join(s.PocsDir(), filepath.FromSlash(p.CodePath)))
+	if err != nil || string(body) != testNucleiPoc {
+		t.Fatalf("poc file = %q, %v", body, err)
+	}
+}
+
+func TestCreatePocPathCollisionAppendsSuffix(t *testing.T) {
+	s := testStore(t)
+	docID := seedDoc(t, s)
+	v := StaticValidate(validPocFixture)
+	first, err := s.CreatePoc(docID, "one", validPocFixture, "ai", "", "", PocLanguagePython, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.CreatePoc(docID, "two", validPocFixture, "ai", "", "", PocLanguagePython, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSuffix(first.CodePath, ".py") + "-2.py"
+	if second.CodePath != want {
+		t.Fatalf("collision path = %q, want %q", second.CodePath, want)
+	}
+}
+
+func TestOpenMigratesLegacyPocsColumns(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nday.db")
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := []string{
+		`CREATE TABLE docs (id INTEGER PRIMARY KEY, source TEXT NOT NULL, category TEXT NOT NULL DEFAULT '',
+		 category_code TEXT NOT NULL DEFAULT '', vendor TEXT NOT NULL DEFAULT '', vendor_code TEXT NOT NULL DEFAULT '',
+		 title TEXT NOT NULL, cve TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
+		 rel_path TEXT NOT NULL UNIQUE, size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0,
+		 body TEXT NOT NULL DEFAULT '', excerpt TEXT NOT NULL DEFAULT '', related_files TEXT NOT NULL DEFAULT '[]')`,
+		`CREATE TABLE pocs (id INTEGER PRIMARY KEY, doc_id INTEGER, name TEXT NOT NULL,
+		 language TEXT NOT NULL DEFAULT 'python', code_path TEXT NOT NULL, code_hash TEXT NOT NULL,
+		 status TEXT NOT NULL, validation TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT 'ai',
+		 cve TEXT NOT NULL DEFAULT '', product TEXT NOT NULL DEFAULT '',
+		 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, last_run_at TIMESTAMP,
+		 run_count INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE generations (id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, status TEXT NOT NULL,
+		 missing TEXT NOT NULL DEFAULT '[]', reason TEXT NOT NULL DEFAULT '', poc_id INTEGER,
+		 error TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		 finished_at TIMESTAMP)`,
+	}
+	for _, stmt := range legacy {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := raw.Exec(`INSERT INTO docs(source,category,category_code,vendor,vendor_code,title,rel_path,body)
+VALUES('writeup','后台管理系统','Z201','银达汇智智慧综合管理平台','S15','legacy',
+'Z201_后台管理系统/S15_银达汇智智慧综合管理平台/ND003_legacy.md','body')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docID, _ := res.LastInsertId()
+	if _, err := raw.Exec(`INSERT INTO pocs(doc_id,name,language,code_path,code_hash,status)
+VALUES(?1,'legacy','python','abcdef.py','hash','ready')`, docID); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cols := map[string]bool{}
+	rows, err := s.db.Query(`PRAGMA table_info(pocs)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			t.Fatal(err)
+		}
+		cols[name] = true
+	}
+	rows.Close()
+	for _, col := range []string{"category", "category_code", "vendor", "vendor_code", "nd_code"} {
+		if !cols[col] {
+			t.Fatalf("missing migrated column %q", col)
+		}
+	}
+	var genCols int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('generations') WHERE name='nuclei_poc_id'`).Scan(&genCols); err != nil {
+		t.Fatal(err)
+	}
+	if genCols != 1 {
+		t.Fatal("generations.nuclei_poc_id not migrated")
+	}
+	pocs, err := s.ListPocs(PocFilter{Page: 1, PageSize: 10})
+	if err != nil || len(pocs) != 1 {
+		t.Fatalf("legacy pocs = %+v, %v", pocs, err)
+	}
+	if pocs[0].Category != "后台管理系统" || pocs[0].CategoryCode != "Z201" || pocs[0].NDCode != "ND003" {
+		t.Fatalf("legacy metadata = %+v", pocs[0])
+	}
+}
+
 func TestListPocsFilters(t *testing.T) {
 	s := testStore(t)
 	docID := seedDoc(t, s)
 	secondDoc, _ := s.db.Exec(`INSERT INTO docs(source,title,rel_path,body) VALUES('writeup','Other','fixture/other.md','body')`)
 	secondID, _ := secondDoc.LastInsertId()
-	a, _ := s.CreatePoc(docID, "a", validPocFixture, "ai", "CVE-2022-26134", "Confluence", StaticValidate(validPocFixture))
-	b, _ := s.CreatePoc(secondID, "b", validPocFixture, "manual", "CVE-2021-1", "Other", StaticValidate(validPocFixture))
+	a, _ := s.CreatePoc(docID, "a", validPocFixture, "ai", "CVE-2022-26134", "Confluence", PocLanguagePython, StaticValidate(validPocFixture))
+	n, _ := s.CreatePoc(docID, "n", testNucleiPoc, "ai", "CVE-2022-26134", "Confluence", PocLanguageNuclei, ValidateNucleiYAML(testNucleiPoc))
+	b, _ := s.CreatePoc(secondID, "b", validPocFixture, "manual", "CVE-2021-1", "Other", PocLanguagePython, StaticValidate(validPocFixture))
 	if _, err := s.UpdatePoc(b.ID, "b", validPocFixture, "disabled", StaticValidate(validPocFixture)); err != nil {
 		t.Fatal(err)
 	}
 	all, err := s.ListPocs(PocFilter{Page: 1, PageSize: 20})
-	if err != nil || len(all) != 2 {
+	if err != nil || len(all) != 3 {
 		t.Fatalf("all = %+v, %v", all, err)
 	}
 	byDoc, err := s.ListPocs(PocFilter{DocID: docID, Page: 1, PageSize: 20})
-	if err != nil || len(byDoc) != 1 || byDoc[0].ID != a.ID {
+	if err != nil || len(byDoc) != 2 {
 		t.Fatalf("by doc = %+v, %v", byDoc, err)
+	}
+	byDocIDs := map[int64]bool{byDoc[0].ID: true, byDoc[1].ID: true}
+	if !byDocIDs[a.ID] || !byDocIDs[n.ID] {
+		t.Fatalf("by doc ids = %+v", byDocIDs)
+	}
+	byLanguage, err := s.ListPocs(PocFilter{Language: PocLanguageNuclei, Page: 1, PageSize: 20})
+	if err != nil || len(byLanguage) != 1 || byLanguage[0].ID != n.ID {
+		t.Fatalf("by language = %+v, %v", byLanguage, err)
+	}
+	byCategory, err := s.ListPocs(PocFilter{Category: "后台", Page: 1, PageSize: 20})
+	if err != nil || len(byCategory) != 2 {
+		t.Fatalf("by category = %+v, %v", byCategory, err)
+	}
+	byVendor, err := s.ListPocs(PocFilter{Vendor: "银达", Page: 1, PageSize: 20})
+	if err != nil || len(byVendor) != 2 {
+		t.Fatalf("by vendor = %+v, %v", byVendor, err)
 	}
 	byStatus, err := s.ListPocs(PocFilter{Status: "disabled", Page: 1, PageSize: 20})
 	if err != nil || len(byStatus) != 1 || byStatus[0].ID != b.ID {

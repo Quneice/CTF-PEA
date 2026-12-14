@@ -304,9 +304,18 @@ type Manager struct {
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
-	globalProxy         string
-	proxyPool           *proxyPoolState
-	forwardProxy        *dynamicForwardProxy
+	globalProxy  string
+	proxyPool    *proxyPoolState
+	forwardProxy *dynamicForwardProxy
+	// captureForwardProxy is the agent-Bash-only forwarder: it resolves the
+	// current capture state per connection, so flipping the capture switch
+	// reroutes running scripts between the MITM and global/direct without
+	// rebuilding any agent. See capture_forward.go.
+	captureForwardProxy *dynamicForwardProxy
+	// agentCABundle is the combined system-roots + MITM CA file injected into
+	// agent Bash envs. Empty when the bundle could not be built; per-state CA
+	// handling (ProxyCACert) is the fallback. Set once during Open.
+	agentCABundle       string
 	proxyPoolConfigured atomic.Bool
 	// 当前出口 IP 探测（GET /api/egress/ip）：TTL 内共用一次外部请求，
 	// egressInflight 合并并发调用，避免多页面轮询打爆探测服务。
@@ -676,8 +685,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingTavilyKey); ok {
 		m.tavilyKey = v
 	}
-	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
-		m.webSearchProxy = v
+	// 搜索出口已合并到统一出口：旧的 web_search_proxy 一次性清空，搜索改用本地
+	// 转发器（代理池/直连/捕获的上游都由它实时解析）。
+	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok && strings.TrimSpace(v) != "" {
+		log.Printf("[settings] web_search_proxy 已合并到统一出口，忽略旧值")
+		_ = pg.SetSetting(settingWebSearchProxy, "")
+		m.webSearchProxy = ""
 	}
 	// Global egress proxy (default: direct). When capture is on, feed it to the
 	// MITM as its upstream so recorded traffic exits through it; when capture is
@@ -691,6 +704,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
 		}
 	}
+	// Agent Bash gets a stable, capture-aware forwarder plus a CA bundle that
+	// trusts both the system roots and the MITM CA, so flipping the capture
+	// switch reroutes running scripts without breaking HTTPS either way.
+	m.initAgentEgress()
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
@@ -815,7 +832,12 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	if on && backend == deepSeekWebSearchBackend && m.deepSeekSearchKey() == "" {
 		on = false
 	}
-	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: proxy}
+	// 搜索流量统一走本地转发器；仅当旧配置仍显式给出代理时才覆盖。
+	searchProxy := strings.TrimSpace(proxy)
+	if searchProxy == "" {
+		searchProxy = m.ForwardProxyAddr()
+	}
+	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: searchProxy}
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekAPIKey = m.deepSeekSearchKey()
 	}
@@ -1146,6 +1168,9 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 }
 
 func (m *Manager) Close() error {
+	if m.captureForwardProxy != nil {
+		_ = m.captureForwardProxy.Close()
+	}
 	if m.forwardProxy != nil {
 		_ = m.forwardProxy.Close()
 	}

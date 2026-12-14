@@ -19,6 +19,7 @@ func (s *Server) ndayListPocs(w http.ResponseWriter, r *http.Request) {
 	docID, _ := strconv.ParseInt(q.Get("doc_id"), 10, 64)
 	pocs, err := st.ListPocs(ndaylib.PocFilter{
 		DocID: docID, CVE: q.Get("cve"), Product: q.Get("product"), Status: q.Get("status"),
+		Category: q.Get("category"), Vendor: q.Get("vendor"), Language: q.Get("language"),
 		Page: atoiDefault(q.Get("page"), 1), PageSize: atoiDefault(q.Get("page_size"), 20),
 	})
 	if err != nil {
@@ -81,13 +82,34 @@ func (s *Server) ndayUpdatePoc(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Status) == "" {
 		req.Status = existing.Status
 	}
-	v := ndaylib.StaticValidate(req.Code)
+	v := validatePocCode(existing.Language, req.Code)
 	poc, err := st.UpdatePoc(id, req.Name, req.Code, req.Status, v)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, poc)
+}
+
+func (s *Server) ndayExportPocs(w http.ResponseWriter, r *http.Request) {
+	st := s.ndayStore()
+	if st == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Nday 索引库未初始化")
+		return
+	}
+	var req struct {
+		Dest string `json:"dest"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "无效的请求体")
+		return
+	}
+	result, err := st.ExportPocs(req.Dest)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) ndayValidatePoc(w http.ResponseWriter, r *http.Request) {
@@ -106,5 +128,12 @@ func (s *Server) ndayValidatePoc(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "POC 不存在")
 		return
 	}
-	writeJSON(w, http.StatusOK, ndaylib.StaticValidate(poc.Code))
+	writeJSON(w, http.StatusOK, validatePocCode(poc.Language, poc.Code))
+}
+
+func validatePocCode(language, code string) ndaylib.ValidationResult {
+	if language == ndaylib.PocLanguageNuclei {
+		return ndaylib.ValidateNucleiYAML(code)
+	}
+	return ndaylib.StaticValidate(code)
 }

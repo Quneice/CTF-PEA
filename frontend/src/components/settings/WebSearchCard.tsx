@@ -7,7 +7,7 @@ import { useToastStore } from '@/stores/useToastStore';
 import type { SystemSettings } from '@/lib/types';
 
 // 网络搜索卡:web_search_enabled / web_search_backend / 各后端 API key(只写:
-// 留空提交不改动已存 key,需要清除时用「清除」)/ web_search_proxy(搜索独立出口代理)。
+// 留空提交不改动已存 key,需要清除时用「清除」)。搜索流量继承统一出口(代理池/直连),不再单独配置。
 // 测试:POST /api/settings/web-search/test(地址取表单值,key 留空回落已存值)。
 const BACKENDS = [
   { value: 'ddgs', label: 'DuckDuckGo(免费)' },
@@ -31,13 +31,11 @@ export default function WebSearchCard() {
   const [braveKey, setBraveKey] = useState('');
   const [tavilyKey, setTavilyKey] = useState('');
   const [deepseekKey, setDeepseekKey] = useState('');
-  const [searchProxy, setSearchProxy] = useState('');
 
   useEffect(() => {
     setBackend(settings?.webSearchBackend ?? 'ddgs');
-    setSearchProxy(settings?.webSearchProxy ?? '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings?.webSearchBackend, settings?.webSearchProxy]);
+  }, [settings?.webSearchBackend]);
 
   const savePatch = (patch: Partial<SystemSettings>, okText: string) => {
     save(patch)
@@ -48,7 +46,6 @@ export default function WebSearchCard() {
   const handleTest = () => {
     testWebSearch({
       backend,
-      proxy: searchProxy.trim(),
       braveKey: backend === 'brave-free' && braveKey.trim() ? braveKey.trim() : undefined,
       tavilyKey: backend === 'tavily' && tavilyKey.trim() ? tavilyKey.trim() : undefined,
       deepseekKey: backend === 'deepseek' && deepseekKey.trim() ? deepseekKey.trim() : undefined,
@@ -65,7 +62,7 @@ export default function WebSearchCard() {
     <SettingsCard
       title="网络搜索"
       icon={Globe}
-      description="为 agent 提供联网检索能力;可单独配一条搜索出口代理(留空 = 直连)。"
+      description="为 agent 提供联网检索能力;搜索流量继承统一出口(代理池/直连),不再单独配代理。"
     >
       {settings && (
         <>
@@ -135,14 +132,6 @@ export default function WebSearchCard() {
                   </div>
                 </div>
               )}
-
-              <div className="flex items-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-                <div className="min-w-0 flex-1">
-                  <label className="text-xs text-slate-500 dark:text-slate-400">搜索独立出口代理(http/https/socks5,留空 = 直连)</label>
-                  <input className="input font-mono" placeholder="http://user:pass@host:port" value={searchProxy} disabled={saving} onChange={(e) => setSearchProxy(e.target.value)} />
-                </div>
-                <button type="button" className="shrink-0 rounded-md bg-emerald-600 px-3 py-2 text-sm text-white hover:bg-emerald-500 disabled:opacity-50" disabled={saving} onClick={() => savePatch({ webSearchProxy: searchProxy.trim() }, '搜索代理已保存')}>保存</button>
-              </div>
 
               <div className="flex items-center gap-2">
                 <button type="button" className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" disabled={webSearchTesting} onClick={handleTest}>

@@ -2,6 +2,7 @@
 // 过滤条(状态码前缀/长度区间/payload 子串),行点击抽屉看响应原文。
 import { useState } from "react";
 import Drawer from "../common/Drawer";
+import ResizableTable from "../common/ResizableTable";
 import { filterFuzzResults, useFuzzStore, type FuzzResultDto } from "../../stores/useFuzzStore";
 
 const INPUT =
@@ -44,7 +45,7 @@ export default function FuzzResultsTable() {
         </span>
       </div>
       <div className="min-h-0 flex-1 overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
-        <table className="w-full text-left text-xs">
+        <ResizableTable tableId="fuzz-results" className="w-full text-left text-xs">
           <thead className="sticky top-0 bg-slate-50 text-slate-500 dark:bg-slate-900 dark:text-slate-400">
             <tr>
               <th className="w-12 px-2 py-1">#</th>
@@ -84,7 +85,7 @@ export default function FuzzResultsTable() {
               </tr>
             )}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
       <Drawer open={selected != null} onClose={() => setSelected(null)} title={`响应 #${(selected?.index ?? 0) + 1}`} width="48rem">
         <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap break-all font-mono text-xs">{selected?.body}</pre>

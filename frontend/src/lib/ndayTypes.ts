@@ -19,6 +19,9 @@ export interface NdayStatus {
   pocs: number;
   build: NdayBuildState;
   error?: string;
+  nuclei_path?: string;
+  nuclei_found?: boolean;
+  nuclei_version?: string;
 }
 
 export interface NdayFacetVendor {
@@ -86,11 +89,21 @@ export interface NdayPoc {
   source: string;
   cve?: string;
   product?: string;
+  category?: string;
+  category_code?: string;
+  vendor?: string;
+  vendor_code?: string;
+  nd_code?: string;
   code?: string;
   created_at: string;
   updated_at: string;
   last_run_at?: string;
   run_count: number;
+}
+
+export interface NdayExportResult {
+  exported: number;
+  errors?: string[];
 }
 
 export interface NdayValidation {
@@ -106,6 +119,7 @@ export interface NdayGeneration {
   missing: string;
   reason: string;
   poc_id?: number;
+  nuclei_poc_id?: number;
   error?: string;
   created_at: string;
   finished_at?: string;

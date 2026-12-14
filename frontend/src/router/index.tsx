@@ -30,6 +30,7 @@ const CommandsPage = lazy(() => import('@/pages/CommandsPage'));
 const LlmRecordsPage = lazy(() => import('@/pages/LlmRecordsPage'));
 const SchedulesPage = lazy(() => import('@/pages/SchedulesPage'));
 const AssetsPage = lazy(() => import('@/pages/AssetsPage'));
+const IntelPage = lazy(() => import('@/pages/IntelPage'));
 const AssetCategoriesPage = lazy(() => import('@/pages/AssetCategoriesPage'));
 const AccessPathsPage = lazy(() => import('@/pages/AccessPathsPage'));
 const AssetCredentialsPage = lazy(() => import('@/pages/AssetCredentialsPage'));
@@ -97,6 +98,7 @@ export default function AppRoutes() {
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/assets" element={<AssetsPage />} />
+        <Route path="/intel" element={<IntelPage />} />
         <Route path="/asset-categories" element={<AssetCategoriesPage />} />
         <Route path="/access-paths" element={<AccessPathsPage />} />
         <Route path="/asset-credentials" element={<AssetCredentialsPage />} />

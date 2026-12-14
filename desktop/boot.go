@@ -115,6 +115,8 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 	// 派生可取消 ctx:上游由信号触发 shutdown(AbortShutdown);桌面由 Stop 触发。
 	runCtx, cancel := context.WithCancel(ctx)
 	srv := server.New(runCtx, mgr, opts.SkillDir, opts.DataDir, keyDir)
+	// 敏感信息后台扫描：流量响应 + 工具产物的自动提取不依赖 sidecar 是否启动。
+	srv.StartIntelScan()
 	if tools != nil {
 		if err := srv.SetPentestTools("http://"+tools.Addr(), tools.AdminToken(), tools.MCPToken()); err != nil {
 			log.Printf("[desktop] 渗透工具代理配置失败: %v", err)

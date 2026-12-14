@@ -4,6 +4,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import DebouncedSearch from '@/components/common/DebouncedSearch';
 import EmptyState from '@/components/common/EmptyState';
 import Pagination from '@/components/common/Pagination';
+import ResizableTable from '@/components/common/ResizableTable';
 import Select from '@/components/common/Select';
 import ScheduleFormPanel from '@/components/schedule/ScheduleFormPanel';
 import { useSchedulesStore, type ScheduleDraft } from '@/stores/useSchedulesStore';
@@ -247,7 +248,7 @@ export default function SchedulesPage() {
 
           {/* 表格 */}
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-            <table className="w-full text-sm">
+            <ResizableTable tableId="schedules" className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                   <th className="w-10 px-3 py-2.5">
@@ -294,7 +295,7 @@ export default function SchedulesPage() {
                   </tr>
                 )}
               </tbody>
-            </table>
+            </ResizableTable>
           </div>
 
           <Pagination page={page} totalPages={totalPages} total={filteredTotal} onPage={setPage} />
@@ -360,7 +361,7 @@ function ScheduleRow({
           <input type="checkbox" checked={selected} onChange={(e) => onSelect(e.target.checked)} aria-label={`选择计划 ${item.name}`} />
         </td>
         <td className="px-4 py-2.5 font-mono text-xs text-slate-500 dark:text-slate-400">{item.id}</td>
-        <td className="max-w-40 truncate px-4 py-2.5 font-medium" title={item.name}>
+        <td className="px-4 py-2.5 font-medium [overflow-wrap:anywhere]" title={item.name}>
           {item.name}
         </td>
         <td className="px-4 py-2.5 text-xs">{describePeriod(item)}</td>
@@ -375,14 +376,14 @@ function ScheduleRow({
             '—'
           )}
         </td>
-        <td className="hidden max-w-32 truncate px-4 py-2.5 text-xs md:table-cell" title={item.taskIds.map((id) => `#${id}`).join(', ')}>
+        <td className="hidden px-4 py-2.5 text-xs [overflow-wrap:anywhere] md:table-cell" title={item.taskIds.map((id) => `#${id}`).join(', ')}>
           {item.taskIds.length > 0 ? item.taskIds.map((id) => `#${id}`).join(', ') : '无'}
         </td>
         <td className="px-4 py-2.5">
           <StatusPill schedule={item} />
           <div className="mt-1 text-xs text-slate-400 dark:text-slate-500">{timezoneLabel(item)}</div>
           {item.lastError && (
-            <div className="mt-1 max-w-40 truncate text-xs text-red-600 dark:text-red-400" title={item.lastError}>
+            <div className="mt-1 text-xs text-red-600 [overflow-wrap:anywhere] dark:text-red-400" title={item.lastError}>
               {item.lastError}
             </div>
           )}

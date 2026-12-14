@@ -1,6 +1,9 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
+	"fmt"
 	"net/url"
 	"sort"
 	"strconv"
@@ -79,6 +82,22 @@ tested AS (
 const scopeTargetCTE = directTaskContextCTE + taskAssetVisibilityCTE + `,
 target AS (SELECT id FROM visible_assets)
 `
+
+// TaskSharesGlobalAssets reports whether the task opts into global asset reads.
+func (s *AssetStore) TaskSharesGlobalAssets(taskID int64) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, fmt.Errorf("asset store unavailable")
+	}
+	if taskID <= 0 {
+		return false, nil
+	}
+	var shared bool
+	err := s.db.QueryRow(`SELECT COALESCE(share_global_assets,0) FROM tasks WHERE id=?1 AND deleted_at IS NULL`, taskID).Scan(&shared)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return shared, err
+}
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
 // scopes of its direct source tasks. TaskScope.TaskID preserves provenance.

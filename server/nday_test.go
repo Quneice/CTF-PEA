@@ -58,6 +58,52 @@ func TestNdayStatusOffersDefaultRootOnlyBeforeFirstSave(t *testing.T) {
 	}
 }
 
+func TestNdaySettingsNucleiPath(t *testing.T) {
+	s, _, _ := ndayGenFixture(t)
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path string, body any) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = httptest.NewRequest(method, path, bytes.NewReader(b))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, r)
+		return rec
+	}
+
+	bin := filepath.Join(t.TempDir(), "nuclei.exe")
+	if err := os.WriteFile(bin, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := do("PUT", "/api/nday/settings", map[string]any{"nuclei_path": bin})
+	if rec.Code != 200 {
+		t.Fatalf("save nuclei path: %d %s", rec.Code, rec.Body.String())
+	}
+	var status struct {
+		NucleiPath  string `json:"nuclei_path"`
+		NucleiFound bool   `json:"nuclei_found"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.NucleiPath != bin || !status.NucleiFound {
+		t.Fatalf("status = %+v", status)
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing.exe")
+	if rec := do("PUT", "/api/nday/settings", map[string]any{"nuclei_path": missing}); rec.Code != 400 {
+		t.Fatalf("missing nuclei path accepted: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestNdaySettingsIndexSearchDocAndAsset(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {

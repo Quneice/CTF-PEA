@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { RefreshCw, RotateCcw, Send } from 'lucide-react';
 import EmptyState from '@/components/common/EmptyState';
 import Pagination from '@/components/common/Pagination';
+import ResizableTable from '@/components/common/ResizableTable';
 import Select from '@/components/common/Select';
 import { formatDate } from '@/lib/formatters';
 import type { Delivery } from '@/lib/types';
@@ -104,7 +105,7 @@ export default function DeliveryList() {
         <EmptyState icon={Send} title={loading ? '加载中…' : '暂无投递记录'} hint="漏洞事件触发的推送会在这里留痕,失败项可手动重发。" />
       ) : (
         <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-sm">
+          <ResizableTable tableId="notify-deliveries" className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
                 <th className="whitespace-nowrap px-3 py-2 font-medium">时间</th>
@@ -125,7 +126,7 @@ export default function DeliveryList() {
                       <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${SEVERITY_CLASS[d.severity] ?? SEVERITY_CLASS.low}`}>
                         {SEVERITY_TEXT[d.severity] ?? d.severity}
                       </span>
-                      <span className="min-w-0 max-w-56 truncate" title={d.title}>
+                      <span className="min-w-0 [overflow-wrap:anywhere]" title={d.title}>
                         {d.title || '(无标题)'}
                       </span>
                       {d.eventKind === 'finding_status_changed' && (
@@ -142,7 +143,7 @@ export default function DeliveryList() {
                     <span className={`rounded px-1.5 py-0.5 text-xs ${STATE_CLASS[d.state]}`}>{STATE_TEXT[d.state]}</span>
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-500 dark:text-slate-400">{d.attempts}</td>
-                  <td className="min-w-0 max-w-72 truncate px-3 py-2 text-xs text-red-500 dark:text-red-400" title={d.lastError}>
+                  <td className="min-w-0 [overflow-wrap:anywhere] px-3 py-2 text-xs text-red-500 dark:text-red-400" title={d.lastError}>
                     {d.lastError || '—'}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right">
@@ -162,7 +163,7 @@ export default function DeliveryList() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResizableTable>
         </div>
       )}
 

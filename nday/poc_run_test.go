@@ -5,7 +5,7 @@ import "testing"
 func TestPocRunLifecycle(t *testing.T) {
 	s := testStore(t)
 	docID := seedDoc(t, s)
-	poc, err := s.CreatePoc(docID, "run fixture", validPocFixture, "manual", "", "", StaticValidate(validPocFixture))
+	poc, err := s.CreatePoc(docID, "run fixture", validPocFixture, "manual", "", "", PocLanguagePython, StaticValidate(validPocFixture))
 	if err != nil {
 		t.Fatal(err)
 	}

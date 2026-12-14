@@ -52,6 +52,7 @@ type Worker struct {
 	proxyAddr   string
 	proxyAddrFn func() string
 	proxyCACert string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	bashProxy   bashProxyConfig   // capture-aware proxy/CA for Bash child processes (see SetBashProxy)
 	webSearch   WebSearchOpts     // web_search tool backend selection (off by default)
 	tx          *transcript.Store // raw LLM conversation persistence (nil = off)
 	window      int               // context window in tokens (for compaction)
@@ -199,6 +200,12 @@ func (w *Worker) compactionWindow() int {
 func (w *Worker) SetProxy(addr, caCert string) { w.proxyAddr, w.proxyCACert = addr, caCert }
 
 func (w *Worker) SetProxyProvider(fn func() string) { w.proxyAddrFn = fn }
+
+// SetBashProxy points Bash child processes at the capture-aware forwarder and
+// the combined CA bundle. Unlike SetProxy, this is not used for WebFetch or the
+// traffic-tool prompt gating; it exists so a live capture toggle can reroute a
+// running script without breaking HTTPS.
+func (w *Worker) SetBashProxy(addr, caBundle string) { w.bashProxy.Configure(addr, caBundle) }
 
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
@@ -470,6 +477,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.proxyAddrFn != nil {
 		proxyAddr = w.proxyAddrFn()
 	}
+	bashProxyAddr, bashProxyCA := w.bashProxy.Resolve(proxyAddr, w.proxyCACert)
 	sysBody := workerSystem(agentKey, proxyAddr, w.proxyCACert, w.workDir, runDir)
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
@@ -524,8 +532,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		BraveSearchAPIKey:  w.webSearch.BraveKey,
 		TavilySearchAPIKey: w.webSearch.TavilyKey,
 		WebSearchProxy:     w.webSearch.Proxy,
-		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
-		BashEnv:    proxyEnv(proxyAddr, w.proxyCACert),
+		// Bash 子命令的 HTTP 默认走捕获感知转发器 + 合并 CA bundle（工具无需 -x/-k）。
+		BashEnv:    proxyEnv(bashProxyAddr, bashProxyCA),
 		WorkingDir: runDir,
 		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,

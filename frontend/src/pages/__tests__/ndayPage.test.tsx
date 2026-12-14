@@ -17,6 +17,9 @@ const statusBody = {
   docs: 1,
   pocs: 0,
   build: { running: false, total: 1, done: 1 },
+  nuclei_path: 'C:\\tools\\nuclei.exe',
+  nuclei_found: true,
+  nuclei_version: 'v3.9.0',
 };
 
 const summary = {
@@ -82,7 +85,7 @@ beforeEach(() => {
     if (url.includes('/api/nday/generations/9')) {
       return Promise.resolve(jsonResponse(200, {
         id: 9, doc_id: 1, status: 'eligible', missing: '[]', reason: 'ok',
-        poc_id: 11, created_at: '',
+        poc_id: 11, nuclei_poc_id: 12, created_at: '',
       }));
     }
     if (url.includes('/api/nday/pocs/11')) {
@@ -169,9 +172,46 @@ describe('NdayPage', () => {
     await openDocFromTree();
     expect(await screen.findByText('body-text')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'AI 生成 POC' }));
-    expect(await screen.findByText(/已生成 POC 并通过静态校验/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '查看 POC' }));
+    expect(await screen.findByText(/已生成 POC.*并通过静态校验/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '查看 Python POC' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '查看 Nuclei POC' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看 Python POC' }));
     expect(await screen.findByText('Confluence fixture')).toBeTruthy();
+  });
+
+  it('生成 invalid 且无 POC 时展示错误信息', async () => {
+    fetchMock.mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/api/nday/settings') && method === 'PUT') {
+        return Promise.resolve(jsonResponse(200, statusBody));
+      }
+      if (url.includes('/api/nday/status')) return Promise.resolve(jsonResponse(200, statusBody));
+      if (url.includes('/api/nday/facets')) return Promise.resolve(jsonResponse(200, facetsBody));
+      if (url.includes('/generate-poc') && method === 'POST') {
+        return Promise.resolve(jsonResponse(202, { generation_id: 9 }));
+      }
+      if (url.includes('/api/nday/generations/9')) {
+        return Promise.resolve(jsonResponse(200, {
+          id: 9, doc_id: 1, status: 'invalid', missing: '[]', reason: '',
+          error: 'Python 未生成；Nuclei YAML 未生成', created_at: '',
+        }));
+      }
+      if (url.includes('/api/nday/docs/1')) return Promise.resolve(jsonResponse(200, doc));
+      if (url.includes('/api/nday/search')) {
+        return Promise.resolve(jsonResponse(200, { total: 1, items: [summary] }));
+      }
+      return Promise.resolve(jsonResponse(404, { error: 'not found' }));
+    });
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    await openDocFromTree();
+    expect(await screen.findByText('body-text')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'AI 生成 POC' }));
+    expect(await screen.findByText('Python 未生成；Nuclei YAML 未生成')).toBeTruthy();
   });
 
   it('通过系统目录选择器选择根目录', async () => {
@@ -226,6 +266,43 @@ describe('NdayPage', () => {
     });
   });
 
+  it('展示 nuclei 检测状态并保存 nuclei 路径', async () => {
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/Nuclei：v3\.9\.0/)).toBeTruthy();
+    const input = (await screen.findByLabelText('Nuclei 可执行文件路径')) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('C:\\tools\\nuclei.exe'));
+    fireEvent.change(input, { target: { value: 'D:\\bin\\nuclei.exe' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).includes('/api/nday/settings') && init?.method === 'PUT',
+      );
+      expect(call).toBeTruthy();
+      const body = String(call?.[1]?.body);
+      expect(body).toContain('nuclei_path');
+      expect(body).toContain('D:\\\\bin\\\\nuclei.exe');
+    });
+  });
+
+  it('通过系统文件选择器选择 nuclei', async () => {
+    const selectFile = vi.fn().mockResolvedValue('C:\\picked\\nuclei.exe');
+    vi.stubGlobal('go', { main: { App: { SelectFile: selectFile } } });
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    const input = (await screen.findByLabelText('Nuclei 可执行文件路径')) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('C:\\tools\\nuclei.exe'));
+    fireEvent.click(screen.getByRole('button', { name: '选择文件' }));
+    await waitFor(() => expect(input.value).toBe('C:\\picked\\nuclei.exe'));
+    expect(selectFile).toHaveBeenCalledWith('选择 nuclei 可执行文件', 'C:\\tools\\nuclei.exe');
+  });
+
   it('保存根目录并触发重建索引', async () => {
     render(
       <MemoryRouter>
@@ -235,7 +312,7 @@ describe('NdayPage', () => {
     const input = (await screen.findByLabelText('Nday 库根目录')) as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('C:\\lib'));
     fireEvent.change(input, { target: { value: 'C:\\new-lib' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存根目录' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(
         ([url, init]) => String(url).includes('/api/nday/settings') && init?.method === 'PUT',

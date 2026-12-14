@@ -53,6 +53,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("nday: apply schema: %w", err)
 	}
+	if err := migrateNdaySchema(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("nday: migrate schema: %w", err)
+	}
 	pocsDir := filepath.Join(dir, "pocs")
 	if err := os.MkdirAll(pocsDir, 0o755); err != nil {
 		db.Close()
@@ -75,4 +79,90 @@ func (s *Store) PocsDir() string {
 		return ""
 	}
 	return s.pocsDir
+}
+
+// migrateNdaySchema adds classification columns to databases created by older
+// versions and backfills metadata for existing POCs. The original POC files are
+// not moved.
+func migrateNdaySchema(db *sql.DB) error {
+	columns := []struct{ table, name, def string }{
+		{"pocs", "category", "TEXT NOT NULL DEFAULT ''"},
+		{"pocs", "category_code", "TEXT NOT NULL DEFAULT ''"},
+		{"pocs", "vendor", "TEXT NOT NULL DEFAULT ''"},
+		{"pocs", "vendor_code", "TEXT NOT NULL DEFAULT ''"},
+		{"pocs", "nd_code", "TEXT NOT NULL DEFAULT ''"},
+		{"generations", "nuclei_poc_id", "INTEGER"},
+	}
+	for _, col := range columns {
+		ok, err := hasColumn(db, col.table, col.name)
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if _, err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", col.table, col.name, col.def)); err != nil {
+			return fmt.Errorf("add %s.%s: %w", col.table, col.name, err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE pocs SET
+ category=COALESCE((SELECT category FROM docs WHERE docs.id=pocs.doc_id),category),
+ category_code=COALESCE((SELECT category_code FROM docs WHERE docs.id=pocs.doc_id),category_code),
+ vendor=COALESCE((SELECT vendor FROM docs WHERE docs.id=pocs.doc_id),vendor),
+ vendor_code=COALESCE((SELECT vendor_code FROM docs WHERE docs.id=pocs.doc_id),vendor_code)
+WHERE doc_id IS NOT NULL AND category='' AND category_code='' AND vendor='' AND vendor_code=''`); err != nil {
+		return fmt.Errorf("backfill poc classification: %w", err)
+	}
+
+	type pending struct {
+		pocID int64
+		docID int64
+		rel   string
+	}
+	var rows []pending
+	res, err := db.Query(`SELECT p.id,d.id,d.rel_path FROM pocs p JOIN docs d ON d.id=p.doc_id WHERE p.nd_code=''`)
+	if err != nil {
+		return fmt.Errorf("list poc nd backfill: %w", err)
+	}
+	for res.Next() {
+		var p pending
+		if err := res.Scan(&p.pocID, &p.docID, &p.rel); err != nil {
+			res.Close()
+			return err
+		}
+		rows = append(rows, p)
+	}
+	if err := res.Err(); err != nil {
+		res.Close()
+		return err
+	}
+	res.Close()
+	for _, p := range rows {
+		nd := docNDCode(&Doc{ID: p.docID, RelPath: p.rel})
+		if _, err := db.Exec(`UPDATE pocs SET nd_code=?1 WHERE id=?2`, nd, p.pocID); err != nil {
+			return fmt.Errorf("backfill poc nd_code: %w", err)
+		}
+	}
+	return nil
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }

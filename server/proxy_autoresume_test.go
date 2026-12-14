@@ -498,3 +498,15 @@ func TestProxyReconnectSettingsSuccessGuardsGenerationZero(t *testing.T) {
 		t.Fatalf("generation-zero stale settings success wiped state: before=%+v after=%+v", before, after)
 	}
 }
+
+func TestIsGlobalProxyDialFailureEgressMarkers(t *testing.T) {
+	for _, msg := range []string{
+		"egress proxy unavailable: proxyconnect tcp: 502 Bad Gateway",
+		"proxy unavailable (egress upstream failed)",
+		"X-CTFP-Egress-Error: proxy_unavailable",
+	} {
+		if !isGlobalProxyDialFailure(errors.New(msg)) {
+			t.Fatalf("not classified as proxy failure: %q", msg)
+		}
+	}
+}

@@ -645,7 +645,8 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 		"查询资产库：DSL 表达式搜索，或按 id/ids 直取；支持分页。默认只返回本任务及直接关联任务的资产；用户开启「共享全局资产」后可查询全局资产。\n"+
 			"DSL：field=value 模糊(ILIKE) | field==value 精确 | field!=value 排除 | 数字字段支持 > >= < <= | 裸词=全文模糊；AND/OR 组合(AND 优先级高)，可用括号分组。资产类型用独立 type 参数，不写进 DSL。\n"+
 			"未传 id/ids 时 dsl 必须非空（不允许无条件全量查询）。\n"+
-			"可用字段：domain(根/子/服务域名)、root_domain、ip、url、page_title、icp、service_name、app_name、method(如 GET/POST)、service_type(http|other)、record_type(如 A/CNAME)、technology(数组，=模糊 ==精确)、port/status_code/company_id(整数)。\n"+
+			"可用字段：domain(根/子/服务域名)、root_domain、ip、url、page_title、icp、service_name、app_name、method(如 GET/POST)、service_type(http|other)、record_type(如 A/CNAME)、technology(数组，=模糊 ==精确)、port/status_code/company_id(整数)、company/company_name(公司名，=模糊 ==精确 !=排除；裸词也包含公司名)。\n"+
+			"若返回 count=0 且带 hint，按 hint 处理：通常是当前任务未共享全局资产，而不是资产/公司不存在；可用 list_companies 查本任务可见企业。\n"+
 			"资产状态字段：detail_kind、online_status、activity_level、activity_score(数值)、network_position、category_id、access_path_status、has_privilege/has_foothold(布尔)；返回的每个资产含 online_status/activity_level/activity_score/network_position/privilege_count/foothold_count/access_path_count 等状态与权限计数。\n"+
 			"示例：status_code>=400 AND technology=shiro ；(port==80 OR port==443) AND technology=nginx",
 		obj(map[string]any{
@@ -688,10 +689,18 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("DSL 错误: " + err.Error()), nil
 			}
-			return jsonResult(map[string]any{
+			out := map[string]any{
 				"count":  len(assets),
 				"assets": assets,
-			})
+			}
+			if len(assets) == 0 && t.taskID > 0 {
+				if shared, err := t.as.TaskSharesGlobalAssets(t.taskID); err == nil && !shared {
+					out["hint"] = "当前任务未共享全局资产（share_global_assets=false），只能看到任务关联或探索锚定的资产；" +
+						"可用 list_companies search=<公司名> 确认公司是否存在（visible=false 表示公司存在但本任务看不到其资产）；" +
+						"要检索其资产，请在任务总览开启「共享全局资产」或把公司资产加入任务范围。"
+				}
+			}
+			return jsonResult(out)
 		},
 	)
 }
@@ -700,11 +709,11 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 func (t *ToolSet) listCompanies() actool.CoreTool {
 	return readTool(
 		"list_companies",
-		"列出当前任务可见的【企业/公司】及其资产范围(scope)与可见资产数；开启共享全局资产后可查询全局企业。用于查看有哪些公司、"+
-			"拿到 company_id（insert_assets 关联 app、list_assets 按 company_id 过滤时用）。"+
-			"可选 search 按公司名模糊过滤(不区分大小写)，留空返回全部。",
+		"列出【企业/公司】及资产范围(scope)与资产数，用于拿到 company_id（insert_assets 关联 app、list_assets 按 company_id 过滤时用）。\n"+
+			"结果同时覆盖【全局公司名】：当前任务未关联/未共享的公司也会返回 `{id,name,asset_count,visible:false}`（仅名称与资产总数，不含 scope）。"+
+			"visible=false 表示公司确实存在，但当前任务不能用 list_assets 查看其资产；search 留空返回本任务可见企业 + 其余全局公司名称。",
 		obj(map[string]any{
-			"search": str("按公司名模糊过滤(可选，不区分大小写)；留空返回全部"),
+			"search": str("按公司名模糊过滤(不区分大小写)；建议用用户提到的公司名查询，会匹配全局公司"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.cs == nil {
@@ -718,25 +727,46 @@ func (t *ToolSet) listCompanies() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("查询公司失败: " + err.Error()), nil
 			}
-			q := strings.ToLower(strings.TrimSpace(a.Search))
 			type companyOut struct {
 				ID         int64    `json:"id"`
 				Name       string   `json:"name"`
 				AssetCount int      `json:"asset_count"`
+				Visible    bool     `json:"visible"`
 				Scope      []string `json:"scope"`
 			}
-			out := make([]companyOut, 0, len(cos))
-			for _, c := range cos {
-				if q != "" && !strings.Contains(strings.ToLower(c.Name), q) {
-					continue
-				}
+			scopeOf := func(c *db.CompanyWithScope) []string {
 				scope := make([]string, 0, len(c.Scope))
 				for _, r := range c.Scope {
 					scope = append(scope, r.Raw)
 				}
-				out = append(out, companyOut{ID: c.ID, Name: c.Name, AssetCount: c.AssetCount, Scope: scope})
+				return scope
 			}
-			return jsonResult(map[string]any{"count": len(out), "companies": out})
+			q := strings.TrimSpace(a.Search)
+			visible := make(map[int64]*db.CompanyWithScope, len(cos))
+			for _, c := range cos {
+				visible[c.ID] = c
+			}
+			matches, err := t.cs.SearchCompaniesGlobal(q, 50)
+			if err != nil {
+				return actool.Errorf("查询公司失败: " + err.Error()), nil
+			}
+			out := make([]companyOut, 0, len(matches))
+			for _, m := range matches {
+				if c, ok := visible[m.ID]; ok {
+					out = append(out, companyOut{ID: c.ID, Name: c.Name, AssetCount: c.AssetCount, Visible: true, Scope: scopeOf(c)})
+				} else {
+					out = append(out, companyOut{ID: m.ID, Name: m.Name, AssetCount: m.AssetCount, Visible: false, Scope: []string{}})
+				}
+			}
+			result := map[string]any{"count": len(out), "companies": out}
+			for _, c := range out {
+				if !c.Visible {
+					result["hint"] = "匹配到全局公司但当前任务未关联/未共享其资产：visible=false 的公司确实存在（asset_count 为全局资产总数），" +
+						"但 list_assets 查不到这些资产；请把公司/资产加入任务范围，或由用户在任务总览开启「共享全局资产」。"
+					break
+				}
+			}
+			return jsonResult(result)
 		},
 	)
 }

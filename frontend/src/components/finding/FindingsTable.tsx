@@ -1,4 +1,5 @@
 import { ChevronRight, FlaskConical, Search, MessageSquare } from 'lucide-react';
+import ResizableTable from '@/components/common/ResizableTable';
 import SeverityBadge from '@/components/finding/SeverityBadge';
 import { FINDING_STATUSES, findingAssetHints } from '@/stores/findingDto';
 import type { FindingRow } from '@/stores/useFindingsStore';
@@ -58,7 +59,10 @@ export default function FindingsTable({
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selection?.selectedIds.has(id));
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-      <table className="w-full text-sm">
+      <ResizableTable
+        tableId={selection ? 'findings:select' : 'findings'}
+        className="w-full text-sm"
+      >
         <thead>
           <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
             {selection && (
@@ -130,7 +134,7 @@ export default function FindingsTable({
                   )}
                 </td>
                 <td className="max-w-64 px-4 py-2.5">
-                  <p className="truncate font-medium">
+                  <p className="truncate font-medium" title={f.name}>
                     {f.name}
                     {retesting && (
                       <span className="ml-2 inline-flex items-center gap-0.5 rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-xs text-emerald-600 dark:text-emerald-400">
@@ -139,9 +143,11 @@ export default function FindingsTable({
                       </span>
                     )}
                   </p>
-                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">{f.summary}</p>
+                  <p className="line-clamp-2 text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400" title={f.summary}>
+                    {f.summary}
+                  </p>
                 </td>
-                <td className="max-w-56 px-4 py-2.5">
+                <td className="px-4 py-2.5">
                   {assetHints.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1">
                       {assetHints.slice(0, 2).map((h) => (
@@ -166,7 +172,7 @@ export default function FindingsTable({
                     <span className="text-xs text-slate-400">—</span>
                   )}
                 </td>
-                <td className="px-4 py-2.5 font-mono text-xs text-slate-500 dark:text-slate-400">{f.vulnclass}</td>
+                <td className="px-4 py-2.5 font-mono text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">{f.vulnclass}</td>
                 <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300" onClick={(e) => e.stopPropagation()}>
                   {actions?.onStatusChange ? (
                     <select
@@ -249,7 +255,7 @@ export default function FindingsTable({
             );
           })}
         </tbody>
-      </table>
+      </ResizableTable>
     </div>
   );
 }

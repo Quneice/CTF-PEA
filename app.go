@@ -110,6 +110,22 @@ func (a *App) SelectDirectory(title, defaultDir string) (string, error) {
 	})
 }
 
+// SelectFile 打开系统文件选择器,返回用户选中的文件;取消时返回空串。
+// 前端用它指定 nuclei 可执行文件,避免手填路径拼写错误。
+func (a *App) SelectFile(title, defaultDir string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            title,
+		DefaultDirectory: defaultDir,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "可执行文件 (*.exe)", Pattern: "*.exe"},
+			{DisplayName: "所有文件 (*.*)", Pattern: "*"},
+		},
+	})
+}
+
 // BootState 返回 "starting"|"ready"|"failed",供前端区分连接态。
 func (a *App) BootState() string {
 	return a.state

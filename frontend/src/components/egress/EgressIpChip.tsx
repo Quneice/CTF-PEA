@@ -19,6 +19,7 @@ export default function EgressIpChip() {
   const loading = useEgressIpStore((s) => s.loading);
   const error = useEgressIpStore((s) => s.error);
   const refresh = useEgressIpStore((s) => s.refresh);
+  const setDirect = useEgressIpStore((s) => s.setDirect);
 
   const enabled = !!settings?.showEgressIp;
 
@@ -58,6 +59,13 @@ export default function EgressIpChip() {
           .join(' · ')
       : '正在探测当前出口 IP';
 
+  const handleDirect = () => {
+    if (!window.confirm('切到直连会暴露真实出口 IP，仅建议在代理不可用时临时使用。继续？')) return;
+    setDirect()
+      .then(() => push('已切到直连（真实 IP 可能暴露）；恢复代理请在 设置 → 代理池 重新激活', 'info'))
+      .catch(() => push(useEgressIpStore.getState().error || '切换直连失败', 'error'));
+  };
+
   const handleHide = () => {
     save({ showEgressIp: false })
       .then(() => push('已关闭出口 IP 展示', 'success'))
@@ -89,6 +97,17 @@ export default function EgressIpChip() {
       >
         <RefreshCw className={`size-3 ${loading ? 'animate-spin' : ''}`} />
       </button>
+      {failed && (
+        <button
+          type="button"
+          className="rounded border border-red-300 px-1 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
+          onClick={handleDirect}
+          aria-label="切到直连"
+          title="代理不可用时临时直连；会暴露真实出口 IP"
+        >
+          直连
+        </button>
+      )}
       <button
         type="button"
         className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"

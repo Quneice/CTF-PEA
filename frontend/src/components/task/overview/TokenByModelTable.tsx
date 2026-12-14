@@ -1,4 +1,5 @@
 import { Coins } from 'lucide-react';
+import ResizableTable from '@/components/common/ResizableTable';
 import { formatTokens } from '@/lib/formatters';
 import { useTaskOverviewStore } from '@/stores/useTaskOverviewStore';
 
@@ -106,7 +107,7 @@ export default function TokenByModelTable() {
           </div>
           {/* 按模型明细 */}
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <ResizableTable tableId="token-by-model" className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-left text-xs text-slate-400 dark:border-slate-700 dark:text-slate-500">
                   <th className="py-1.5 pr-3 font-medium">模型</th>
@@ -133,7 +134,7 @@ export default function TokenByModelTable() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ResizableTable>
           </div>
         </>
       ) : (

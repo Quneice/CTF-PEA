@@ -16,7 +16,9 @@ const summary = {
   id: 11, doc_id: 1, name: 'Confluence fixture', language: 'python',
   code_path: 'a.py', code_hash: 'abcdef012345', status: 'ready',
   validation: '{"ok":true}', source: 'ai', cve: 'CVE-2022-26134',
-  product: 'Confluence', created_at: '', updated_at: '', run_count: 0,
+  product: 'Confluence', category: '内容管理系统 CMS', category_code: 'Z200',
+  vendor: 'WordPress', vendor_code: 'S1', nd_code: 'ND003_confluence',
+  created_at: '', updated_at: '', run_count: 0,
 };
 
 const fullPoc = {
@@ -49,6 +51,9 @@ beforeEach(() => {
     }
     if (url.includes('/api/nday/pocs/11/validate') && method === 'POST') {
       return Promise.resolve(jsonResponse(200, { ok: false, errors: ['禁止使用 subprocess'] }));
+    }
+    if (url.includes('/api/nday/pocs/export') && method === 'POST') {
+      return Promise.resolve(jsonResponse(200, { exported: 1 }));
     }
     if (url.includes('/api/nday/pocs/11')) return Promise.resolve(jsonResponse(200, fullPoc));
     if (url.includes('/api/nday/pocs')) return Promise.resolve(jsonResponse(200, { items: [summary] }));
@@ -86,5 +91,36 @@ describe('Nday POC library', () => {
     expect(await screen.findByText('禁止使用 subprocess')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重新校验' }));
     expect(await screen.findByText('禁止使用 subprocess')).toBeTruthy();
+  });
+
+  it('展示分类编号、按语言筛选并导出', async () => {
+    const selectDirectory = vi.fn().mockResolvedValue('C:\\export');
+    vi.stubGlobal('go', { main: { App: { SelectDirectory: selectDirectory } } });
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'POC 库' }));
+    expect(await screen.findByText('ND003_confluence')).toBeTruthy();
+    expect(screen.getByText('内容管理系统 CMS')).toBeTruthy();
+    expect(screen.getByText('WordPress')).toBeTruthy();
+    expect(screen.getAllByText('Python').length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getByLabelText('POC 语言筛选'), { target: { value: 'nuclei' } });
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes('language=nuclei')),
+      ).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '导出…' }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).includes('/api/nday/pocs/export') && init?.method === 'POST',
+      );
+      expect(call).toBeTruthy();
+      expect(String(call?.[1]?.body)).toContain('C:\\\\export');
+    });
   });
 });

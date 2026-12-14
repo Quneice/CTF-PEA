@@ -818,3 +818,36 @@ func TestDialHTTPConnectBlackholeHonorsContext(t *testing.T) {
 		t.Fatalf("context cancellation took %s", elapsed)
 	}
 }
+
+func TestSetEgressDirectClearsActiveProxy(t *testing.T) {
+	m := &Manager{proxyPool: &proxyPoolState{active: "a", entries: []proxyPoolEntry{{
+		ProxyPoolEntry: ProxyPoolEntry{ID: "a", Enabled: true, Health: "healthy"},
+		RawURL:         "http://127.0.0.1:1",
+	}}}}
+	m.globalProxy = "http://127.0.0.1:1"
+	s := &Server{m: m}
+	rec := httptest.NewRecorder()
+	s.setEgressDirect(rec, httptest.NewRequest(http.MethodPost, "/api/egress/direct", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if m.GlobalProxy() != "" {
+		t.Fatalf("global proxy = %q, want direct", m.GlobalProxy())
+	}
+	if active := m.proxyPoolActiveID(); active != "" {
+		t.Fatalf("active = %q, want direct", active)
+	}
+}
+
+func TestWebSearchOptsInheritsUnifiedEgress(t *testing.T) {
+	fp, err := newDynamicForwardProxy(func() string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fp.Close()
+	m := &Manager{forwardProxy: fp, webSearchOn: true, webSearchBackend: "ddgs"}
+	opts := m.WebSearchOpts()
+	if opts.Proxy != fp.Addr() {
+		t.Fatalf("web search proxy = %q, want unified forwarder %q", opts.Proxy, fp.Addr())
+	}
+}

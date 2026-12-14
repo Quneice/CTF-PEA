@@ -9,6 +9,22 @@ import (
 	"github.com/Quneice/CTF-PEA/db"
 )
 
+func TestReconToolLinesParamDiscover(t *testing.T) {
+	lines := reconToolLines(db.ReconRecord{
+		ToolID: "pentest.scan.param-discover",
+		Summary: map[string]any{
+			"rows": []any{
+				map[string]any{"param": "debug", "confidence": "high", "status": 200.0},
+				map[string]any{"param": "id", "confidence": "medium", "status": 200.0},
+			},
+		},
+	})
+	if len(lines) != 1 || !strings.Contains(lines[0], "隐藏参数") ||
+		!strings.Contains(lines[0], "debug(high)") || !strings.Contains(lines[0], "id(medium)") {
+		t.Fatalf("lines = %#v", lines)
+	}
+}
+
 func reconContextFixture(t *testing.T) (*Server, *db.AssetStore, int64) {
 	t.Helper()
 	useTempDSN(t)

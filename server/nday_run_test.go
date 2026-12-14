@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	ndaylib "github.com/Quneice/CTF-PEA/nday"
 )
@@ -54,7 +57,7 @@ func ndayRunFixture(t *testing.T) (*Server, *ndaylib.Store, int64, *ndaylib.Poc)
 	if !v.OK {
 		t.Fatalf("fixture POC invalid: %+v", v)
 	}
-	poc, err := st.CreatePoc(0, "run fixture", runnablePoc, "manual", "", "", v)
+	poc, err := st.CreatePoc(0, "run fixture", runnablePoc, "manual", "", "", ndaylib.PocLanguagePython, v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +85,7 @@ func TestRunPocRejectsNotReady(t *testing.T) {
 	s, st, taskID, _ := ndayRunFixture(t)
 	bad := runnablePoc + "\nimport subprocess\n"
 	v := ndaylib.StaticValidate(bad)
-	poc, err := st.CreatePoc(0, "bad", bad, "ai", "", "", v)
+	poc, err := st.CreatePoc(0, "bad", bad, "ai", "", "", ndaylib.PocLanguagePython, v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +146,32 @@ func TestRunPocRecordsResult(t *testing.T) {
 	got, err := st.GetPoc(poc.ID)
 	if err != nil || got.RunCount != 1 {
 		t.Fatalf("poc counters = %+v, %v", got, err)
+	}
+}
+
+func TestRunNucleiPocDispatch(t *testing.T) {
+	s, st, taskID, _ := ndayRunFixture(t)
+	v := ndaylib.ValidateNucleiYAML(serverTestNuclei)
+	if !v.OK {
+		t.Fatalf("fixture yaml invalid: %+v", v)
+	}
+	poc, err := st.CreatePoc(0, "nuclei fixture", serverTestNuclei, "manual", "", "", ndaylib.PocLanguageNuclei, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "nuclei.exe")
+	if err := os.WriteFile(stub, []byte("not a valid executable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetSetting("nday.nuclei", stub); err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateNucleiCache()
+	res, err := s.runNdayPoc(context.Background(), poc.ID, taskID, "http://127.0.0.1:1", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != ndaylib.RunError {
+		t.Fatalf("status = %q stderr = %s", res.Status, res.Stderr)
 	}
 }

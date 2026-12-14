@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileUp, Search, Trash2 } from "lucide-react";
 import ConfirmDialog from "@/components/common/ConfirmDialog";
+import ResizableTable from "@/components/common/ResizableTable";
 import Drawer from "@/components/common/Drawer";
 import Select from "@/components/common/Select";
 import Tabs from "@/components/common/Tabs";
@@ -39,7 +40,10 @@ function PreviewTable({ onToggle, selected, sourceTab }: PreviewTableProps) {
   return (
     <div>
       <div className="max-h-80 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
-      <table className="w-full border-collapse text-left text-xs">
+      <ResizableTable
+        tableId="import-assets-preview"
+        className="w-full border-collapse text-left text-xs"
+      >
         <thead className="sticky top-0 bg-slate-50 text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
           <tr className="border-b border-slate-200 dark:border-slate-800">
             <th className="w-8 px-2 py-1.5">
@@ -71,10 +75,10 @@ function PreviewTable({ onToggle, selected, sourceTab }: PreviewTableProps) {
                 <td className="px-2 py-1.5">
                   <input type="checkbox" aria-label={`选择记录 ${host}`} checked={selectedSet.has(id)} onChange={() => onToggle(id)} />
                 </td>
-                <td className="max-w-[16rem] truncate px-2 py-1.5 font-mono" title={host}>{host}</td>
+                <td className="[overflow-wrap:anywhere] px-2 py-1.5 font-mono" title={host}>{host}</td>
                 <td className="px-2 py-1.5 font-mono tabular-nums">{r.port || "—"}</td>
                 <td className="px-2 py-1.5">{r.protocol || "—"}</td>
-                <td className="max-w-[10rem] truncate px-2 py-1.5" title={r.title}>{r.title || "—"}</td>
+                <td className="[overflow-wrap:anywhere] px-2 py-1.5" title={r.title}>{r.title || "—"}</td>
                 <td className="px-2 py-1.5">{r.country || "—"}</td>
                 <td className="px-2 py-1.5">
                   {r.preexisting ? (
@@ -87,7 +91,7 @@ function PreviewTable({ onToggle, selected, sourceTab }: PreviewTableProps) {
             );
           })}
       </tbody>
-      </table>
+      </ResizableTable>
       </div>
       {/* 分页:10 万级预览不整表进 DOM;分页条在滚动区外,不必滚到底才够得着 */}
       <div className="flex items-center justify-between px-1 pt-1 text-xs text-slate-500 dark:text-slate-400">

@@ -69,6 +69,27 @@ function mapExchange(e: RawExchange): TrafficExchange {
 }
 
 /**
+ * 把列表/统计共用的筛选项写入 query:空值跳过,resp_min/resp_max 仅在
+ * 可解析为非负数字时携带。纯函数,便于两个 store 复用与测试。
+ */
+export function putTrafficFilters(p: URLSearchParams, filters: TrafficFilters): void {
+  const put = (key: string, value: string) => {
+    const v = value.trim();
+    if (v) p.set(key, v);
+  };
+  put("host", filters.host);
+  put("method", filters.method);
+  put("q", filters.q);
+  put("body", filters.body);
+  put("path", filters.path);
+  put("status", filters.status);
+  const min = Number(filters.respMin.trim());
+  if (filters.respMin.trim() !== "" && Number.isFinite(min) && min >= 0) p.set("resp_min", String(min));
+  const max = Number(filters.respMax.trim());
+  if (filters.respMax.trim() !== "" && Number.isFinite(max) && max >= 0) p.set("resp_max", String(max));
+}
+
+/**
  * 列表请求 query 拼装(纯函数,便于测试):
  * 空筛选项不进 query;resp_min/resp_max 仅在可解析为非负数字时携带;排序始终携带。
  */
@@ -83,20 +104,7 @@ export function trafficQueryParams(s: {
   p.set("page", String(s.page));
   p.set("size", String(s.size));
   if (s.taskId) p.set("task_id", s.taskId);
-  const put = (key: string, value: string) => {
-    const v = value.trim();
-    if (v) p.set(key, v);
-  };
-  put("host", s.filters.host);
-  put("method", s.filters.method);
-  put("q", s.filters.q);
-  put("body", s.filters.body);
-  put("path", s.filters.path);
-  put("status", s.filters.status);
-  const min = Number(s.filters.respMin.trim());
-  if (s.filters.respMin.trim() !== "" && Number.isFinite(min) && min >= 0) p.set("resp_min", String(min));
-  const max = Number(s.filters.respMax.trim());
-  if (s.filters.respMax.trim() !== "" && Number.isFinite(max) && max >= 0) p.set("resp_max", String(max));
+  putTrafficFilters(p, s.filters);
   p.set("sort", s.sort.field);
   p.set("order", s.sort.order);
   return p.toString();

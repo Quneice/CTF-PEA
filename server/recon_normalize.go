@@ -15,6 +15,7 @@ import (
 // reconToolIDs 是会入 recon_records 的工具白名单（手动 + AI 跑的都同步）。
 var reconToolIDs = map[string]bool{
 	"pentest.scan.dir-enum":        true,
+	"pentest.scan.param-discover":  true,
 	"pentest.scan.port-scan":       true,
 	"pentest.scan.web-fingerprint": true,
 	"pentest.scan.subdomain-enum":  true,
@@ -47,6 +48,20 @@ func normalizeRecon(toolID string, params, data map[string]any) (target, rootDom
 			"rows":     slimRows(data["rows"], reconCapRows, "path", "status", "note", "tags"),
 			"total":    data["total"],
 			"wildcard": data["wildcard"],
+		}, true
+	case "pentest.scan.param-discover":
+		raw := reconStr(params["target_url"])
+		if strings.TrimSpace(raw) == "" {
+			return "", "", nil, false
+		}
+		target = reconTrimTarget(raw)
+		return target, reconURLRoot(target), map[string]any{
+			"rows":      slimRows(data["rows"], reconCapRows, "param", "confidence", "status", "length_delta", "reflected", "evidence"),
+			"baseline":  data["baseline"],
+			"placement": data["placement"],
+			"tested":    data["tested"],
+			"total":     data["total"],
+			"notes":     capRows(data["notes"], 50),
 		}, true
 	case "pentest.scan.port-scan":
 		raw := reconStr(params["target"])
@@ -170,11 +185,11 @@ func slimRows(v any, n int, keys ...string) []any {
 
 // reconHeaderAllow 只保留标识类响应头；Cookie 类凭据头明确不入 summary。
 var reconHeaderAllow = map[string]bool{
-	"server":         true,
-	"x-powered-by":   true,
-	"content-type":   true,
-	"location":       true,
-	"via":            true,
+	"server":          true,
+	"x-powered-by":    true,
+	"content-type":    true,
+	"location":        true,
+	"via":             true,
 	"x-frame-options": true,
 }
 

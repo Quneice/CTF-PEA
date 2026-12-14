@@ -12,6 +12,7 @@ export default function NdayPage() {
   const statusError = useNdayStore((s) => s.statusError);
   const loadStatus = useNdayStore((s) => s.loadStatus);
   const saveRoot = useNdayStore((s) => s.saveRoot);
+  const saveSettings = useNdayStore((s) => s.saveSettings);
   const reindex = useNdayStore((s) => s.reindex);
   const savingRoot = useNdayStore((s) => s.savingRoot);
 
@@ -45,6 +46,7 @@ export default function NdayPage() {
   const generationError = useNdayStore((s) => s.generationError);
   const generating = useNdayStore((s) => s.generating);
   const loadPocs = useNdayStore((s) => s.loadPocs);
+  const exportPocs = useNdayStore((s) => s.exportPocs);
   const openPoc = useNdayStore((s) => s.openPoc);
   const closePoc = useNdayStore((s) => s.closePoc);
   const savePoc = useNdayStore((s) => s.savePoc);
@@ -61,7 +63,13 @@ export default function NdayPage() {
 
   const [tab, setTab] = useState<Tab>('docs');
   const [root, setRoot] = useState('');
+  const [pocFilters, setPocFilters] = useState({ language: '', category: '', vendor: '' });
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [nucleiPath, setNucleiPath] = useState('');
+  const [nucleiTouched, setNucleiTouched] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [pickingFile, setPickingFile] = useState(false);
   const defaultRootApplied = useRef(false);
   const [query, setQuery] = useState('');
   const [source, setSource] = useState('');
@@ -98,8 +106,8 @@ export default function NdayPage() {
 
   useEffect(() => {
     if (tab !== 'pocs') return;
-    void loadPocs();
-  }, [tab, loadPocs]);
+    void loadPocs(undefined, pocFilters);
+  }, [tab, loadPocs, pocFilters.language, pocFilters.category, pocFilters.vendor]);
 
   useEffect(() => {
     if (!generation || (generation.status !== 'queued' && generation.status !== 'running')) return;
@@ -121,11 +129,30 @@ export default function NdayPage() {
     if (query.trim()) void search({ q: query, source: value, page: 1 });
   };
 
-  const handleSaveRoot = async () => {
-    await saveRoot(root);
+  const handleSaveSettings = async () => {
+    await saveSettings({ root, nuclei_path: nucleiPath });
   };
 
+  useEffect(() => {
+    if (!nucleiTouched && status) setNucleiPath(status.nuclei_path ?? '');
+  }, [status, nucleiTouched]);
+
   const canPick = typeof window !== 'undefined' && Boolean(window.go?.main?.App?.SelectDirectory);
+  const canPickFile = typeof window !== 'undefined' && Boolean(window.go?.main?.App?.SelectFile);
+
+  const handlePickNuclei = async () => {
+    const picker = window.go?.main?.App?.SelectFile;
+    if (!picker) return;
+    setPickingFile(true);
+    try {
+      const file = await picker('选择 nuclei 可执行文件', nucleiPath || '');
+      if (!file) return;
+      setNucleiPath(file);
+      setNucleiTouched(true);
+    } finally {
+      setPickingFile(false);
+    }
+  };
 
   const handlePickRoot = async () => {
     const picker = window.go?.main?.App?.SelectDirectory;
@@ -149,8 +176,32 @@ export default function NdayPage() {
 
   const openGeneratedPoc = (pocId: number) => {
     setTab('pocs');
-    void loadPocs();
+    void loadPocs(undefined, pocFilters);
     void openPoc(pocId);
+  };
+
+  const handlePocFilterChange = (patch: Partial<{ language: string; category: string; vendor: string }>) => {
+    const next = { ...pocFilters, ...patch };
+    setPocFilters(next);
+    void loadPocs(undefined, next);
+  };
+
+  const handleExport = async () => {
+    const picker = window.go?.main?.App?.SelectDirectory;
+    if (!picker) return;
+    const dir = await picker('选择 POC 导出目录', '');
+    if (!dir) return;
+    setExporting(true);
+    setExportMessage(null);
+    try {
+      const result = await exportPocs(dir);
+      if (result) {
+        const suffix = result.errors?.length ? `，${result.errors.length} 个失败` : '';
+        setExportMessage(`已导出 ${result.exported} 个 POC${suffix}`);
+      }
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -190,11 +241,19 @@ export default function NdayPage() {
       <NdaySettingsCard
         status={status}
         root={root}
+        nucleiPath={nucleiPath}
         canPick={canPick}
+        canPickFile={canPickFile}
         picking={picking}
+        pickingFile={pickingFile}
         onRootChange={setRoot}
+        onNucleiPathChange={(value) => {
+          setNucleiPath(value);
+          setNucleiTouched(true);
+        }}
         onPickRoot={() => void handlePickRoot()}
-        onSave={() => void handleSaveRoot()}
+        onPickNuclei={() => void handlePickNuclei()}
+        onSave={() => void handleSaveSettings()}
         onReindex={() => void reindex()}
         saving={savingRoot}
       />
@@ -249,7 +308,13 @@ export default function NdayPage() {
             running={running}
             runResult={runResult}
             runsError={runsError}
-            onReload={() => void loadPocs()}
+            filters={pocFilters}
+            canExport={canPick}
+            exporting={exporting}
+            exportMessage={exportMessage}
+            onFilterChange={handlePocFilterChange}
+            onExport={() => void handleExport()}
+            onReload={() => void loadPocs(undefined, pocFilters)}
             onOpen={(id) => void openPoc(id)}
             onSave={(id, patch) => void savePoc(id, patch)}
             onValidate={(id) => void validatePoc(id)}

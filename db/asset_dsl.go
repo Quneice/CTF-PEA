@@ -106,7 +106,7 @@ var knownExistsStringFields = map[string]string{
 
 func isKnownField(f string) bool {
 	f = strings.ToLower(f)
-	if f == "company_id" || f == "task_id" || f == "batch" {
+	if f == "company_id" || f == "company" || f == "company_name" || f == "task_id" || f == "batch" {
 		return true
 	}
 	if strings.HasPrefix(f, "extra.") {
@@ -378,6 +378,7 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		parts = append(parts,
 			"EXISTS (SELECT 1 FROM json_each(technologies) je WHERE CAST(je.value AS TEXT) LIKE "+p+")",
 			"EXISTS (SELECT 1 FROM json_each(bound_domains) je WHERE CAST(je.value AS TEXT) LIKE "+p+")",
+			"EXISTS (SELECT 1 FROM companies c WHERE c.id = assets.company_id AND c.name LIKE "+p+")",
 		)
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	}
@@ -398,6 +399,22 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 			return "", fmt.Errorf("company_id 需要整数值: %s", e.Value)
 		}
 		return "company_id = " + b.next(n), nil
+	}
+
+	// company/company_name: 公司名在 companies 表，不在 assets 列上；通过 EXISTS 关联。
+	if f == "company" || f == "company_name" {
+		switch e.Op {
+		case "=":
+			p := b.next("%" + e.Value + "%")
+			return "EXISTS (SELECT 1 FROM companies c WHERE c.id = assets.company_id AND c.name LIKE " + p + ")", nil
+		case "==":
+			return "EXISTS (SELECT 1 FROM companies c WHERE c.id = assets.company_id AND c.name = " + b.next(e.Value) + ")", nil
+		case "!=":
+			p := b.next("%" + e.Value + "%")
+			return "NOT EXISTS (SELECT 1 FROM companies c WHERE c.id = assets.company_id AND c.name LIKE " + p + ")", nil
+		default:
+			return "", fmt.Errorf("公司字段 %s 不支持运算符 %s", f, e.Op)
+		}
 	}
 
 	// boolean EXISTS fields (has_privilege / has_foothold)

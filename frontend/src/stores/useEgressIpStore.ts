@@ -33,9 +33,11 @@ interface EgressIpState {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  /** 代理不可用时切到直连（持久化，恢复代理需在代理池重新激活）。 */
+  setDirect: () => Promise<void>;
 }
 
-export const useEgressIpStore = create<EgressIpState>()((set) => ({
+export const useEgressIpStore = create<EgressIpState>()((set, get) => ({
   data: null,
   loading: false,
   error: null,
@@ -47,6 +49,16 @@ export const useEgressIpStore = create<EgressIpState>()((set) => ({
       set({ data: mapEgressIp(raw), loading: false });
     } catch (e) {
       set({ loading: false, error: e instanceof Error ? e.message : '出口探测失败' });
+    }
+  },
+
+  setDirect: async () => {
+    try {
+      await api('/api/egress/direct', { method: 'POST', body: '{}' });
+      await get().refresh();
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : '切换直连失败' });
+      throw e;
     }
   },
 }));

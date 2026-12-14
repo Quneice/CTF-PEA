@@ -46,6 +46,7 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		"auto": {
 			ts.addFinding(), ts.insertAssets(), ts.addCompanyScope(), ts.listAssets(), ts.listCompanies(),
 			ts.registerNetworkSegment(), ts.listNetworkMap(),
+			ts.recordAssetIntelTool(), ts.listAssetIntelTool(),
 		},
 		// asset_mapper 只读资产库，供资产梳理和拓扑解释使用。
 		"asset_mapper": {ts.listAssets(), ts.listCompanies(), ts.getAsset360Tool(),
@@ -56,6 +57,7 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		"pentest": {
 			ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(),
 			ts.registerNetworkSegment(), ts.registerPivot(), ts.listNetworkMap(),
+			ts.recordAssetIntelTool(), ts.listAssetIntelTool(),
 		},
 		// 阶段智能体：按阶段隔离工具面。共享写回工具（record_fact/insert_assets/
 		// list_findings/node_detail/回看）所有阶段都有；report_finding 只给验证/利用/
@@ -65,12 +67,15 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
 			ts.registerNetworkSegment(), ts.listNetworkMap(),
 			ts.listAssetCategoriesTool(), ts.upsertAssetStatusTool(), ts.setAssetCategoryTool(), ts.recordDNSRecordTool(),
+			ts.listCompanies(),
+			ts.recordAssetIntelTool(), ts.listAssetIntelTool(),
 		},
 		"vuln_test": {
 			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
 			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
 			ts.addFinding(), ts.registerNetworkSegment(), ts.listNetworkMap(),
-			ts.getAsset360Tool(), ts.listAccessPathsTool(), ts.listAssetPrivilegesTool(),
+			ts.getAsset360Tool(), ts.listAccessPathsTool(), ts.listAssetPrivilegesTool(), ts.listCompanies(),
+			ts.recordAssetIntelTool(), ts.listAssetIntelTool(),
 		},
 		"exploit": {
 			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
@@ -79,12 +84,15 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 			ts.listNetworkMap(),
 			ts.recordAccessPathTool(), ts.updateAccessPathStatusTool(), ts.recordAssetCredentialTool(),
 			ts.recordCredentialUsageTool(), ts.upsertAssetPrivilegeTool(), ts.upsertAssetFootholdTool(),
+			ts.listCompanies(),
+			ts.recordAssetIntelTool(), ts.listAssetIntelTool(),
 		},
 		"privesc": {
 			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
 			ts.nodeDetail(), ts.searchAllWorkerTraces(), ts.getWorkerTrace(), ts.getReconResults(),
 			ts.addFinding(), ts.recordIntelligence(), ts.registerNetworkSegment(), ts.upsertHostAccess(), ts.listNetworkMap(),
 			ts.listAssetCredentialsTool(), ts.upsertAssetPrivilegeTool(), ts.upsertAssetFootholdTool(),
+			ts.listCompanies(),
 		},
 		"lateral": {
 			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),
@@ -92,6 +100,7 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 			ts.addFinding(), ts.recordIntelligence(), ts.registerNetworkSegment(), ts.registerPivot(),
 			ts.closePivot(), ts.upsertHostAccess(), ts.listNetworkMap(), ts.linkNetworkPath(),
 			ts.listAccessPathsTool(), ts.recordAccessPathTool(), ts.updateAccessPathStatusTool(), ts.listAssetPrivilegesTool(),
+			ts.listCompanies(),
 		},
 		"cleanup": {
 			ts.recordFact(), ts.insertAssets(), ts.listAssets(), ts.listFindings(),

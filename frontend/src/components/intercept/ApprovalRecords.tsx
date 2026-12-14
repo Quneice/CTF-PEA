@@ -4,6 +4,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import DebouncedSearch from '@/components/common/DebouncedSearch';
 import EmptyState from '@/components/common/EmptyState';
 import Pagination from '@/components/common/Pagination';
+import ResizableTable from '@/components/common/ResizableTable';
 import Select from '@/components/common/Select';
 import Tabs from '@/components/common/Tabs';
 import { useApprovalsStore, type ApprovalDecision, type ApprovalFilter } from '@/stores/useApprovalsStore';
@@ -219,7 +220,7 @@ export default function ApprovalRecords({ taskId }: ApprovalRecordsProps) {
               />
             </div>
           ) : (
-            <table className="w-full text-sm">
+            <ResizableTable tableId="approval-pending" className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                   <th className="px-4 py-2.5 font-medium">#</th>
@@ -243,7 +244,7 @@ export default function ApprovalRecords({ taskId }: ApprovalRecordsProps) {
                   />
                 ))}
               </tbody>
-            </table>
+            </ResizableTable>
           )}
         </div>
       )}
@@ -316,7 +317,7 @@ export default function ApprovalRecords({ taskId }: ApprovalRecordsProps) {
                 </div>
               )
             ) : (
-              <table className="w-full text-sm">
+              <ResizableTable tableId="approval-history" className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                     <th className="w-8 px-2 py-2.5" />
@@ -344,17 +345,17 @@ export default function ApprovalRecords({ taskId }: ApprovalRecordsProps) {
                             {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                           </td>
                           <td className="px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400">{row.id}</td>
-                          <td className="max-w-40 px-4 py-2.5">
-                            <code className="block truncate font-mono text-xs">{row.toolName}</code>
+                          <td className="px-4 py-2.5">
+                            <code className="block font-mono text-xs [overflow-wrap:anywhere]">{row.toolName}</code>
                           </td>
-                          <td className="hidden max-w-56 px-4 py-2.5 lg:table-cell">
-                            <span className="block truncate text-xs">{decisionSource(row)}</span>
-                            <span className="block truncate text-xs text-slate-400 dark:text-slate-500" title={row.reason}>
+                          <td className="hidden px-4 py-2.5 lg:table-cell">
+                            <span className="block text-xs [overflow-wrap:anywhere]">{decisionSource(row)}</span>
+                            <span className="block text-xs [overflow-wrap:anywhere] text-slate-400 dark:text-slate-500" title={row.reason}>
                               {stripModelPrefix(row.reason) || '—'}
                             </span>
                           </td>
-                          <td className="hidden max-w-40 px-4 py-2.5 lg:table-cell">
-                            <span className="block truncate text-xs text-slate-500 dark:text-slate-400" title={originLabel(row)}>
+                          <td className="hidden px-4 py-2.5 lg:table-cell">
+                            <span className="block text-xs [overflow-wrap:anywhere] text-slate-500 dark:text-slate-400" title={originLabel(row)}>
                               {originLabel(row)}
                             </span>
                           </td>
@@ -388,7 +389,7 @@ export default function ApprovalRecords({ taskId }: ApprovalRecordsProps) {
                     );
                   })}
                 </tbody>
-              </table>
+              </ResizableTable>
             )}
             {(items.length > 0 || page > 1) && (
               <div className="border-t border-slate-200 px-4 py-2.5 dark:border-slate-800">
@@ -442,15 +443,15 @@ function PendingRow({
       >
         <td className="px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400">{row.id}</td>
         <td className="px-4 py-2.5">
-          <code className="block truncate font-mono text-xs">{row.toolName}</code>
+          <code className="block font-mono text-xs [overflow-wrap:anywhere]">{row.toolName}</code>
         </td>
         <td className="hidden px-4 py-2.5 text-xs text-slate-500 md:table-cell dark:text-slate-400">{row.agentName || '—'}</td>
         <td className="hidden px-4 py-2.5 text-xs text-slate-500 lg:table-cell dark:text-slate-400">
           {originLabel(row)}
           {row.convTitle ? ` · ${row.convTitle}` : ''}
         </td>
-        <td className="max-w-64 px-4 py-2.5">
-          <span className="block truncate text-xs text-slate-500 dark:text-slate-400" title={row.reason}>
+        <td className="px-4 py-2.5">
+          <span className="block text-xs [overflow-wrap:anywhere] text-slate-500 dark:text-slate-400" title={row.reason}>
             {decisionSource(row)} · {stripModelPrefix(row.reason) || '—'}
           </span>
         </td>

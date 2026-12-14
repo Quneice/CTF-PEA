@@ -13,3 +13,5 @@ export function BrowserDetect():Promise<desktop.BrowserInfo>;
 export function BrowserLaunch(arg1:string):Promise<desktop.BrowserLaunchResult>;
 
 export function SelectDirectory(arg1:string,arg2:string):Promise<string>;
+
+export function SelectFile(arg1:string,arg2:string):Promise<string>;

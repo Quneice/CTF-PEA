@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { ApiError, api } from "../../lib/api";
 import { formatDate } from "../../lib/formatters";
+import ResizableTable from "../common/ResizableTable";
 import type { TrafficDetail, TrafficResp } from "../../lib/types";
 import { useFindingTrafficStore, type TrafficRefInput } from "../../stores/useFindingTrafficStore";
 import CodeBlock from "../common/CodeBlock";
@@ -219,7 +220,7 @@ export default function TrafficPickerDialog({ findingId, open, onClose }: Traffi
         <p className="mb-2 text-sm text-red-600 dark:text-red-400">{error || conflict || mutateError}</p>
       )}
       <div className="max-h-[45vh] overflow-auto rounded-lg border border-slate-200 dark:border-slate-800" aria-busy={loading}>
-        <table className="w-full text-left text-sm">
+        <ResizableTable tableId="traffic-picker" className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500 dark:bg-slate-900 dark:text-slate-400">
             <tr>
               <th className="w-10 px-3 py-2">
@@ -294,7 +295,7 @@ export default function TrafficPickerDialog({ findingId, open, onClose }: Traffi
               </tr>
             )}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm text-slate-600 dark:text-slate-300">

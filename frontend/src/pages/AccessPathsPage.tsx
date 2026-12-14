@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import Asset360Drawer from "@/components/asset/Asset360Drawer";
 import EmptyState from "@/components/common/EmptyState";
+import ResizableTable from "@/components/common/ResizableTable";
 import { useAccessPathsStore } from "@/stores/useAccessPathsStore";
 
 const STATUS_OPTIONS = ["", "planned", "testing", "available", "in_use", "unstable", "failed", "expired", "closed"];
@@ -52,7 +53,7 @@ export default function AccessPathsPage() {
         <EmptyState title="暂无访问路径" hint="AI 或人工登记跨域/横向路径后会出现在这里。" />
       ) : (
         <div className="overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
-          <table className="min-w-full text-sm">
+          <ResizableTable tableId="access-paths" className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500 dark:bg-slate-900">
               <tr>
                 <th className="px-3 py-2">名称</th>
@@ -110,7 +111,7 @@ export default function AccessPathsPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResizableTable>
         </div>
       )}
       <Asset360Drawer assetId={assetId} open={assetId !== null} onClose={() => setAssetId(null)} />

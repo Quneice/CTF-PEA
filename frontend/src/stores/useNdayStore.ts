@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import type {
   NdayDoc,
   NdayDocSummary,
+  NdayExportResult,
   NdayFacets,
   NdayGeneration,
   NdayPoc,
@@ -66,12 +67,18 @@ interface NdayState {
 
   loadStatus: () => Promise<void>;
   saveRoot: (root: string) => Promise<boolean>;
+  saveSettings: (patch: { root?: string; nuclei_path?: string }) => Promise<boolean>;
+  saveNucleiPath: (path: string) => Promise<boolean>;
+  exportPocs: (dest: string) => Promise<NdayExportResult | null>;
   reindex: () => Promise<boolean>;
   search: (patch?: Partial<NdaySearchParams>) => Promise<void>;
   loadDoc: (id: number) => Promise<void>;
   closeDoc: () => void;
 
-  loadPocs: (docId?: number) => Promise<void>;
+  loadPocs: (
+    docId?: number,
+    filters?: { language?: string; category?: string; vendor?: string },
+  ) => Promise<void>;
   openPoc: (id: number) => Promise<void>;
   closePoc: () => void;
   savePoc: (id: number, patch: { name?: string; code?: string; status?: string }) => Promise<boolean>;
@@ -183,6 +190,37 @@ export const useNdayStore = create<NdayState>()((set, get) => {
       }
     },
 
+    saveSettings: async (patch) => {
+      set({ savingRoot: true, statusError: null });
+      try {
+        const status = await api<NdayStatus>('/api/nday/settings', {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        });
+        set({ status, savingRoot: false });
+        return true;
+      } catch (e) {
+        set({ savingRoot: false, statusError: message(e, '保存设置失败') });
+        return false;
+      }
+    },
+
+    saveNucleiPath: async (path) => get().saveSettings({ nuclei_path: path }),
+
+    exportPocs: async (dest) => {
+      try {
+        const result = await api<NdayExportResult>('/api/nday/pocs/export', {
+          method: 'POST',
+          body: JSON.stringify({ dest }),
+        });
+        set({ pocsError: null });
+        return result;
+      } catch (e) {
+        set({ pocsError: message(e, '导出 POC 失败') });
+        return null;
+      }
+    },
+
     reindex: async () => {
       try {
         await api('/api/nday/reindex', { method: 'POST' });
@@ -241,11 +279,14 @@ export const useNdayStore = create<NdayState>()((set, get) => {
       set({ doc: null, docLoading: false, docError: null });
     },
 
-    loadPocs: async (docId) => {
+    loadPocs: async (docId, filters) => {
       const request = ++pocsSeq;
       set({ pocsLoading: true, pocsError: null });
       const query = new URLSearchParams({ page: '1', page_size: '50' });
       if (docId) query.set('doc_id', String(docId));
+      if (filters?.language) query.set('language', filters.language);
+      if (filters?.category) query.set('category', filters.category);
+      if (filters?.vendor) query.set('vendor', filters.vendor);
       try {
         const result = await api<{ items?: NdayPoc[] }>(`/api/nday/pocs?${query.toString()}`);
         if (request !== pocsSeq) return;

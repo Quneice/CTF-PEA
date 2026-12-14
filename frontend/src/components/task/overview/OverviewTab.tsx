@@ -20,6 +20,7 @@ const POLL_MS = 5000;
 
 export default function OverviewTab({ taskId }: TaskTabProps) {
   const overview = useTaskDetailStore((s) => s.overview);
+  const setShareGlobalAssets = useTaskDetailStore((s) => s.setShareGlobalAssets);
   const open = useTaskOverviewStore((s) => s.open);
 
   useEffect(() => {
@@ -66,6 +67,17 @@ export default function OverviewTab({ taskId }: TaskTabProps) {
           <span className="text-slate-500 dark:text-slate-400">创建时间:</span>
           {overview.createdAt ? overview.createdAt.replace('T', ' ').slice(0, 19) : '—'}
         </div>
+        <label className="flex items-center gap-2 pt-1 text-xs">
+          <input
+            type="checkbox"
+            aria-label="共享全局资产"
+            className="h-4 w-4 accent-emerald-600"
+            checked={!!overview.shareGlobalAssets}
+            onChange={(e) => void setShareGlobalAssets(e.target.checked)}
+          />
+          <span className="text-slate-500 dark:text-slate-400">共享全局资产:</span>
+          <span className="text-slate-600 dark:text-slate-300">本任务 AI 可检索整个资产库（含公司名）</span>
+        </label>
       </div>
       <GoalsCard taskId={taskId} />
       <ConstraintsCard taskId={taskId} />

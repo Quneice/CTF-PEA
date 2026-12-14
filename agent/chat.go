@@ -33,6 +33,7 @@ type ChatAgent struct {
 	proxyAddr      string
 	proxyAddrFn    func() string
 	proxyCACert    string
+	bashProxy      bashProxyConfig // capture-aware proxy/CA for Bash child processes
 	webSearch      WebSearchOpts
 	guard          *guard.Guard // optional; nil disables intercept hooks for chat
 	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
@@ -70,6 +71,10 @@ func (c *ChatAgent) maxTokens() int {
 // CA cert it trusts (empty addr = direct). Kept for parity with the other agents.
 func (c *ChatAgent) SetProxy(addr, caCert string)      { c.proxyAddr, c.proxyCACert = addr, caCert }
 func (c *ChatAgent) SetProxyProvider(fn func() string) { c.proxyAddrFn = fn }
+
+// SetBashProxy points Bash child processes at the capture-aware forwarder and
+// the combined CA bundle (see Worker.SetBashProxy).
+func (c *ChatAgent) SetBashProxy(addr, caBundle string) { c.bashProxy.Configure(addr, caBundle) }
 
 // SetWebSearch selects the web_search backend for the chat agent (off by default).
 func (c *ChatAgent) SetWebSearch(o WebSearchOpts) { c.webSearch = o }
@@ -166,6 +171,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if c.proxyAddrFn != nil {
 		proxyAddr = c.proxyAddrFn()
 	}
+	bashProxyAddr, bashProxyCA := c.bashProxy.Resolve(proxyAddr, c.proxyCACert)
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    system,
@@ -184,7 +190,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		BraveSearchAPIKey:  ws.BraveKey,
 		TavilySearchAPIKey: ws.TavilyKey,
 		WebSearchProxy:     ws.Proxy,
-		BashEnv:            proxyEnv(proxyAddr, c.proxyCACert), // Bash 子命令默认走代理+信任 CA
+		BashEnv:            proxyEnv(bashProxyAddr, bashProxyCA), // Bash 子命令默认走捕获感知转发器+合并 CA
 		WorkingDir:         sessionWorkDir,
 		MaxTurns:           maxTurns,
 		MaxDuration:        maxDuration,

@@ -37,6 +37,49 @@ func TestNormalizeReconDirEnum(t *testing.T) {
 	}
 }
 
+func TestNormalizeReconParamDiscover(t *testing.T) {
+	rows := make([]any, 0, 600)
+	for i := 0; i < 600; i++ {
+		rows = append(rows, map[string]any{
+			"param": "p", "confidence": "high", "status": 200.0,
+			"evidence": "reflected", "secret_header": "cookie=1",
+		})
+	}
+	target, root, summary, ok := normalizeRecon("pentest.scan.param-discover",
+		map[string]any{"target_url": "http://www.example.com/api/users/"},
+		map[string]any{
+			"rows": rows, "baseline": map[string]any{"status": 200.0, "stable": true},
+			"placement": "query", "tested": 600.0, "total": 650.0, "notes": []any{"基线不稳定"},
+		},
+	)
+	if !ok {
+		t.Fatal("want ok")
+	}
+	if target != "http://www.example.com/api/users" || root != "example.com" {
+		t.Fatalf("target=%q root=%q", target, root)
+	}
+	slim, _ := summary["rows"].([]any)
+	if len(slim) != 500 {
+		t.Fatalf("rows cap = %d", len(slim))
+	}
+	row, _ := slim[0].(map[string]any)
+	if row["param"] != "p" || row["confidence"] != "high" || row["evidence"] != "reflected" {
+		t.Fatalf("slim row = %+v", row)
+	}
+	if _, leaked := row["secret_header"]; leaked {
+		t.Fatalf("slim row leaked extra fields: %+v", row)
+	}
+	if summary["placement"] != "query" || summary["tested"] != 600.0 || summary["total"] != 650.0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if _, hasBaseline := summary["baseline"]; !hasBaseline {
+		t.Fatalf("baseline missing: %+v", summary)
+	}
+	if _, _, _, ok := normalizeRecon("pentest.scan.param-discover", map[string]any{}, nil); ok {
+		t.Fatal("missing target accepted")
+	}
+}
+
 func TestNormalizeReconPortScan(t *testing.T) {
 	ports := make([]any, 0, 600)
 	for i := 0; i < 600; i++ {

@@ -1,7 +1,6 @@
 package nday
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -24,22 +23,27 @@ const (
 
 // Poc is one generated/manual POC. Code is populated by GetPoc/CreatePoc/UpdatePoc.
 type Poc struct {
-	ID         int64      `json:"id"`
-	DocID      int64      `json:"doc_id,omitempty"`
-	Name       string     `json:"name"`
-	Language   string     `json:"language"`
-	CodePath   string     `json:"code_path"`
-	CodeHash   string     `json:"code_hash"`
-	Status     string     `json:"status"`
-	Validation string     `json:"validation"` // raw JSON ValidationResult
-	Source     string     `json:"source"`
-	CVE        string     `json:"cve,omitempty"`
-	Product    string     `json:"product,omitempty"`
-	Code       string     `json:"code,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	LastRunAt  *time.Time `json:"last_run_at,omitempty"`
-	RunCount   int        `json:"run_count"`
+	ID           int64      `json:"id"`
+	DocID        int64      `json:"doc_id,omitempty"`
+	Name         string     `json:"name"`
+	Language     string     `json:"language"`
+	CodePath     string     `json:"code_path"`
+	CodeHash     string     `json:"code_hash"`
+	Status       string     `json:"status"`
+	Validation   string     `json:"validation"` // raw JSON ValidationResult
+	Source       string     `json:"source"`
+	CVE          string     `json:"cve,omitempty"`
+	Product      string     `json:"product,omitempty"`
+	Category     string     `json:"category,omitempty"`
+	CategoryCode string     `json:"category_code,omitempty"`
+	Vendor       string     `json:"vendor,omitempty"`
+	VendorCode   string     `json:"vendor_code,omitempty"`
+	NDCode       string     `json:"nd_code,omitempty"`
+	Code         string     `json:"code,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	LastRunAt    *time.Time `json:"last_run_at,omitempty"`
+	RunCount     int        `json:"run_count"`
 }
 
 // PocFilter narrows ListPocs.
@@ -48,18 +52,23 @@ type PocFilter struct {
 	CVE      string
 	Product  string
 	Status   string
+	Category string
+	Vendor   string
+	Language string
 	Page     int
 	PageSize int
 }
 
 const pocSelectCols = `id,COALESCE(doc_id,0),name,language,code_path,code_hash,status,validation,
-COALESCE(source,''),COALESCE(cve,''),COALESCE(product,''),created_at,updated_at,last_run_at,run_count`
+COALESCE(source,''),COALESCE(cve,''),COALESCE(product,''),COALESCE(category,''),COALESCE(category_code,''),
+COALESCE(vendor,''),COALESCE(vendor_code,''),COALESCE(nd_code,''),created_at,updated_at,last_run_at,run_count`
 
 func scanPoc(scanner interface{ Scan(...any) error }) (*Poc, error) {
 	p := &Poc{}
 	var last sql.NullTime
 	if err := scanner.Scan(&p.ID, &p.DocID, &p.Name, &p.Language, &p.CodePath, &p.CodeHash, &p.Status,
-		&p.Validation, &p.Source, &p.CVE, &p.Product, &p.CreatedAt, &p.UpdatedAt, &last, &p.RunCount); err != nil {
+		&p.Validation, &p.Source, &p.CVE, &p.Product, &p.Category, &p.CategoryCode,
+		&p.Vendor, &p.VendorCode, &p.NDCode, &p.CreatedAt, &p.UpdatedAt, &last, &p.RunCount); err != nil {
 		return nil, err
 	}
 	if last.Valid {
@@ -70,37 +79,90 @@ func scanPoc(scanner interface{ Scan(...any) error }) (*Poc, error) {
 }
 
 // CreatePoc writes the code file and inserts the POC. The status is derived from
-// validation: ready when OK, otherwise invalid (still editable).
-func (s *Store) CreatePoc(docID int64, name, code, source, cve, product string, v ValidationResult) (*Poc, error) {
+// validation: ready when OK, otherwise invalid (still editable). The file path
+// mirrors the source document's Z/S/ND classification.
+func (s *Store) CreatePoc(docID int64, name, code, source, cve, product, language string, v ValidationResult) (*Poc, error) {
 	if strings.TrimSpace(code) == "" {
 		return nil, fmt.Errorf("nday: empty poc code")
 	}
+	switch language {
+	case PocLanguagePython, PocLanguageNuclei:
+	default:
+		return nil, fmt.Errorf("nday: unsupported poc language %q", language)
+	}
 	if source == "" {
 		source = "ai"
+	}
+	var doc *Doc
+	if docID > 0 {
+		d, err := s.GetDoc(docID)
+		if err != nil {
+			return nil, fmt.Errorf("nday: load poc document: %w", err)
+		}
+		doc = d
+	}
+	rel, err := s.uniquePocRelPath(BuildPocRelPath(doc, language, name))
+	if err != nil {
+		return nil, err
+	}
+	abs, err := SafePocPath(s.pocsDir, rel)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return nil, fmt.Errorf("nday: create poc dir: %w", err)
 	}
 	status := PocInvalid
 	if v.OK {
 		status = PocReady
 	}
 	hash := pocHash(code)
-	fileName, err := randomPocName()
-	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(s.pocsDir, fileName)
-	if err := os.WriteFile(path, []byte(code), 0o600); err != nil {
+	if err := os.WriteFile(abs, []byte(code), 0o600); err != nil {
 		return nil, fmt.Errorf("nday: write poc: %w", err)
 	}
 	raw, _ := json.Marshal(v)
+	var category, categoryCode, vendor, vendorCode, ndCode string
+	if doc != nil {
+		category, categoryCode = doc.Category, doc.CategoryCode
+		vendor, vendorCode = doc.Vendor, doc.VendorCode
+		ndCode = docNDCode(doc)
+	}
 	var id int64
-	err = s.db.QueryRow(`INSERT INTO pocs(doc_id,name,language,code_path,code_hash,status,validation,source,cve,product)
-VALUES(NULLIF(?1,0),?2,'python',?3,?4,?5,?6,?7,?8,?9) RETURNING id`,
-		docID, name, fileName, hash, status, string(raw), source, strings.TrimSpace(cve), strings.TrimSpace(product)).Scan(&id)
+	err = s.db.QueryRow(`INSERT INTO pocs(doc_id,name,language,code_path,code_hash,status,validation,
+source,cve,product,category,category_code,vendor,vendor_code,nd_code)
+VALUES(NULLIF(?1,0),?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) RETURNING id`,
+		docID, name, language, rel, hash, status, string(raw), source,
+		strings.TrimSpace(cve), strings.TrimSpace(product),
+		category, categoryCode, vendor, vendorCode, ndCode).Scan(&id)
 	if err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(abs)
 		return nil, fmt.Errorf("nday: insert poc: %w", err)
 	}
 	return s.GetPoc(id)
+}
+
+// uniquePocRelPath appends -2/-3 when a POC already owns the path.
+func (s *Store) uniquePocRelPath(rel string) (string, error) {
+	ext := filepath.Ext(rel)
+	stem := strings.TrimSuffix(rel, ext)
+	candidate := rel
+	for i := 2; i <= 1000; i++ {
+		var count int
+		if err := s.db.QueryRow(`SELECT count(*) FROM pocs WHERE code_path=?1`, candidate).Scan(&count); err != nil {
+			return "", fmt.Errorf("nday: check poc path: %w", err)
+		}
+		if count == 0 {
+			abs, err := SafePocPath(s.pocsDir, candidate)
+			if err != nil {
+				return "", err
+			}
+			if _, err := os.Stat(abs); os.IsNotExist(err) {
+				return candidate, nil
+			}
+		}
+		candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
+	}
+	return "", fmt.Errorf("nday: cannot allocate poc path for %s", rel)
 }
 
 // GetPoc returns metadata plus the current code file.
@@ -112,7 +174,11 @@ func (s *Store) GetPoc(id int64) (*Poc, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := os.ReadFile(filepath.Join(s.pocsDir, filepath.Base(p.CodePath)))
+	abs, err := SafePocPath(s.pocsDir, p.CodePath)
+	if err != nil {
+		return nil, err
+	}
+	body, err := os.ReadFile(abs)
 	if err != nil {
 		return nil, fmt.Errorf("nday: read poc code: %w", err)
 	}
@@ -137,7 +203,11 @@ func (s *Store) UpdatePoc(id int64, name, code, status string, v ValidationResul
 	}
 	hash := pocHash(code)
 	if strings.TrimSpace(code) != "" {
-		if err := os.WriteFile(filepath.Join(s.pocsDir, filepath.Base(p.CodePath)), []byte(code), 0o600); err != nil {
+		abs, err := SafePocPath(s.pocsDir, p.CodePath)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(abs, []byte(code), 0o600); err != nil {
 			return nil, fmt.Errorf("nday: write poc: %w", err)
 		}
 	}
@@ -182,6 +252,18 @@ func (s *Store) ListPocs(filter PocFilter) ([]*Poc, error) {
 		where = append(where, "status = ?")
 		args = append(args, v)
 	}
+	if v := strings.TrimSpace(filter.Category); v != "" {
+		where = append(where, `lower(category) LIKE lower(?) ESCAPE '\'`)
+		args = append(args, "%"+likeEsc(v)+"%")
+	}
+	if v := strings.TrimSpace(filter.Vendor); v != "" {
+		where = append(where, `lower(vendor) LIKE lower(?) ESCAPE '\'`)
+		args = append(args, "%"+likeEsc(v)+"%")
+	}
+	if v := strings.TrimSpace(filter.Language); v != "" {
+		where = append(where, "language = ?")
+		args = append(args, v)
+	}
 	whereSQL := ""
 	if len(where) > 0 {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
@@ -206,12 +288,4 @@ func (s *Store) ListPocs(filter PocFilter) ([]*Poc, error) {
 func pocHash(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])
-}
-
-func randomPocName() (string, error) {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("nday: random poc name: %w", err)
-	}
-	return hex.EncodeToString(b[:]) + ".py", nil
 }

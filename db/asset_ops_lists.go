@@ -13,6 +13,8 @@ type AssetOpsFilter struct {
 	AssetID      int64
 	AccessPathID int64
 	Status       string
+	IntelType    string
+	Query        string
 	Limit        int
 	Offset       int
 }
@@ -145,22 +147,7 @@ func (s *AssetStore) ListAssetOpsRows(kind string, f AssetOpsFilter) ([]map[stri
 		}
 	case "intel_items":
 		table = "asset_intel_items"
-		if f.CompanyID > 0 {
-			where = append(where, "company_id = ?")
-			args = append(args, f.CompanyID)
-		}
-		if f.TaskID > 0 {
-			where = append(where, "task_id = ?")
-			args = append(args, f.TaskID)
-		}
-		if f.AssetID > 0 {
-			where = append(where, "related_asset_id = ?")
-			args = append(args, f.AssetID)
-		}
-		if f.Status != "" {
-			where = append(where, "status = ?")
-			args = append(args, f.Status)
-		}
+		where, args = intelItemsWhere(f, true, args)
 	default:
 		return nil, fmt.Errorf("unsupported asset ops kind %q", kind)
 	}
@@ -205,6 +192,67 @@ func (s *AssetStore) ListAssetOpsRows(kind string, f AssetOpsFilter) ([]map[stri
 			row[col] = normalizeDBValue(raw[i])
 		}
 		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// intelItemsWhere builds the shared filter for intelligence lists/counts.
+// includeType=false is used by the type-count aggregation (counts across types).
+func intelItemsWhere(f AssetOpsFilter, includeType bool, args []any) ([]string, []any) {
+	where := []string{}
+	if f.CompanyID > 0 {
+		where = append(where, "company_id = ?")
+		args = append(args, f.CompanyID)
+	}
+	if f.TaskID > 0 {
+		where = append(where, "task_id = ?")
+		args = append(args, f.TaskID)
+	}
+	if f.AssetID > 0 {
+		where = append(where, "related_asset_id = ?")
+		args = append(args, f.AssetID)
+	}
+	if f.Status != "" {
+		where = append(where, "status = ?")
+		args = append(args, f.Status)
+	}
+	if includeType && strings.TrimSpace(f.IntelType) != "" {
+		where = append(where, "intel_type = ?")
+		args = append(args, strings.TrimSpace(f.IntelType))
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + q + "%"
+		where = append(where, "(title LIKE ? OR value LIKE ? OR source_url LIKE ? OR source LIKE ? OR attributes LIKE ?)")
+		args = append(args, like, like, like, like, like)
+	}
+	return where, args
+}
+
+// IntelTypeCounts returns per-type counts under the same filters as the list
+// (excluding the type filter itself, so the UI can render all category chips).
+func (s *AssetStore) IntelTypeCounts(f AssetOpsFilter) (map[string]int, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	where, args := intelItemsWhere(f, false, nil)
+	q := "SELECT intel_type, count(*) FROM asset_intel_items"
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " GROUP BY intel_type"
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var typ string
+		var n int
+		if err := rows.Scan(&typ, &n); err != nil {
+			return nil, err
+		}
+		out[typ] = n
 	}
 	return out, rows.Err()
 }

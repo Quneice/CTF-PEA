@@ -16,6 +16,20 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+// Egress error wire contract shared with the pentest sidecar. Keep the header
+// and value in sync with internal/pentesttools/core/egress.go.
+const (
+	EgressErrorHeader      = "X-CTFP-Egress-Error"
+	EgressProxyUnavailable = "proxy_unavailable"
+)
+
+func writeEgressUnavailable(w http.ResponseWriter) {
+	w.Header().Set(EgressErrorHeader, EgressProxyUnavailable)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = io.WriteString(w, "proxy unavailable (egress upstream failed)")
+}
+
 // dynamicForwardProxy is a credential-free, stable local proxy. Each request
 // resolves the current upstream, so pool switches do not rebuild agents or MCP.
 type dynamicForwardProxy struct {
@@ -88,20 +102,20 @@ func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 	// sidecar/MCP/RPC 若被塞进转发器会自环。
 	loopback := isLoopbackTarget(requestTargetHost(r))
 	if !loopback && up == "" && p.direct != nil && !p.direct() {
-		http.Error(w, "proxy unavailable", 502)
+		writeEgressUnavailable(w)
 		return
 	}
 	tr := &http.Transport{Proxy: nil}
 	if up != "" && !loopback {
 		u, err := url.Parse(up)
 		if err != nil {
-			http.Error(w, "proxy unavailable", 502)
+			writeEgressUnavailable(w)
 			return
 		}
 		if strings.HasPrefix(strings.ToLower(u.Scheme), "socks5") {
 			d, err := socksDialer(u)
 			if err != nil {
-				http.Error(w, "proxy unavailable", 502)
+				writeEgressUnavailable(w)
 				return
 			}
 			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -126,7 +140,7 @@ func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	resp, err := tr.RoundTrip(rr)
 	if err != nil {
-		http.Error(w, "proxy unavailable", 502)
+		writeEgressUnavailable(w)
 		return
 	}
 	defer resp.Body.Close()
@@ -144,7 +158,7 @@ func (p *dynamicForwardProxy) serveConnect(w http.ResponseWriter, r *http.Reques
 	target := r.Host
 	loopback := isLoopbackTarget(target)
 	if !loopback && up == "" && p.direct != nil && !p.direct() {
-		http.Error(w, "proxy unavailable", 502)
+		writeEgressUnavailable(w)
 		return
 	}
 	var conn net.Conn
@@ -167,12 +181,12 @@ func (p *dynamicForwardProxy) serveConnect(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if err != nil {
-		http.Error(w, "proxy unavailable", 502)
+		writeEgressUnavailable(w)
 		return
 	}
 	h, ok := w.(http.Hijacker)
 	if !ok {
-		http.Error(w, "proxy unavailable", 500)
+		writeEgressUnavailable(w)
 		return
 	}
 	client, rw, err := h.Hijack()

@@ -40,6 +40,26 @@ describe("FindingsTable selection", () => {
   });
 });
 
+describe("FindingsTable 长文本", () => {
+  it("名称单行省略、摘要最多两行，隐藏超长内容", () => {
+    const longName = "很长的漏洞名称".repeat(40);
+    const longSummary = "A".repeat(500);
+    render(<FindingsTable items={[row("9", { name: longName, summary: longSummary })]} />);
+
+    const nameCell = screen.getByText(longName);
+    expect(nameCell.className).toContain("truncate");
+    expect(nameCell.getAttribute("title")).toBe(longName);
+
+    const summaryCell = screen.getByText(longSummary);
+    expect(summaryCell.className).toContain("line-clamp-2");
+    expect(summaryCell.className).toContain("[overflow-wrap:anywhere]");
+    expect(summaryCell.getAttribute("title")).toBe(longSummary);
+
+    const nameColumn = nameCell.closest("td");
+    expect(nameColumn?.className).toContain("max-w-64");
+  });
+});
+
 describe("FindingsTable asset linkage", () => {
   it("shows linked asset IPs", () => {
     const item = row("459", {

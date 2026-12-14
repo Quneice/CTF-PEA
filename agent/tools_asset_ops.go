@@ -7,6 +7,7 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Quneice/CTF-PEA/db"
+	"github.com/Quneice/CTF-PEA/internal/intel"
 )
 
 // assetOpsArgs is the shared input shape for the read-only asset-ops tools.
@@ -17,6 +18,8 @@ type assetOpsArgs struct {
 	CompanyID    int64  `json:"company_id"`
 	AccessPathID int64  `json:"access_path_id"`
 	Status       string `json:"status"`
+	IntelType    string `json:"intel_type"`
+	Query        string `json:"query"`
 	Limit        int    `json:"limit"`
 	Offset       int    `json:"offset"`
 }
@@ -312,12 +315,14 @@ func (t *ToolSet) listAttackStepsTool() actool.CoreTool {
 func (t *ToolSet) listAssetIntelTool() actool.CoreTool {
 	return readTool(
 		"list_asset_intel",
-		"列出结构化情报（手机号、邮箱、公司信息、敏感数据等）。可按公司、任务、关联资产、状态过滤。",
+		"列出结构化情报（API Key、云凭据、手机号、邮箱、公司、SQL 注入用户数据等）。可按公司、任务、关联资产、类型、状态、关键字过滤。",
 		obj(map[string]any{
 			"company_id": intp("公司 id（可选）"),
 			"task_id":    intp("任务 id（可选）"),
 			"asset_id":   intp("关联资产 id（可选）"),
-			"status":     str("状态过滤：new|verified|stale 等（可选）"),
+			"intel_type": map[string]any{"type": "string", "enum": intel.Types(), "description": "按类型过滤（可选）"},
+			"status":     str("状态过滤：suspected|confirmed|dismissed 等（可选）"),
+			"query":      str("按标题/值/来源模糊搜索（可选）"),
 			"limit":      intp("返回条数，默认 50，上限 200（可选）"),
 			"offset":     intp("分页偏移（可选）"),
 		}),
@@ -327,8 +332,13 @@ func (t *ToolSet) listAssetIntelTool() actool.CoreTool {
 			}
 			var a assetOpsArgs
 			_ = json.Unmarshal(in, &a)
+			typ := ""
+			if a.IntelType != "" {
+				typ = intel.NormalizeType(a.IntelType)
+			}
 			rows, err := t.as.ListAssetOpsRows("intel_items", db.AssetOpsFilter{
-				CompanyID: a.CompanyID, TaskID: a.TaskID, AssetID: a.AssetID, Status: a.Status,
+				CompanyID: a.CompanyID, TaskID: a.TaskID, AssetID: a.AssetID,
+				Status: a.Status, IntelType: typ, Query: a.Query,
 				Limit: assetOpsLimit(a.Limit), Offset: a.Offset,
 			})
 			if err != nil {
@@ -917,13 +927,16 @@ func (t *ToolSet) recordAttackStepTool() actool.CoreTool {
 func (t *ToolSet) recordAssetIntelTool() actool.CoreTool {
 	return writeTool(
 		"record_asset_intel",
-		"记录一条结构化情报（手机号、邮箱、公司信息、敏感数据等），可关联资产。",
+		"记录一条结构化情报（API Key、云凭据、手机号、邮箱、公司、SQL 注入用户数据等），可关联资产。自动扫描已覆盖的重复值会去重。",
 		obj(map[string]any{
-			"company_id":       intp("公司 id（可选）"),
-			"task_id":          intp("任务 id（可选，默认当前任务）"),
-			"intel_type":       str("phone|email|company_info|sensitive_data|account|other"),
-			"title":            str("情报标题（必填）"),
-			"value":            str("情报值（必填）"),
+			"company_id": intp("公司 id（可选）"),
+			"task_id":    intp("任务 id（可选，默认当前任务）"),
+			"intel_type": map[string]any{
+				"type": "string", "enum": intel.Types(),
+				"description": "分类。SQL 注入等拿到的用户数据用 user_record，value 存 JSON：{\"table\":\"users\",\"columns\":[\"id\",\"phone\"],\"count\":120,\"rows\":[最多3条样例]}；公司用 company，人员用 person，通用密钥用 api_key/cloud_key。",
+			},
+			"title":            str("情报标题（必填，禁止包含密钥/密码原文）"),
+			"value":            str("情报值（必填；user_record 用 JSON 聚合，敏感字段可只留少量样例）"),
 			"attributes":       map[string]any{"type": "object", "description": "结构化属性（可选）"},
 			"source":           str("来源（可选）"),
 			"source_url":       str("来源链接（可选）"),

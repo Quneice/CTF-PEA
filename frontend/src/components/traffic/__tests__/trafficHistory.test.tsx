@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import TrafficHistory from '../TrafficHistory';
 import { setApiBase, setApiToken } from '@/lib/api';
+import { useTrafficStatsStore } from '@/stores/useTrafficStatsStore';
 import { useTrafficStore } from '@/stores/useTrafficStore';
 
 // 行为契约(2026-12-01 流量页密度改版):
@@ -54,6 +55,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   useTrafficStore.getState().reset();
+  useTrafficStatsStore.getState().reset();
 });
 
 function renderHistory() {
@@ -94,5 +96,40 @@ describe('TrafficHistory 行密度', () => {
     const btn = await screen.findByRole('button', { name: '发送到 Repeater' });
     expect(btn.textContent).toBe('');
     expect(btn.getAttribute('title')).toBeTruthy();
+  });
+});
+
+describe('TrafficHistory 统计视图', () => {
+  it('切到统计后加载聚合并隐藏列表', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/traffic/hosts')) return jsonResponse(200, { hosts: [] });
+      if (url.includes('/api/traffic/stats')) {
+        return jsonResponse(200, {
+          enabled: true,
+          count: 0,
+          hosts: 0,
+          endpoints: 0,
+          protocols: [],
+          methods: [],
+          addresses: [],
+          address_total: 0,
+        });
+      }
+      if (url.includes('/api/traffic?')) {
+        return jsonResponse(200, { enabled: true, proxy: '127.0.0.1:8080', count: 1, total: 1, page: 0, size: 50, exchanges: [exchange] });
+      }
+      return jsonResponse(404, { error: 'unexpected ' + url });
+    });
+
+    renderHistory();
+    expect(await screen.findByText('example.com')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '统计' }));
+
+    expect(await screen.findByText('流量统计')).toBeTruthy();
+    expect(screen.getByText('当前筛选下没有流量')).toBeTruthy();
+    expect(screen.queryByText('example.com')).toBeNull();
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/api/traffic/stats'))).toBe(true));
   });
 });

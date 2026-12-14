@@ -12,6 +12,7 @@ import type { IntelligenceItem, IntelligenceKind } from "../../lib/types";
 import DebouncedSearch from "../common/DebouncedSearch";
 import EmptyState from "../common/EmptyState";
 import Pagination from "../common/Pagination";
+import ResizableTable from "../common/ResizableTable";
 import Select from "../common/Select";
 import Tabs from "../common/Tabs";
 import IntelDetailDrawer from "./IntelDetailDrawer";
@@ -176,16 +177,20 @@ export default function IntelligencePanel({ source }: IntelligencePanelProps) {
         />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-          <table className="w-full min-w-[64rem] table-fixed border-collapse text-left text-sm">
+          <ResizableTable
+            tableId="intelligence"
+            className="w-full min-w-[64rem] border-collapse text-left text-sm"
+            initialWidths={[0.2, 1 / 3, 0.1, 0.12, 0.1, 0.13, 0.08]}
+          >
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
-                <th className="w-1/5 px-3 py-2 font-medium">情报</th>
-                <th className="w-1/3 px-3 py-2 font-medium">证据 / 凭据</th>
-                <th className="w-[10%] px-3 py-2 font-medium">状态</th>
-                <th className="w-[12%] px-3 py-2 font-medium">来源</th>
-                <th className="w-[10%] px-3 py-2 font-medium">资产</th>
-                <th className="w-[13%] px-3 py-2 font-medium">时间</th>
-                <th className="w-[8%] px-3 py-2 font-medium">操作</th>
+                <th className="px-3 py-2 font-medium">情报</th>
+                <th className="px-3 py-2 font-medium">证据 / 凭据</th>
+                <th className="px-3 py-2 font-medium">状态</th>
+                <th className="px-3 py-2 font-medium">来源</th>
+                <th className="px-3 py-2 font-medium">资产</th>
+                <th className="px-3 py-2 font-medium">时间</th>
+                <th className="px-3 py-2 font-medium">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -255,7 +260,7 @@ export default function IntelligencePanel({ source }: IntelligencePanelProps) {
                 );
               })}
             </tbody>
-          </table>
+          </ResizableTable>
         </div>
       )}
 

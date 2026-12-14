@@ -10,6 +10,7 @@ import AssetStatusPanel from "./AssetStatusPanel";
 import AttackTimeline from "./AttackTimeline";
 import CredentialPanel from "./CredentialPanel";
 import DnsTlsPanel from "./DnsTlsPanel";
+import { intelTypeLabel } from "@/lib/intelTypes";
 import PrivilegeFootholdPanel from "./PrivilegeFootholdPanel";
 
 const TABS = [
@@ -143,7 +144,7 @@ export default function Asset360Drawer({
                 data.intel.map((it) => (
                   <div key={it.id} className="rounded-lg border border-slate-200 p-2 dark:border-slate-800">
                     <div className="flex items-center gap-2">
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] dark:bg-slate-800">{it.intelType}</span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] dark:bg-slate-800">{intelTypeLabel(it.intelType)}</span>
                       <span className="font-medium">{it.title}</span>
                       <span className="ml-auto text-[10px] text-slate-400">{it.confidence}</span>
                     </div>

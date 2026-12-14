@@ -6,6 +6,7 @@
 import { ChevronDown, ChevronRight, Download, Eye, File as FileIcon, FolderClosed, FolderOpen } from "lucide-react";
 import { useTaskFilesStore, type TaskFileEntry } from "../../../stores/useTaskFilesStore";
 import { formatBytes } from "../../../lib/formatters";
+import ResizableTable from "../../common/ResizableTable";
 
 interface FileTreeProps {
   mode: "tree" | "recent";
@@ -58,7 +59,10 @@ export default function FileTree({ mode, onOpenFile }: FileTreeProps) {
 
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-      <table className="w-full min-w-[48rem] table-fixed border-collapse text-left text-sm">
+      <ResizableTable
+        tableId="task-files"
+        className="w-full min-w-[48rem] border-collapse text-left text-sm"
+      >
         <thead>
           <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
             <th className="px-3 py-2 font-medium">名称</th>
@@ -145,7 +149,7 @@ export default function FileTree({ mode, onOpenFile }: FileTreeProps) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </ResizableTable>
     </div>
   );
 }

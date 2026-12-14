@@ -959,6 +959,51 @@ export interface TrafficDetail {
   resp: string;
 }
 
+/** 流量统计:协议切片(http/https)。 */
+export interface TrafficStatsProtocol {
+  name: string;
+  requests: number;
+  bytes: number;
+}
+
+/** 流量统计:HTTP 方法切片。 */
+export interface TrafficStatsMethod {
+  name: string;
+  requests: number;
+}
+
+/** 流量统计:单个目标地址(host,裸 IP/域名)的聚合。 */
+export interface TrafficStatsAddress {
+  host: string;
+  requests: number;
+  bytes: number;
+  endpoints: number;
+  lastTs: number;
+}
+
+/**
+ * GET /api/traffic/stats 的聚合结果。
+ * bytes 为请求+响应正文字节;requests 为 HTTP 请求数(非链路层包数);
+ * endpoints 为 host + 归一化路径模板去重数。
+ */
+export interface TrafficStats {
+  enabled: boolean;
+  proxy: string;
+  count: number;
+  hosts: number;
+  endpoints: number;
+  firstTs: number;
+  lastTs: number;
+  durationSeconds: number;
+  reqBytes: number;
+  respBytes: number;
+  totalBytes: number;
+  protocols: TrafficStatsProtocol[];
+  methods: TrafficStatsMethod[];
+  addresses: TrafficStatsAddress[];
+  addressTotal: number;
+}
+
 export type TrafficEvidenceRole = "baseline" | "proof" | "verification" | "supporting";
 
 export interface TrafficEvidenceSnapshot {

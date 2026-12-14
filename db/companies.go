@@ -298,6 +298,44 @@ ORDER BY c.name`)
 	return out, nil
 }
 
+// CompanyGlobalMatch is a name/count-only global company lookup result. It is
+// intentionally scope-free so isolated tasks can confirm a company exists
+// without gaining access to its assets or scope rules.
+type CompanyGlobalMatch struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	AssetCount int    `json:"asset_count"`
+}
+
+// SearchCompaniesGlobal matches company names across the whole library. Callers
+// must treat the result as metadata only; asset access still goes through the
+// task visibility policy.
+func (s *CompanyStore) SearchCompaniesGlobal(search string, limit int) ([]CompanyGlobalMatch, error) {
+	search = strings.TrimSpace(search)
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`
+SELECT c.id,c.name,COUNT(a.id)
+FROM companies c
+LEFT JOIN assets a ON a.company_id=c.id
+WHERE ?1='' OR c.name COLLATE NOCASE LIKE '%'||?1||'%'
+GROUP BY c.id ORDER BY c.name LIMIT ?2`, search, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CompanyGlobalMatch{}
+	for rows.Next() {
+		var m CompanyGlobalMatch
+		if err := rows.Scan(&m.ID, &m.Name, &m.AssetCount); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // ListCompaniesForTask exposes only task-visible ownership and explicitly
 // associated companies. Isolated tasks never receive unrelated company scopes.
 func (s *CompanyStore) ListCompaniesForTask(taskID int64) ([]*CompanyWithScope, error) {

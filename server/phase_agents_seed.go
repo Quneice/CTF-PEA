@@ -1,10 +1,13 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Quneice/CTF-PEA/agent"
 	"github.com/Quneice/CTF-PEA/db"
@@ -27,28 +30,31 @@ const settingPhaseAgentsStrict = "phase_agents_strict"
 var phaseAgentToolKeys = map[string][]string{
 	"recon": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
-		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results", "list_companies",
 		"register_network_segment", "list_network_map",
+		"record_asset_intel", "list_asset_intel",
 	},
 	"vuln_test": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
-		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results", "list_companies",
 		"report_finding", "register_network_segment", "list_network_map",
+		"record_asset_intel", "list_asset_intel",
 	},
 	"exploit": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
-		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results", "list_companies",
 		"report_finding", "record_intelligence", "register_network_segment", "register_pivot", "upsert_host_access",
 		"list_network_map",
+		"record_asset_intel", "list_asset_intel",
 	},
 	"privesc": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
-		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results", "list_companies",
 		"report_finding", "record_intelligence", "register_network_segment", "upsert_host_access", "list_network_map",
 	},
 	"lateral": {
 		"record_fact", "insert_assets", "list_assets", "list_findings", "node_detail",
-		"search_all_worker_traces", "get_worker_trace", "get_recon_results",
+		"search_all_worker_traces", "get_worker_trace", "get_recon_results", "list_companies",
 		"report_finding", "record_intelligence", "register_network_segment", "register_pivot",
 		"close_pivot", "upsert_host_access", "list_network_map", "link_network_path",
 	},
@@ -65,10 +71,11 @@ var phaseAgentMCPTools = map[string][]string{
 	"recon": {
 		"pentest_http_headers", "pentest_web_fingerprint", "pentest_dir_enum",
 		"pentest_jsfinder", "pentest_subdomain_enum", "pentest_port_scan",
-		"pentest_packer_fuzzer",
+		"pentest_packer_fuzzer", "pentest_param_discover",
 	},
 	"vuln_test": {
 		"pentest_http_headers", "pentest_web_fingerprint", "pentest_dir_enum",
+		"pentest_param_discover",
 		"pentest_sqlmap", "pentest_ssti_jinja2", "pentest_packer_fuzzer", "pentest_listener",
 		"pentest_service_conn", "pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
 		"pentest_ssti_angularjs", "pentest_ssti_django", "pentest_ssti_ejs",
@@ -101,7 +108,16 @@ func (s *Server) seedPhaseAgents() error {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return nil
 	}
+	if err := s.refreshBuiltinToolSpecs(); err != nil {
+		return err
+	}
 	if err := s.seedPhaseAgentToolBindings(); err != nil {
+		return err
+	}
+	if err := s.seedPhaseAgentIntelTools(); err != nil {
+		return err
+	}
+	if err := s.seedPhaseAgentCompanyTool(); err != nil {
 		return err
 	}
 	if err := s.seedPhaseKnowledgeBases(); err != nil {
@@ -294,6 +310,114 @@ var phaseAgentMCPGroupLabels = map[string]string{
 	"privesc": "权限提升", "lateral": "横向移动", "cleanup": "痕迹清理",
 }
 
+// refreshBuiltinToolSpecs upgrades model-facing descriptions/schemas that were
+// seeded into existing DBs before a tool's behavior changed. It only touches
+// rows whose stored description still contains the known old marker, so user
+// edits are preserved.
+func (s *Server) refreshBuiltinToolSpecs() error {
+	seeds := map[string]agent.ToolSeed{}
+	for _, sd := range agent.BuiltinToolSeeds() {
+		seeds[sd.Key] = sd
+	}
+	specs := []struct {
+		key        string
+		oldMarkers []string
+	}{
+		{key: "list_assets", oldMarkers: []string{
+			"port/status_code/company_id(整数)。",       // 初始版本
+			"可用 list_companies 查看本任务可见企业。", // 中间版本
+		}},
+		{key: "list_companies", oldMarkers: []string{
+			"可选 search 按公司名模糊过滤(不区分大小写)，留空返回全部。", // 初始版本
+			"search 留空只返回本任务可见企业。",                       // 中间版本
+		}},
+		{key: "record_asset_intel", oldMarkers: []string{
+			"记录一条结构化情报（手机号、邮箱、公司信息、敏感数据等），可关联资产。",
+		}},
+		{key: "list_asset_intel", oldMarkers: []string{
+			"列出结构化情报（手机号、邮箱、公司信息、敏感数据等）。可按公司、任务、关联资产、状态过滤。",
+		}},
+	}
+	for _, sp := range specs {
+		sd, ok := seeds[sp.key]
+		if !ok {
+			continue
+		}
+		var desc string
+		err := s.m.pg.QueryRow(`SELECT description FROM tools WHERE key=?1`, sp.key).Scan(&desc)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		matched := false
+		for _, marker := range sp.oldMarkers {
+			if strings.Contains(desc, marker) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue // 用户改过或已是新描述
+		}
+		schema, err := json.Marshal(sd.Schema)
+		if err != nil {
+			return err
+		}
+		if _, err := s.m.pg.Exec(`UPDATE tools SET description=?1, schema=?2 WHERE key=?3`,
+			sd.Desc, string(schema), sp.key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seedPhaseAgentIntelTools backfills the structured-intel record/read tools into
+// existing phase-agent bindings. One-shot so later user unbinding sticks.
+func (s *Server) seedPhaseAgentIntelTools() error {
+	const flag = "phase_agents_intel_tools_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	keys := []string{"record_asset_intel", "list_asset_intel"}
+	for _, phase := range []string{"recon", "vuln_test", "exploit"} {
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			continue
+		}
+		if err := s.m.pg.AddAgentToToolBinding(phase, keys); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// seedPhaseAgentCompanyTool backfills list_companies into phase agents created
+// before company-name lookup was exposed to them. One-shot, like the intel bind.
+func (s *Server) seedPhaseAgentCompanyTool() error {
+	const flag = "phase_agents_company_tool_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	for _, phase := range []string{"recon", "vuln_test", "exploit", "privesc", "lateral"} {
+		a, err := s.m.pg.GetAgentByKey(phase)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			continue
+		}
+		if err := s.m.pg.AddAgentToToolBinding(phase, []string{"list_companies"}); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
 // seedPhaseAgentMCPGroups splits the single Pentest Tools MCP into one server
 // entry per phase, each with a tool_filter. This gives real per-server
 // separation in the MCP UI (instead of hiding tools inside one shared server).
@@ -321,6 +445,9 @@ func (s *Server) seedPhaseAgentMCPGroups() error {
 	// pointed at the current main endpoint even after the one-shot seed flag is set.
 	s.syncPhaseMCPGroupEndpoints(main, byName)
 	if err := s.ensurePhaseMCPGroupListener(); err != nil {
+		return err
+	}
+	if err := s.ensurePhaseMCPGroupParamDiscover(); err != nil {
 		return err
 	}
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
@@ -394,6 +521,43 @@ func (s *Server) ensurePhaseMCPGroupListener() error {
 			continue
 		}
 		g.ToolFilter = append(g.ToolFilter, "pentest_listener")
+		if _, err := s.m.pg.SaveMCP(g); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// ensurePhaseMCPGroupParamDiscover appends the hidden-parameter discovery tool
+// to phase groups seeded before that tool existed. Like the listener migration
+// it runs once and leaves empty (unfiltered) groups alone.
+func (s *Server) ensurePhaseMCPGroupParamDiscover() error {
+	const flag = "phase_agents_mcp_groups_param_discover_v1"
+	const tool = "pentest_param_discover"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	rows, err := s.m.pg.ListMCP()
+	if err != nil {
+		return err
+	}
+	byName := map[string]*db.MCPServer{}
+	for _, m := range rows {
+		byName[m.Name] = m
+	}
+	for phase, defaults := range phaseAgentMCPTools {
+		if !containsString(defaults, tool) {
+			continue
+		}
+		label := phaseAgentMCPGroupLabels[phase]
+		if label == "" {
+			label = phase
+		}
+		g := byName[pentestToolsMCPName+" · "+label]
+		if g == nil || len(g.ToolFilter) == 0 || containsString(g.ToolFilter, tool) {
+			continue
+		}
+		g.ToolFilter = append(g.ToolFilter, tool)
 		if _, err := s.m.pg.SaveMCP(g); err != nil {
 			return err
 		}

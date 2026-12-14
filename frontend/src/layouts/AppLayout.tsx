@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import ToastHost from '@/components/common/ToastHost';
+import CaptureChip from '@/components/capture/CaptureChip';
 import EgressIpChip from '@/components/egress/EgressIpChip';
 import AppTabs from '@/layouts/AppTabs';
 import { PENTEST_CATEGORIES } from '@/lib/pentestCatalog';
@@ -86,6 +87,7 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/chat', label: '对话', icon: MessageSquare, end: false, accent: { tile: 'from-violet-500 to-violet-600', text: 'text-violet-600 dark:text-violet-400', activeBg: 'bg-violet-500/10', glow: 'shadow-violet-500/30' } },
       { to: '/tasks', label: '任务', icon: ListChecks, end: false, accent: { tile: 'from-amber-500 to-amber-600', text: 'text-amber-600 dark:text-amber-400', activeBg: 'bg-amber-500/10', glow: 'shadow-amber-500/30' } },
       { to: '/assets', label: '资产', icon: Globe, end: true, accent: { tile: 'from-cyan-500 to-cyan-600', text: 'text-cyan-600 dark:text-cyan-400', activeBg: 'bg-cyan-500/10', glow: 'shadow-cyan-500/30' } },
+      { to: '/intel', label: '情报', icon: ShieldAlert, end: true, accent: { tile: 'from-lime-500 to-lime-600', text: 'text-lime-600 dark:text-lime-400', activeBg: 'bg-lime-500/10', glow: 'shadow-lime-500/30' } },
       { to: '/recon', label: '侦察', icon: Radar, end: true, accent: { tile: 'from-emerald-500 to-emerald-600', text: 'text-emerald-600 dark:text-emerald-400', activeBg: 'bg-emerald-500/10', glow: 'shadow-emerald-500/30' } },
       { to: '/traffic', label: '流量', icon: ArrowLeftRight, end: true, accent: { tile: 'from-indigo-500 to-indigo-600', text: 'text-indigo-600 dark:text-indigo-400', activeBg: 'bg-indigo-500/10', glow: 'shadow-indigo-500/30' } },
       { to: '/http-intercept', label: 'HTTP 拦截', icon: CirclePause, end: true, accent: { tile: 'from-orange-500 to-orange-600', text: 'text-orange-600 dark:text-orange-400', activeBg: 'bg-orange-500/10', glow: 'shadow-orange-500/30' } },
@@ -348,6 +350,7 @@ export default function AppLayout() {
           </button>
           <span className="hidden lg:block" />
           <div className="flex items-center gap-2">
+            <CaptureChip />
             <EgressIpChip />
             <button
               type="button"

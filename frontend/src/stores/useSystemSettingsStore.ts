@@ -41,7 +41,7 @@ interface SystemSettingsState {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  /** 出口探测报告(设置页横幅 + ProxyCard 测试结果共用) */
+  /** 出口探测报告(设置页顶部横幅使用) */
   egressReport: EgressReport | null;
   egressTesting: boolean;
   egressError: string | null;
@@ -63,6 +63,8 @@ interface SystemSettingsState {
   save: (patch: Partial<SystemSettings>) => Promise<void>;
   testEgress: (globalProxy: string, probeUrl?: string) => Promise<EgressReport>;
   loadPool: () => Promise<void>;
+  /** 代理全部不可用时切到直连；刷新池与设置。 */
+  setEgressDirect: () => Promise<void>;
   importPool: (text: string) => Promise<void>;
   updatePoolEntry: (id: string, patch: Partial<Pick<ProxyPoolEntry, "url" | "name" | "remark" | "enabled">>) => Promise<void>;
   deletePoolEntry: (id: string) => Promise<void>;
@@ -172,6 +174,16 @@ export const useSystemSettingsStore = create<SystemSettingsState>()((set, get) =
       set({ pool: mapPool(raw), poolLoading: false });
     } catch (e) {
       set({ poolLoading: false, error: errMessage(e, "代理池加载失败") });
+    }
+  },
+
+  setEgressDirect: async () => {
+    try {
+      await api("/api/egress/direct", { method: "POST", body: "{}" });
+      await Promise.all([get().loadPool(), get().load()]);
+    } catch (e) {
+      set({ error: errMessage(e, "切换直连失败") });
+      throw e;
     }
   },
 

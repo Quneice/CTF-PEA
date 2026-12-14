@@ -23,7 +23,7 @@ export default function CaptureCard() {
     <SettingsCard
       title="流量捕获"
       icon={Camera}
-      description="开启后 agent 具备 HTTP 报文捕获与重放能力;切换会重建 agent,对之后启动的任务生效。"
+      description="捕获是本地录制,不改变出口;目标流量出网统一走「出口代理」(代理池/直连)。切换会重建 agent,对之后启动的任务生效。"
     >
       {settings && (
         <>
@@ -35,8 +35,8 @@ export default function CaptureCard() {
             onChange={(v) => toggle({ trafficCapture: v }, v ? '流量捕获已开启' : '流量捕获已关闭')}
           />
           <SwitchRow
-            label="Agent 绑定捕获代理"
-            hint="把 agent 的出口流量指向内置捕获代理(捕获关闭时无效果)"
+            label="Agent 流量经捕获录制"
+            hint="开启后 agent 目标流量经过本地捕获代理以便录制;出网仍走统一出口(代理池/直连),捕获关闭时无效果"
             checked={settings.agentTrafficBinding}
             disabled={saving}
             onChange={(v) => toggle({ agentTrafficBinding: v }, v ? '已绑定捕获代理' : '已解绑捕获代理')}

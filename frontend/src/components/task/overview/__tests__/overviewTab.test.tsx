@@ -87,6 +87,9 @@ beforeEach(() => {
     if (method === "POST" && url === "/api/tasks/t1/intents/9/rerun") {
       return Promise.resolve(jsonResponse(200, { id: "t1", reopened: 9, queued: true }));
     }
+    if (method === "PATCH" && url === "/api/tasks/t1") {
+      return Promise.resolve(jsonResponse(200, { id: "t1" }));
+    }
     return Promise.reject(new TypeError("unexpected " + method + " " + url));
   });
 });
@@ -118,6 +121,18 @@ describe("OverviewTab(总览增强冒烟)", () => {
     expect(screen.getByText("备份配置")).toBeTruthy();
     expect(screen.getByText("初始生效")).toBeTruthy();
     expect(screen.getByText("备份 1")).toBeTruthy();
+  });
+
+
+  it("切换共享全局资产 → PATCH /api/tasks/t1", async () => {
+    render(<OverviewTab taskId="t1" />);
+    await screen.findByText("已有目标");
+    fireEvent.click(screen.getByLabelText("共享全局资产"));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u, init]) =>
+        String(u) === "/api/tasks/t1" && init?.method === "PATCH" && String(init?.body).includes("share_global_assets"),
+      )).toBe(true);
+    });
   });
 
   it("新增目标:输入 + 点击 → POST /goals body {text,vulnclass}", async () => {

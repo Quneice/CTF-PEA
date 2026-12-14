@@ -546,6 +546,23 @@ var assetOpsDDL = []string{
     created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 )`,
+	`CREATE TABLE IF NOT EXISTS intel_ingested_jobs (
+    job_id      TEXT PRIMARY KEY,
+    ingested_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`,
+	// 旧版 record_asset_intel 允许自由文本类型；升级后归一到固定分类，保证筛选一致。
+	`UPDATE asset_intel_items SET intel_type='phone' WHERE lower(intel_type) IN ('phone_number','mobile','telephone')`,
+	`UPDATE asset_intel_items SET intel_type='email' WHERE lower(intel_type) IN ('mail')`,
+	`UPDATE asset_intel_items SET intel_type='company' WHERE lower(intel_type) IN ('company_info','organization','org')`,
+	`UPDATE asset_intel_items SET intel_type='person' WHERE lower(intel_type) IN ('person_name','name')`,
+	`UPDATE asset_intel_items SET intel_type='account' WHERE lower(intel_type) IN ('account_info','username')`,
+	`UPDATE asset_intel_items SET intel_type='user_record' WHERE lower(intel_type) IN ('user_records','user_data','users')`,
+	`UPDATE asset_intel_items SET intel_type='api_key' WHERE lower(intel_type) IN ('apikey','api-key')`,
+	`UPDATE asset_intel_items SET intel_type='cloud_key' WHERE lower(intel_type) IN ('accesskey','cloudkey','oss_key','osskey')`,
+	`UPDATE asset_intel_items SET intel_type='id_card' WHERE lower(intel_type) IN ('idcard','id_number')`,
+	`UPDATE asset_intel_items SET intel_type='bank_card' WHERE lower(intel_type) IN ('bankcard')`,
+	`UPDATE asset_intel_items SET intel_type='db_uri' WHERE lower(intel_type) IN ('database','dburl','connection')`,
+	`UPDATE asset_intel_items SET intel_type='sensitive_data' WHERE lower(intel_type) IN ('sensitive')`,
 	`CREATE TABLE IF NOT EXISTS asset_relations (
     id            INTEGER PRIMARY KEY,
     company_id    INTEGER REFERENCES companies(id) ON DELETE SET NULL,

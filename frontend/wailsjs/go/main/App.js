@@ -25,3 +25,7 @@ export function BrowserLaunch(arg1) {
 export function SelectDirectory(arg1, arg2) {
   return window['go']['main']['App']['SelectDirectory'](arg1, arg2);
 }
+
+export function SelectFile(arg1, arg2) {
+  return window['go']['main']['App']['SelectFile'](arg1, arg2);
+}

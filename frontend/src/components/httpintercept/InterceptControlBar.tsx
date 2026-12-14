@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useHttpInterceptStore, type InterceptRule } from "../../stores/useHttpInterceptStore";
 import { useToastStore } from "../../stores/useToastStore";
+import { useSystemSettingsStore } from "../../stores/useSystemSettingsStore";
 import { api } from "../../lib/api";
 import { apiDownload } from "../../lib/download";
 
@@ -129,6 +130,15 @@ export default function InterceptControlBar() {
           // BackendAddr 失败则退回当前 origin
         }
         const res = await launch((base || window.location.origin).replace(/\/$/, "") + "/http-intercept");
+        // 桌面端启动浏览器会自动开启流量捕获；同步本地徽标与顶栏开关，
+        // 避免设置 store 仍显示“抓包关”。
+        setCaptureOn(true);
+        const settingsState = useSystemSettingsStore.getState();
+        if (settingsState.settings) {
+          useSystemSettingsStore.setState({ settings: { ...settingsState.settings, trafficCapture: true } });
+        } else {
+          void settingsState.load();
+        }
         push(`已启动专用浏览器(PID ${res.pid},代理 ${res.proxyAddr})`, "success");
       } catch (e) {
         setBrowserHint(e instanceof Error ? e.message : String(e));

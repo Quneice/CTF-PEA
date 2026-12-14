@@ -82,4 +82,30 @@ describe('Nday POC run', () => {
       expect(body).toEqual({ task_id: 7, target: 'http://127.0.0.1:1', timeout_ms: 30000 });
     });
   });
+
+  it('Nuclei POC 详情显示语言并允许运行', async () => {
+    const originalLanguage = poc.language;
+    const originalCode = poc.code;
+    poc.language = 'nuclei';
+    poc.code = 'id: ND003_confluence\ninfo:\n  name: x\n  severity: high\nhttp:\n  - raw:\n      - |\n        GET / HTTP/1.1\n        Host: {{Hostname}}\n    matchers:\n      - type: status\n';
+    try {
+      render(
+        <MemoryRouter>
+          <NdayPage />
+        </MemoryRouter>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'POC 库' }));
+      fireEvent.click(await screen.findByText('Confluence fixture'));
+      expect(await screen.findByText(/Nuclei YAML 模板/)).toBeTruthy();
+      const runButton = screen.getByRole('button', { name: '运行 POC' }) as HTMLButtonElement;
+      expect(runButton.disabled).toBe(false);
+      fireEvent.change(screen.getByLabelText('任务 ID'), { target: { value: '7' } });
+      fireEvent.change(screen.getByLabelText('运行目标'), { target: { value: 'http://127.0.0.1:1' } });
+      fireEvent.click(runButton);
+      expect((await screen.findAllByText('存在漏洞')).length).toBeGreaterThan(0);
+    } finally {
+      poc.language = originalLanguage;
+      poc.code = originalCode;
+    }
+  });
 });

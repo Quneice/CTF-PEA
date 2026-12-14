@@ -18,7 +18,7 @@ export default function FuzzPositionsPanel({ positions }: { positions: string[] 
   const [dictError, setDictError] = useState("");
 
   useEffect(() => {
-    listDictionaries()
+    listDictionaries('path')
       .then((list) =>
         setDicts(list.map((d) => ({ id: d.id, name: d.name, count: d.count }))),
       )
