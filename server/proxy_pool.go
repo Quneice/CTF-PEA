@@ -307,6 +307,9 @@ func (m *Manager) applyActiveProxyLockedWithHealth(id, reason string, allowUnhea
 		}
 	}
 	if id == "" {
+		if m.tunRequireProxy.Load() {
+			return ErrTunActiveRequiresProxy
+		}
 		next = ""
 	}
 	if id != "" && next == "" {
@@ -339,7 +342,11 @@ func (m *Manager) applyActiveProxyLockedWithHealth(id, reason string, allowUnhea
 	if m.pg != nil {
 		m.syncBrowserMCPProxy()
 	}
-	return m.persistProxyPoolLocked()
+	if err := m.persistProxyPoolLocked(); err != nil {
+		return err
+	}
+	m.tunOnActiveChanged(id)
+	return nil
 }
 
 func (m *Manager) selectHealthyLocked(exclude string) string {
@@ -800,8 +807,13 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 			active = ""
 		}
 	}
+	oldEntries := append([]proxyPoolEntry(nil), s.m.proxyPoolEntries()...)
+	oldActive := s.m.proxyPoolActiveID()
 	if err := s.m.setProxyPoolEntries(entries, active); err != nil {
-		writeErr(w, 500, err.Error())
+		if errors.Is(err, ErrTunActiveRequiresProxy) {
+			s.m.restoreProxyPool(oldEntries, oldActive)
+		}
+		writeProxyMutationErr(w, err, 500)
 		return
 	}
 	if req.Interval != nil || req.TimedEnabled != nil || req.OnFailure != nil || req.Strategy != nil || req.Threshold != nil || req.Cooldown != nil || req.HealthInterval != nil {
@@ -836,6 +848,7 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 	// Probe imported/unchecked entries before any pool-wide pause decision. The
 	// task state is untouched until this round has completed.
 	s.proxyPoolTick()
+	s.m.syncTunConfigIfActive(r.Context())
 	entriesOut, activeOut, logs := s.m.ProxyPoolSnapshot()
 	writeJSON(w, 200, map[string]any{"entries": entriesOut, "active_id": activeOut, "switch_log": logs, "errors": errs})
 }
@@ -902,6 +915,8 @@ func (s *Server) updateProxyPool(w http.ResponseWriter, r *http.Request) {
 	routed := false
 	recoverPaused := false
 	proxyGuards := s.snapshotProxyReconnectGuards(false)
+	oldEntries := append([]proxyPoolEntry(nil), s.m.proxyPoolEntries()...)
+	oldActive := s.m.proxyPoolActiveID()
 	s.m.proxyPool.mu.Lock()
 	for i := range s.m.proxyPool.entries {
 		e := &s.m.proxyPool.entries[i]
@@ -942,9 +957,13 @@ func (s *Server) updateProxyPool(w http.ResponseWriter, r *http.Request) {
 			if req.URL != nil || req.Enabled != nil {
 				if e.Enabled && e.RawURL != "" {
 					if err := s.m.applyActiveProxyLockedWithHealth(id, "manual", req.URL != nil); err != nil {
-						*e = oldEntry
+						if errors.Is(err, ErrTunActiveRequiresProxy) {
+							s.m.restoreProxyPoolLocked(oldEntries, oldActive)
+						} else {
+							*e = oldEntry
+						}
 						s.m.proxyPool.mu.Unlock()
-						writeErr(w, 400, maskSecrets(err.Error()))
+						writeProxyMutationErr(w, err, 400)
 						return
 					}
 					routed = true
@@ -959,8 +978,11 @@ func (s *Server) updateProxyPool(w http.ResponseWriter, r *http.Request) {
 						// Fall through to the enabled-member fallback below.
 					} else {
 						if err := s.m.applyActiveProxyLocked(next, "manual"); err != nil {
+							if errors.Is(err, ErrTunActiveRequiresProxy) {
+								s.m.restoreProxyPoolLocked(oldEntries, oldActive)
+							}
 							s.m.proxyPool.mu.Unlock()
-							writeErr(w, 400, maskSecrets(err.Error()))
+							writeProxyMutationErr(w, err, 400)
 							return
 						}
 						switched = true
@@ -981,15 +1003,21 @@ func (s *Server) updateProxyPool(w http.ResponseWriter, r *http.Request) {
 					}
 					if next != "" {
 						if err := s.m.applyActiveProxyLockedWithHealth(next, "manual", true); err != nil {
+							if errors.Is(err, ErrTunActiveRequiresProxy) {
+								s.m.restoreProxyPoolLocked(oldEntries, oldActive)
+							}
 							s.m.proxyPool.mu.Unlock()
-							writeErr(w, 400, maskSecrets(err.Error()))
+							writeProxyMutationErr(w, err, 400)
 							return
 						}
 						needPause = true
 					} else {
 						if err := s.m.applyActiveProxyLocked("", "manual"); err != nil {
+							if errors.Is(err, ErrTunActiveRequiresProxy) {
+								s.m.restoreProxyPoolLocked(oldEntries, oldActive)
+							}
 							s.m.proxyPool.mu.Unlock()
-							writeErr(w, 400, maskSecrets(err.Error()))
+							writeProxyMutationErr(w, err, 400)
 							return
 						}
 						needPause = false
@@ -1018,6 +1046,7 @@ func (s *Server) updateProxyPool(w http.ResponseWriter, r *http.Request) {
 		if recoverPaused {
 			s.proxyReconnectSuccessWithGuards(proxyGuards, nil)
 		}
+		s.m.syncTunConfigIfActive(r.Context())
 		writeJSON(w, 200, map[string]any{"entry": out})
 		return
 	}
@@ -1035,6 +1064,8 @@ func (s *Server) deleteProxyPool(w http.ResponseWriter, r *http.Request) {
 	switched := false
 	recoverPaused := false
 	proxyGuards := s.snapshotProxyReconnectGuards(false)
+	oldEntries := append([]proxyPoolEntry(nil), s.m.proxyPoolEntries()...)
+	oldActive := s.m.proxyPoolActiveID()
 	s.m.proxyPool.mu.Lock()
 	found := false
 	out := s.m.proxyPool.entries[:0]
@@ -1055,8 +1086,11 @@ func (s *Server) deleteProxyPool(w http.ResponseWriter, r *http.Request) {
 	if s.m.proxyPool.active == id {
 		if next := s.m.selectHealthyLocked(id); next != "" {
 			if err := s.m.applyActiveProxyLocked(next, "manual"); err != nil {
+				if errors.Is(err, ErrTunActiveRequiresProxy) {
+					s.m.restoreProxyPoolLocked(oldEntries, oldActive)
+				}
 				s.m.proxyPool.mu.Unlock()
-				writeErr(w, 500, maskSecrets(err.Error()))
+				writeProxyMutationErr(w, err, 500)
 				return
 			}
 			switched = true
@@ -1072,15 +1106,21 @@ func (s *Server) deleteProxyPool(w http.ResponseWriter, r *http.Request) {
 			}
 			if next != "" {
 				if err := s.m.applyActiveProxyLockedWithHealth(next, "manual", true); err != nil {
+					if errors.Is(err, ErrTunActiveRequiresProxy) {
+						s.m.restoreProxyPoolLocked(oldEntries, oldActive)
+					}
 					s.m.proxyPool.mu.Unlock()
-					writeErr(w, 500, maskSecrets(err.Error()))
+					writeProxyMutationErr(w, err, 500)
 					return
 				}
 				needPause = true
 			} else {
 				if err := s.m.applyActiveProxyLocked("", "manual"); err != nil {
+					if errors.Is(err, ErrTunActiveRequiresProxy) {
+						s.m.restoreProxyPoolLocked(oldEntries, oldActive)
+					}
 					s.m.proxyPool.mu.Unlock()
-					writeErr(w, 500, maskSecrets(err.Error()))
+					writeProxyMutationErr(w, err, 500)
 					return
 				}
 				// Clearing the last usable route leaves no proxy to recover.
@@ -1113,6 +1153,7 @@ func (s *Server) deleteProxyPool(w http.ResponseWriter, r *http.Request) {
 	if recoverPaused {
 		s.proxyReconnectSuccessWithGuards(proxyGuards, nil)
 	}
+	s.m.syncTunConfigIfActive(r.Context())
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/Quneice/CTF-PEA/enrich"
 	"github.com/Quneice/CTF-PEA/guard"
 	"github.com/Quneice/CTF-PEA/intercept"
+	"github.com/Quneice/CTF-PEA/internal/tunproxy"
 	"github.com/Quneice/CTF-PEA/traffic"
 )
 
@@ -307,6 +308,12 @@ type Manager struct {
 	globalProxy  string
 	proxyPool    *proxyPoolState
 	forwardProxy *dynamicForwardProxy
+	// tun / tunRequireProxy control the managed-mihomo TUN transparent proxy.
+	// tunRequireProxy is read without locks on hot proxy paths.
+	tun             *tunManager
+	tunRequireProxy atomic.Bool
+	// tunResolveLocalProcess is injectable for tests; nil uses Windows netstat.
+	tunResolveLocalProcess func(context.Context, int) (tunproxy.LocalProcess, error)
 	// captureForwardProxy is the agent-Bash-only forwarder: it resolves the
 	// current capture state per connection, so flipping the capture switch
 	// reroutes running scripts between the MITM and global/direct without
@@ -631,7 +638,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		// 只有“运行时没有全局代理”才是直连。持久化池里残留的禁用/空成员
 		// 不影响运行时路由。子进程统一指向这个转发器：它按连接实时解析当前
 		// 全局代理，切换代理池/捕获开关都无需重启。
-		fp.direct = func() bool { return strings.TrimSpace(m.GlobalProxy()) == "" }
+		fp.direct = func() bool { return m.forwardDirectAllowed() }
 	} else {
 		log.Printf("[proxy] local forwarder disabled: %v", ferr)
 	}
@@ -709,6 +716,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// trusts both the system roots and the MITM CA, so flipping the capture
 	// switch reroutes running scripts without breaking HTTPS either way.
 	m.initAgentEgress()
+	m.tun = newTunManager(m, newDefaultTunRuntime(m))
+	m.tun.CleanupStaleOnStartup(context.Background())
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
@@ -835,7 +844,9 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	}
 	// 搜索流量统一走本地转发器；仅当旧配置仍显式给出代理时才覆盖。
 	searchProxy := strings.TrimSpace(proxy)
-	if searchProxy == "" {
+	if m.TunRequiresProxy() {
+		searchProxy = m.tunUnifiedProxyAddr()
+	} else if searchProxy == "" {
 		searchProxy = m.ForwardProxyAddr()
 	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: searchProxy}
@@ -1124,6 +1135,9 @@ func (m *Manager) GlobalProxy() string {
 // capture-off path (bash env / WebFetch) picks up the change too.
 func (m *Manager) SetGlobalProxy(raw string) error {
 	raw = strings.TrimSpace(raw)
+	if raw == "" && m.tunRequireProxy.Load() {
+		return ErrTunActiveRequiresProxy
+	}
 	if raw != "" {
 		if _, err := traffic.ValidateProxyURL(raw); err != nil {
 			return fmt.Errorf("%s", maskSecrets(err.Error()))
@@ -1165,6 +1179,7 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	}
 	m.syncBrowserMCPProxy()
 	m.invalidateEgressCache()
+	m.syncTunConfigIfActive(context.Background())
 	return nil
 }
 

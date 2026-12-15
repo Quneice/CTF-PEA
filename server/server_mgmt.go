@@ -1927,6 +1927,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
 	// engine's provider has to be rebuilt either way.
 	s.reapplyActiveProfile()
+	s.m.syncTunConfigIfActive(r.Context())
 	writeJSON(w, 200, map[string]any{"id": id})
 }
 
@@ -1990,6 +1991,7 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	// Cache invalidation also removed the active profile's shared provider entry.
 	// Reapply after task-state sync so the wake-up observes the post-delete chain.
 	s.reapplyActiveProfile()
+	s.m.syncTunConfigIfActive(r.Context())
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -2039,6 +2041,7 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateProfileAgents() // active change may affect pinned-task fallbacks
 	s.reapplyActiveProfile()    // switch the running engine to the newly activated profile
+	s.m.syncTunConfigIfActive(r.Context())
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

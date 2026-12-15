@@ -54,6 +54,11 @@ func (h *BootHandle) Stop(timeout time.Duration) error {
 	defer cancel()
 	err := h.http.Shutdown(ctx)
 	h.srv.Close()
+	if h.mgr != nil {
+		if derr := h.mgr.DisableTun(ctx); derr != nil {
+			log.Printf("[desktop] disable tun: %v", derr)
+		}
+	}
 	if merr := h.mgr.Close(); err == nil {
 		err = merr
 	}
@@ -107,7 +112,7 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 	})
 
 	// The sidecar is optional: a missing binary must not block CTF-P startup.
-	tools, toolErr := StartToolService(ctx, ToolsDataDir(), false, mgr.ForwardProxyAddr())
+	tools, toolErr := StartToolService(ctx, ToolsDataDir(), false, mgr.ForwardProxyAddr(), mgr.TunDNSStatePath())
 	if toolErr != nil {
 		log.Printf("[desktop] 渗透工具服务未启动: %v", toolErr)
 	}

@@ -2,7 +2,10 @@
 package server
 
 import (
+	"errors"
 	"net/http"
+
+	"github.com/Quneice/CTF-PEA/internal/tunproxy"
 )
 
 func (s *Server) setEgressDirect(w http.ResponseWriter, r *http.Request) {
@@ -10,7 +13,15 @@ func (s *Server) setEgressDirect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "manager unavailable")
 		return
 	}
+	if s.m.TunRequiresProxy() {
+		writeTunErr(w, http.StatusConflict, tunproxy.CodeTunActiveRequiresProxy, ErrTunActiveRequiresProxy.Error())
+		return
+	}
 	if err := s.m.activateProxyID("", "manual-direct"); err != nil {
+		if errors.Is(err, ErrTunActiveRequiresProxy) {
+			writeTunErr(w, http.StatusConflict, tunproxy.CodeTunActiveRequiresProxy, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, maskSecrets(err.Error()))
 		return
 	}
