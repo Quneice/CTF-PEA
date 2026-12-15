@@ -9,6 +9,7 @@ import (
 	"database/sql/driver"
 	_ "embed"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -176,7 +177,22 @@ func sqliteFileDSN(path string) string {
 
 // DB wraps the shared *sql.DB. SQLite WAL:并发读 + 单写者,写竞争由
 // busy_timeout 排队,无需上游 PG MVCC 时代的进程内写互斥。
-type DB struct{ *sql.DB }
+type DB struct {
+	*sql.DB
+	// convArtifactPurger runs after a conversation row is created. SQLite may
+	// reuse a deleted conversation id; the server uses this callback to clear
+	// the previous incarnation's transcript/session files before first use.
+	convArtifactPurger func(int64)
+}
+
+// SetConversationArtifactPurger installs the post-create cleanup callback.
+// Call once during server startup, before conversations are created.
+func (d *DB) SetConversationArtifactPurger(fn func(int64)) {
+	if d == nil {
+		return
+	}
+	d.convArtifactPurger = fn
+}
 
 // ensureDSNPragmas 兜底:调用方给的 DSN 缺 pragma 时补上关键四项,
 // 含 _txlock=immediate——WAL 下读后写升级(snapshot conflict)会立即返回
@@ -242,7 +258,7 @@ func Open(dsn string) (*DB, error) {
 		sqlDB.Close()
 		return nil, fmt.Errorf("open sqlite (%s): %w", config.Redact(dsn), err)
 	}
-	d := &DB{sqlDB}
+	d := &DB{DB: sqlDB}
 	// schema DDL + seed 固定在单条连接上串行完成(见 withSchemaMigrationLock)。
 	err = withSchemaMigrationLock(context.Background(), sqlDB, func(conn *sql.Conn) error {
 		if err := applySchemaWithRetry(context.Background(), conn, time.Sleep); err != nil {
@@ -400,6 +416,15 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
+	}
+	// One-shot repair for exploration graphs written before chat/task-context
+	// facts and findings were linked to the task root. Non-fatal: a failure must
+	// not block startup, and the next start retries (the flag is only set on
+	// success).
+	if n, err := d.BackfillOrphanExplorationEdges(); err != nil {
+		log.Printf("[db] backfill orphan exploration edges: %v", err)
+	} else if n > 0 {
+		log.Printf("[db] backfilled %d orphan exploration edges", n)
 	}
 	return nil
 }

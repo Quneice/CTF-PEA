@@ -1393,6 +1393,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
+		// Chat/task-context findings have no intent. Link them to the task root so
+		// the exploration graph does not leave them as disconnected cards.
+		if input.IntentID <= 0 && recorded != nil && recorded.NodeID > 0 {
+			if origin, _ := t.ts.OriginFactID(); origin > 0 {
+				_ = t.ts.Link(origin, db.RelDerivedFrom, recorded.NodeID)
+			}
+		}
 		if t.notifyFinding != nil {
 			iid := input.IntentID
 			if iid <= 0 {
@@ -1474,6 +1481,10 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
+	} else if origin, _ := t.ts.OriginFactID(); origin > 0 {
+		// Chat/task-context writes have no intent; attach to the task root so the
+		// exploration graph stays connected instead of rendering floating cards.
+		_ = t.ts.Link(origin, db.RelDerivedFrom, id)
 	}
 	t.writes.Facts++
 	return id, nil

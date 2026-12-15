@@ -21,6 +21,9 @@ const (
 	PocInvalid     = "invalid"
 )
 
+// ErrPocNotFound is returned for an unknown POC id.
+var ErrPocNotFound = errors.New("nday: poc not found")
+
 // Poc is one generated/manual POC. Code is populated by GetPoc/CreatePoc/UpdatePoc.
 type Poc struct {
 	ID           int64      `json:"id"`
@@ -169,7 +172,7 @@ func (s *Store) uniquePocRelPath(rel string) (string, error) {
 func (s *Store) GetPoc(id int64) (*Poc, error) {
 	p, err := scanPoc(s.db.QueryRow(`SELECT `+pocSelectCols+` FROM pocs WHERE id=?1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("nday: poc not found")
+		return nil, ErrPocNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -221,6 +224,54 @@ updated_at=CURRENT_TIMESTAMP WHERE id=?1`, id, name, hash, status, string(raw))
 		return nil, fmt.Errorf("nday: poc not found")
 	}
 	return s.GetPoc(id)
+}
+
+// DeletePoc removes the code file and the POC row. poc_runs cascade, and the
+// generation links are cleared explicitly (nuclei_poc_id has no FK).
+func (s *Store) DeletePoc(id int64) error {
+	p, err := scanPoc(s.db.QueryRow(`SELECT `+pocSelectCols+` FROM pocs WHERE id=?1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPocNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("nday: load poc for delete: %w", err)
+	}
+	abs, err := SafePocPath(s.pocsDir, p.CodePath)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("nday: remove poc file: %w", err)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE generations SET poc_id=NULL WHERE poc_id=?1`, id); err != nil {
+		return fmt.Errorf("nday: clear generation link: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE generations SET nuclei_poc_id=NULL WHERE nuclei_poc_id=?1`, id); err != nil {
+		return fmt.Errorf("nday: clear nuclei generation link: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM pocs WHERE id=?1`, id)
+	if err != nil {
+		return fmt.Errorf("nday: delete poc: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrPocNotFound
+	}
+	return tx.Commit()
+}
+
+// CountPocsForDoc reports how many POCs belong to a document. Generation is
+// refused while this is non-zero so one document cannot create duplicates.
+func (s *Store) CountPocsForDoc(docID int64) (int, error) {
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pocs WHERE doc_id=?1`, docID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("nday: count doc pocs: %w", err)
+	}
+	return n, nil
 }
 
 // ListPocs returns metadata (no code) newest first.

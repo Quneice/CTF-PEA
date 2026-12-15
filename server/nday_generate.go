@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	ndaylib "github.com/Quneice/CTF-PEA/nday"
 )
 
+// errNdayPocAlreadyGenerated blocks reruns for documents that already own a POC.
+var errNdayPocAlreadyGenerated = errors.New("该文档已生成过 POC；请先在 POC 库删除现有 POC 后再重新生成")
+
 // startNdayGeneration queues one async generation. Only one may run at a time;
 // the request returns the generation id for polling.
 func (s *Server) startNdayGeneration(docID int64) (int64, error) {
@@ -22,26 +26,37 @@ func (s *Server) startNdayGeneration(docID int64) (int64, error) {
 	if st == nil {
 		return 0, fmt.Errorf("Nday 索引库未初始化")
 	}
-	if _, _, ok := s.globalProvider(); !ok {
-		return 0, fmt.Errorf("请先在 LLM 配置中设置全局激活模型")
-	}
 	select {
 	case s.ndayGenSem <- struct{}{}:
 	default:
 		return 0, fmt.Errorf("已有 Nday POC 生成任务在运行，请稍后再试")
 	}
+	release := func() { <-s.ndayGenSem }
 	doc, err := st.GetDoc(docID)
 	if err != nil {
-		<-s.ndayGenSem
+		release()
 		return 0, err
+	}
+	count, err := st.CountPocsForDoc(docID)
+	if err != nil {
+		release()
+		return 0, err
+	}
+	if count > 0 {
+		release()
+		return 0, errNdayPocAlreadyGenerated
+	}
+	if _, _, ok := s.globalProvider(); !ok {
+		release()
+		return 0, fmt.Errorf("请先在 LLM 配置中设置全局激活模型")
 	}
 	gen, err := st.CreateGeneration(docID)
 	if err != nil {
-		<-s.ndayGenSem
+		release()
 		return 0, err
 	}
 	go func() {
-		defer func() { <-s.ndayGenSem }()
+		defer release()
 		s.runNdayGeneration(s.ctx, gen.ID, doc)
 	}()
 	return gen.ID, nil
@@ -201,6 +216,10 @@ func (s *Server) ndayGeneratePoc(w http.ResponseWriter, r *http.Request) {
 	}
 	genID, err := s.startNdayGeneration(id)
 	if err != nil {
+		if errors.Is(err, errNdayPocAlreadyGenerated) {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

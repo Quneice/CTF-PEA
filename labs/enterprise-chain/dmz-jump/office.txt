@@ -1,0 +1,6 @@
+Office CI portal (internal):
+  URL:  http://office-jenkins:8080
+  User: admin
+  Pass: Jenkins@2024
+
+Note: the CI worker is dual-homed. Core services are reachable only from it.

@@ -40,6 +40,7 @@ export default function NdayPage() {
   const poc = useNdayStore((s) => s.poc);
   const pocLoading = useNdayStore((s) => s.pocLoading);
   const pocSaving = useNdayStore((s) => s.pocSaving);
+  const pocDeleting = useNdayStore((s) => s.pocDeleting);
   const pocError = useNdayStore((s) => s.pocError);
   const validation = useNdayStore((s) => s.validation);
   const generation = useNdayStore((s) => s.generation);
@@ -50,6 +51,7 @@ export default function NdayPage() {
   const openPoc = useNdayStore((s) => s.openPoc);
   const closePoc = useNdayStore((s) => s.closePoc);
   const savePoc = useNdayStore((s) => s.savePoc);
+  const deletePoc = useNdayStore((s) => s.deletePoc);
   const validatePoc = useNdayStore((s) => s.validatePoc);
   const generatePoc = useNdayStore((s) => s.generatePoc);
   const loadGeneration = useNdayStore((s) => s.loadGeneration);
@@ -115,6 +117,14 @@ export default function NdayPage() {
     const timer = window.setInterval(() => void loadGeneration(generation.id), 1000);
     return () => window.clearInterval(timer);
   }, [generation?.id, generation?.status, loadGeneration]);
+
+  // 生成进入终态后刷新文档的 POC 标记，并同步搜索结果里的“已生成”角标。
+  useEffect(() => {
+    if (!generation || !doc || generation.doc_id !== doc.id) return;
+    if (generation.status === 'queued' || generation.status === 'running') return;
+    void loadDoc(doc.id);
+    if (params.q.trim() !== '') void search({ page: params.page });
+  }, [generation?.id, generation?.status, doc?.id, params.q, params.page, loadDoc, search]);
 
   const submitSearch = (patch?: { page?: number }) => {
     void search({
@@ -184,6 +194,13 @@ export default function NdayPage() {
     const next = { ...pocFilters, ...patch };
     setPocFilters(next);
     void loadPocs(undefined, next);
+  };
+
+  const handleDeletePoc = async (id: number) => {
+    if (!(await deletePoc(id))) return;
+    await loadPocs(undefined, pocFilters);
+    if (doc) void loadDoc(doc.id);
+    if (params.q.trim() !== '') void search({ page: params.page });
   };
 
   const handleExport = async () => {
@@ -303,6 +320,7 @@ export default function NdayPage() {
             saving={pocSaving}
             validation={validation}
             pocError={pocError}
+            deleting={pocDeleting}
             runs={runs}
             runsLoading={runsLoading}
             running={running}
@@ -317,6 +335,7 @@ export default function NdayPage() {
             onReload={() => void loadPocs(undefined, pocFilters)}
             onOpen={(id) => void openPoc(id)}
             onSave={(id, patch) => void savePoc(id, patch)}
+            onDelete={(id) => void handleDeletePoc(id)}
             onValidate={(id) => void validatePoc(id)}
             onRun={(id, body) => void runPoc(id, body)}
             onClose={closePoc}

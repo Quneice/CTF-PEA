@@ -52,6 +52,9 @@ export interface NdayDocSummary {
   excerpt: string;
   has_related: boolean;
   mtime: number;
+  /** 该文档已生成的 POC 数量；>0 时列表显示“已生成”。 */
+  poc_count?: number;
+  latest_generation_status?: NdayGeneration['status'];
 }
 
 export interface NdaySearchResult {
@@ -75,6 +78,9 @@ export interface NdayDoc {
   related_files: string[] | null;
   size: number;
   mtime: number;
+  /** 详情接口返回的已生成 POC 标记。 */
+  poc_count?: number;
+  latest_generation?: NdayGeneration | null;
 }
 
 export interface NdayPoc {

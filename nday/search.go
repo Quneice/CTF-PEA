@@ -26,15 +26,17 @@ type SearchQuery struct {
 
 // DocSummary is a compact search hit (no full body).
 type DocSummary struct {
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	CVE        string `json:"cve,omitempty"`
-	Vendor     string `json:"vendor,omitempty"`
-	Category   string `json:"category,omitempty"`
-	Source     string `json:"source"`
-	Excerpt    string `json:"excerpt"`
-	HasRelated bool   `json:"has_related"`
-	MTime      int64  `json:"mtime"`
+	ID                     int64  `json:"id"`
+	Title                  string `json:"title"`
+	CVE                    string `json:"cve,omitempty"`
+	Vendor                 string `json:"vendor,omitempty"`
+	Category               string `json:"category,omitempty"`
+	Source                 string `json:"source"`
+	Excerpt                string `json:"excerpt"`
+	HasRelated             bool   `json:"has_related"`
+	MTime                  int64  `json:"mtime"`
+	PocCount               int    `json:"poc_count"`
+	LatestGenerationStatus string `json:"latest_generation_status,omitempty"`
 }
 
 // SearchResult is one page of hits plus the exact total.
@@ -109,7 +111,9 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 		order = " ORDER BY bm25(docs_fts), d.mtime DESC"
 	}
 	pageArgs := append(append([]any{}, args...), q.PageSize, (q.Page-1)*q.PageSize)
-	rows, err := s.db.Query(`SELECT d.id,d.title,d.cve,d.vendor,d.category,d.source,d.excerpt,d.related_files,d.mtime
+	rows, err := s.db.Query(`SELECT d.id,d.title,d.cve,d.vendor,d.category,d.source,d.excerpt,d.related_files,d.mtime,
+(SELECT count(*) FROM pocs p WHERE p.doc_id=d.id),
+COALESCE((SELECT status FROM generations g WHERE g.doc_id=d.id ORDER BY g.id DESC LIMIT 1),'')
 FROM `+from+whereSQL+order+` LIMIT ? OFFSET ?`, pageArgs...)
 	if err != nil {
 		return SearchResult{}, fmt.Errorf("nday: search: %w", err)
@@ -119,7 +123,7 @@ FROM `+from+whereSQL+order+` LIMIT ? OFFSET ?`, pageArgs...)
 		var item DocSummary
 		var related string
 		if err := rows.Scan(&item.ID, &item.Title, &item.CVE, &item.Vendor, &item.Category,
-			&item.Source, &item.Excerpt, &related, &item.MTime); err != nil {
+			&item.Source, &item.Excerpt, &related, &item.MTime, &item.PocCount, &item.LatestGenerationStatus); err != nil {
 			return SearchResult{}, err
 		}
 		item.HasRelated = related != "" && related != "[]"
@@ -160,6 +164,20 @@ rel_path,body,excerpt,related_files,size,mtime FROM docs WHERE id=?1`, id).Scan(
 	}
 	if d.RelatedFiles == nil {
 		d.RelatedFiles = []string{}
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM pocs WHERE doc_id=?1`, id).Scan(&d.PocCount); err != nil {
+		return nil, fmt.Errorf("nday: count doc pocs: %w", err)
+	}
+	var genID int64
+	genErr := s.db.QueryRow(`SELECT id FROM generations WHERE doc_id=?1 ORDER BY id DESC LIMIT 1`, id).Scan(&genID)
+	switch {
+	case genErr == nil:
+		if g, err := s.GetGeneration(genID); err == nil {
+			d.LatestGeneration = g
+		}
+	case errors.Is(genErr, sql.ErrNoRows):
+	default:
+		return nil, fmt.Errorf("nday: latest generation: %w", genErr)
 	}
 	return &d, nil
 }

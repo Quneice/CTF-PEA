@@ -32,12 +32,14 @@ export default function PocDetailCard({
   saving,
   validation,
   error,
+  deleting,
   runs,
   runsLoading,
   running,
   runResult,
   runsError,
   onSave,
+  onDelete,
   onValidate,
   onRun,
   onClose,
@@ -47,12 +49,14 @@ export default function PocDetailCard({
   saving: boolean;
   validation: NdayValidation | null;
   error: string | null;
+  deleting?: boolean;
   runs: NdayPocRun[];
   runsLoading: boolean;
   running: boolean;
   runResult: NdayPocRun | null;
   runsError: string | null;
   onSave: (id: number, patch: { name: string; code: string; status: string }) => void;
+  onDelete?: (id: number) => void;
   onValidate: (id: number) => void;
   onRun: (id: number, body: { task_id: number; target: string; timeout_ms: number }) => void;
   onClose: () => void;
@@ -75,6 +79,12 @@ export default function PocDetailCard({
   if (!poc) return null;
 
   const canRun = status === 'ready' && !running;
+
+  const handleDelete = () => {
+    if (!onDelete) return;
+    if (!window.confirm(`确认删除 POC #${poc.id}「${poc.name}」？代码文件和运行记录会一并删除，且不可恢复。`)) return;
+    onDelete(poc.id);
+  };
 
   return (
     <section className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -102,13 +112,25 @@ export default function PocDetailCard({
             </p>
           )}
         </div>
-        <button
-          type="button"
-          className="rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          onClick={onClose}
-        >
-          关闭详情
-        </button>
+        <div className="flex items-center gap-2">
+          {onDelete && (
+            <button
+              type="button"
+              className="rounded-md border border-rose-300 px-2 py-1 text-xs text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-500/40 dark:text-rose-400 dark:hover:bg-rose-500/10"
+              disabled={deleting}
+              onClick={handleDelete}
+            >
+              {deleting ? '删除中…' : '删除 POC'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            onClick={onClose}
+          >
+            关闭详情
+          </button>
+        </div>
       </div>
 
       <label className="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">

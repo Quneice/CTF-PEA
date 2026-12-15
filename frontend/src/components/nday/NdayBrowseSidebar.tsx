@@ -144,12 +144,49 @@ function DocRow({
           : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
       }`}
     >
-      <span className="truncate text-sm">{item.title}</span>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate text-sm">{item.title}</span>
+        <DocMark item={item} />
+      </span>
       <span className="truncate text-[11px] text-slate-400 dark:text-slate-500">
         {item.cve || item.excerpt || SOURCE_LABEL[item.source] || item.source}
       </span>
     </button>
   );
+}
+
+/** 文档的生成状态角标：已有 POC 优先，其次展示最近一次生成结果。 */
+function DocMark({ item }: { item: NdayDocSummary }) {
+  if ((item.poc_count ?? 0) > 0) {
+    return (
+      <span className="shrink-0 rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">
+        已生成
+      </span>
+    );
+  }
+  const status = item.latest_generation_status;
+  if (status === 'queued' || status === 'running') {
+    return (
+      <span className="shrink-0 rounded-full bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-600 dark:text-sky-400">
+        生成中
+      </span>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-400">
+        生成失败
+      </span>
+    );
+  }
+  if (status === 'ineligible' || status === 'invalid') {
+    return (
+      <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-600 dark:text-amber-400">
+        {status === 'ineligible' ? '不满足' : '校验未过'}
+      </span>
+    );
+  }
+  return null;
 }
 
 function CategoryNode({
@@ -219,7 +256,8 @@ function VendorNode({
   const toggle = async () => {
     const next = !open;
     setOpen(next);
-    if (!next || docs !== null || loading) return;
+    // 每次展开都重新拉取：这样生成/删除 POC 后角标能及时刷新。
+    if (!next || loading) return;
     setLoading(true);
     setError(null);
     try {

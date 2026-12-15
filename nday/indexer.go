@@ -32,6 +32,9 @@ type Doc struct {
 	RelatedFiles []string `json:"related_files"`
 	Size         int64    `json:"size"`
 	MTime        int64    `json:"mtime"`
+	// Generated-POC marks populated by GetDoc (not part of the indexed row).
+	PocCount         int         `json:"poc_count"`
+	LatestGeneration *Generation `json:"latest_generation,omitempty"`
 }
 
 // Progress is emitted during a sync. Err is per-file and non-fatal.

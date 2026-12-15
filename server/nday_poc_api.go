@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -89,6 +90,28 @@ func (s *Server) ndayUpdatePoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, poc)
+}
+
+func (s *Server) ndayDeletePoc(w http.ResponseWriter, r *http.Request) {
+	st := s.ndayStore()
+	if st == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Nday 索引库未初始化")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的 POC id")
+		return
+	}
+	if err := st.DeletePoc(id); err != nil {
+		if errors.Is(err, ndaylib.ErrPocNotFound) {
+			writeErr(w, http.StatusNotFound, "POC 不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) ndayExportPocs(w http.ResponseWriter, r *http.Request) {

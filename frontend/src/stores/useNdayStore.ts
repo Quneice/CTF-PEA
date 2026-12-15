@@ -51,6 +51,7 @@ interface NdayState {
   poc: NdayPoc | null;
   pocLoading: boolean;
   pocSaving: boolean;
+  pocDeleting: boolean;
   pocError: string | null;
   validation: NdayValidation | null;
   generation: NdayGeneration | null;
@@ -82,6 +83,7 @@ interface NdayState {
   openPoc: (id: number) => Promise<void>;
   closePoc: () => void;
   savePoc: (id: number, patch: { name?: string; code?: string; status?: string }) => Promise<boolean>;
+  deletePoc: (id: number) => Promise<boolean>;
   validatePoc: (id: number) => Promise<NdayValidation | null>;
   generatePoc: (docId: number) => Promise<number | null>;
   loadGeneration: (id: number) => Promise<void>;
@@ -127,6 +129,7 @@ export const useNdayStore = create<NdayState>()((set, get) => {
     poc: null,
     pocLoading: false,
     pocSaving: false,
+    pocDeleting: false,
     pocError: null,
     validation: null,
     generation: null,
@@ -267,7 +270,18 @@ export const useNdayStore = create<NdayState>()((set, get) => {
       try {
         const doc = await api<NdayDoc>(`/api/nday/docs/${id}`);
         if (request !== docSeq) return;
-        set({ doc, docLoading: false });
+        set((state) => ({
+          doc,
+          docLoading: false,
+          // 保留本页刚拿到的生成状态，避免刷新同文档时把链接清空。
+          generation:
+            doc.latest_generation !== undefined
+              ? doc.latest_generation
+              : state.generation?.doc_id === doc.id
+                ? state.generation
+                : null,
+          generationError: null,
+        }));
       } catch (e) {
         if (request !== docSeq) return;
         set({ doc: null, docLoading: false, docError: message(e, '文档加载失败') });
@@ -344,6 +358,33 @@ export const useNdayStore = create<NdayState>()((set, get) => {
         return true;
       } catch (e) {
         set({ pocSaving: false, pocError: message(e, 'POC 保存失败') });
+        return false;
+      }
+    },
+
+    deletePoc: async (id) => {
+      const target = get().poc;
+      set({ pocDeleting: true, pocError: null });
+      try {
+        await api<void>(`/api/nday/pocs/${id}`, { method: 'DELETE' });
+        set((state) => ({
+          pocDeleting: false,
+          pocs: state.pocs.filter((p) => p.id !== id),
+          poc: state.poc?.id === id ? null : state.poc,
+          validation: state.poc?.id === id ? null : state.validation,
+        }));
+        const openDoc = get().doc;
+        if (openDoc && target?.doc_id === openDoc.id) {
+          set((state) => ({
+            results: state.results.map((d) =>
+              d.id === openDoc.id ? { ...d, poc_count: Math.max(0, (d.poc_count ?? 0) - 1) } : d,
+            ),
+          }));
+          void get().loadDoc(openDoc.id);
+        }
+        return true;
+      } catch (e) {
+        set({ pocDeleting: false, pocError: message(e, 'POC 删除失败') });
         return false;
       }
     },
@@ -459,6 +500,7 @@ export const useNdayStore = create<NdayState>()((set, get) => {
         poc: null,
         pocLoading: false,
         pocSaving: false,
+        pocDeleting: false,
         pocError: null,
         validation: null,
         generation: null,

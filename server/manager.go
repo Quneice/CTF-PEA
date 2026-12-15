@@ -625,6 +625,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		log.Printf("[llmusage] create table: %v", err)
 	}
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
+	pg.SetConversationArtifactPurger(func(id int64) { purgeConversationArtifacts(dir, id) })
 	if fp, ferr := newDynamicForwardProxy(func() string { return m.GlobalProxy() }); ferr == nil {
 		m.forwardProxy = fp
 		// 只有“运行时没有全局代理”才是直连。持久化池里残留的禁用/空成员

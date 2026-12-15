@@ -25,6 +25,7 @@ export default function PocLibraryPanel({
   saving,
   validation,
   pocError,
+  deleting,
   runs,
   runsLoading,
   running,
@@ -37,6 +38,7 @@ export default function PocLibraryPanel({
   onReload,
   onOpen,
   onSave,
+  onDelete,
   onValidate,
   onRun,
   onClose,
@@ -51,6 +53,7 @@ export default function PocLibraryPanel({
   saving: boolean;
   validation: NdayValidation | null;
   pocError: string | null;
+  deleting?: boolean;
   runs: NdayPocRun[];
   runsLoading: boolean;
   running: boolean;
@@ -63,6 +66,7 @@ export default function PocLibraryPanel({
   onReload: () => void;
   onOpen: (id: number) => void;
   onSave: (id: number, patch: { name: string; code: string; status: string }) => void;
+  onDelete?: (id: number) => void;
   onValidate: (id: number) => void;
   onRun: (id: number, body: { task_id: number; target: string; timeout_ms: number }) => void;
   onClose: () => void;
@@ -188,12 +192,14 @@ export default function PocLibraryPanel({
           saving={saving}
           validation={validation}
           error={pocError}
+          deleting={deleting}
           runs={runs}
           runsLoading={runsLoading}
           running={running}
           runResult={runResult}
           runsError={runsError}
           onSave={onSave}
+          onDelete={onDelete}
           onValidate={onValidate}
           onRun={onRun}
           onClose={onClose}

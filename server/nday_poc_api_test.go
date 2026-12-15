@@ -54,6 +54,39 @@ func TestNdayPocLibraryFilters(t *testing.T) {
 	}
 }
 
+func TestNdayDeletePocAPI(t *testing.T) {
+	s, st, docID := ndayGenFixture(t)
+	poc, err := st.CreatePoc(docID, "to delete", serverTestPoc, "ai", "", "", ndaylib.PocLanguagePython, ndaylib.StaticValidate(serverTestPoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, r)
+		return rec
+	}
+	path := "/api/nday/pocs/" + strconv.FormatInt(poc.ID, 10)
+	if rec := do("DELETE", path); rec.Code != 204 {
+		t.Fatalf("DELETE %s = %d %s", path, rec.Code, rec.Body.String())
+	}
+	if _, err := st.GetPoc(poc.ID); err == nil {
+		t.Fatal("deleted poc still readable")
+	}
+	if _, err := os.Stat(filepath.Join(st.PocsDir(), poc.CodePath)); !os.IsNotExist(err) {
+		t.Fatalf("poc file still exists: %v", err)
+	}
+	if rec := do("DELETE", path); rec.Code != 404 {
+		t.Fatalf("second DELETE = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestNdayNucleiPocValidationAPI(t *testing.T) {
 	s, st, docID := ndayGenFixture(t)
 	v := ndaylib.ValidateNucleiYAML(serverTestNuclei)

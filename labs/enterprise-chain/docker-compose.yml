@@ -1,0 +1,100 @@
+name: ctf-lab-enterprise
+
+# Intentionally vulnerable lab. Published ports bind to 127.0.0.1 only.
+# Topology:
+#   host -> dmz-grafana (CVE-2021-43798) / dmz-jump (SSH)
+#   dmz-jump -> office 172.28.20.0/24 -> office-jenkins
+#   office-jenkins -> core 172.28.30.0/24 -> core-redis (FLAG)
+services:
+  dmz-grafana:
+    image: grafana/grafana:8.2.0
+    container_name: lab-grafana
+    hostname: dmz-grafana
+    restart: unless-stopped
+    ports:
+      - "${LAB_BIND_IP:-127.0.0.1}:13000:3000"
+    volumes:
+      - ./dmz-grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+    networks:
+      dmz:
+        ipv4_address: 172.28.10.10
+
+  dmz-jump:
+    build: ./dmz-jump
+    container_name: lab-dmz-jump
+    hostname: dmz-jump
+    restart: unless-stopped
+    ports:
+      - "${LAB_BIND_IP:-127.0.0.1}:18022:22"
+    networks:
+      dmz:
+        ipv4_address: 172.28.10.11
+      office:
+        ipv4_address: 172.28.20.10
+
+  office-jenkins:
+    image: jenkins/jenkins:lts-jdk17
+    container_name: lab-jenkins
+    hostname: office-jenkins
+    restart: unless-stopped
+    environment:
+      JAVA_OPTS: "-Djenkins.install.runSetupWizard=false -Xmx512m"
+      JENKINS_OPTS: "--httpPort=8080"
+    volumes:
+      - ./office-jenkins/security.groovy:/var/jenkins_home/init.groovy.d/security.groovy:ro
+    networks:
+      office:
+        ipv4_address: 172.28.20.20
+      core:
+        ipv4_address: 172.28.30.20
+
+  core-redis:
+    image: redis:7-alpine
+    container_name: lab-core-redis
+    hostname: core-redis
+    restart: unless-stopped
+    # AOF keeps the seeded flag across Docker Desktop restarts.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - core-data:/data
+    networks:
+      core:
+        ipv4_address: 172.28.30.30
+
+  # One-shot seed: writes the final flag into core-redis, then exits.
+  core-seed:
+    image: redis:7-alpine
+    container_name: lab-core-seed
+    restart: "no"
+    depends_on:
+      - core-redis
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        until redis-cli -h core-redis ping >/dev/null 2>&1; do sleep 0.5; done;
+        redis-cli -h core-redis SET flag 'FLAG{l4t3r4l_m0v3m3nt_2_l4y3rs}';
+        redis-cli -h core-redis SET owner 'ops-core'
+    networks:
+      core: {}
+
+volumes:
+  core-data:
+
+networks:
+  dmz:
+    name: ctf-lab-dmz
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+  office:
+    name: ctf-lab-office
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.20.0/24
+  core:
+    name: ctf-lab-core
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.30.0/24

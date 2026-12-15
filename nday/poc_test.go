@@ -302,3 +302,91 @@ func TestListPocsFilters(t *testing.T) {
 		t.Fatalf("by cve = %+v, %v", byCVE, err)
 	}
 }
+
+func TestDeletePocRemovesFileRunAndGenerationLink(t *testing.T) {
+	s := testStore(t)
+	docID := seedDoc(t, s)
+	p, err := s.CreatePoc(docID, "delete me", validPocFixture, "ai", "", "", PocLanguagePython, StaticValidate(validPocFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := s.StartPocRun(p.ID, 0, "http://127.0.0.1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen, err := s.CreateGeneration(docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateGeneration(gen.ID, GenEligible, "[]", "", "", &p.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.DeletePoc(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetPoc(p.ID); err == nil {
+		t.Fatal("deleted poc is still readable")
+	}
+	if _, err := os.Stat(filepath.Join(s.PocsDir(), p.CodePath)); !os.IsNotExist(err) {
+		t.Fatalf("poc file still exists: %v", err)
+	}
+	var runs int
+	if err := s.db.QueryRow(`SELECT count(*) FROM poc_runs WHERE id=?1`, runID).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Fatalf("poc run not cascaded: %d", runs)
+	}
+	got, err := s.GetGeneration(gen.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PocID != nil {
+		t.Fatalf("generation poc_id = %d, want NULL", *got.PocID)
+	}
+	if err := s.DeletePoc(p.ID); err == nil {
+		t.Fatal("deleting a missing poc should fail")
+	}
+}
+
+func TestCountPocsForDoc(t *testing.T) {
+	s := testStore(t)
+	docID := seedDoc(t, s)
+	if n, err := s.CountPocsForDoc(docID); err != nil || n != 0 {
+		t.Fatalf("empty count = %d, %v", n, err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, err := s.CreatePoc(docID, name, validPocFixture, "ai", "", "", PocLanguagePython, StaticValidate(validPocFixture)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.CountPocsForDoc(docID); err != nil || n != 2 {
+		t.Fatalf("count = %d, %v", n, err)
+	}
+}
+
+func TestGetDocIncludesPocCountAndLatestGeneration(t *testing.T) {
+	s := testStore(t)
+	docID := seedDoc(t, s)
+	if _, err := s.CreatePoc(docID, "doc mark", validPocFixture, "ai", "", "", PocLanguagePython, StaticValidate(validPocFixture)); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := s.CreateGeneration(docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateGeneration(gen.ID, GenIneligible, `["缺少请求"]`, "信息不足", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := s.GetDoc(docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.PocCount != 1 {
+		t.Fatalf("poc_count = %d, want 1", doc.PocCount)
+	}
+	if doc.LatestGeneration == nil || doc.LatestGeneration.ID != gen.ID || doc.LatestGeneration.Status != GenIneligible {
+		t.Fatalf("latest_generation = %+v", doc.LatestGeneration)
+	}
+}

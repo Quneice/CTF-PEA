@@ -163,6 +163,66 @@ describe('NdayPage', () => {
     expect(await screen.findByText('body-text')).toBeTruthy();
   });
 
+  it('搜索结果标记已生成 POC 的文档', async () => {
+    fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes('/api/nday/status')) return Promise.resolve(jsonResponse(200, statusBody));
+      if (url.includes('/api/nday/facets')) return Promise.resolve(jsonResponse(200, facetsBody));
+      if (url.includes('/api/nday/search')) {
+        return Promise.resolve(jsonResponse(200, {
+          total: 1,
+          items: [{ ...summary, poc_count: 1, latest_generation_status: 'eligible' }],
+        }));
+      }
+      if (url.includes('/api/nday/docs/1')) return Promise.resolve(jsonResponse(200, doc));
+      return Promise.resolve(jsonResponse(404, { error: 'not found' }));
+    });
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    const input = screen.getByPlaceholderText('搜索 CVE / 产品 / 漏洞关键词');
+    fireEvent.change(input, { target: { value: 'Confluence' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText('已生成')).toBeTruthy();
+  });
+
+  it('已生成 POC 的文档禁用再次生成并展示已有 POC', async () => {
+    const docWithPoc = {
+      ...doc,
+      poc_count: 2,
+      latest_generation: {
+        id: 9, doc_id: 1, status: 'eligible', missing: '[]', reason: 'ok',
+        poc_id: 11, nuclei_poc_id: 12, created_at: '',
+      },
+    };
+    fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes('/api/nday/status')) return Promise.resolve(jsonResponse(200, statusBody));
+      if (url.includes('/api/nday/facets')) return Promise.resolve(jsonResponse(200, facetsBody));
+      if (url.includes('/api/nday/search')) {
+        return Promise.resolve(jsonResponse(200, { total: 1, items: [summary] }));
+      }
+      if (url.includes('/api/nday/docs/1')) {
+        return Promise.resolve(jsonResponse(200, docWithPoc));
+      }
+      return Promise.resolve(jsonResponse(404, { error: 'not found' }));
+    });
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    await openDocFromTree();
+    expect(await screen.findByText('body-text')).toBeTruthy();
+    const button = screen.getByRole('button', { name: '已生成 POC' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(/如需重新生成/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '查看 Python POC' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '查看 Nuclei POC' })).toBeTruthy();
+  });
+
   it('AI 生成 POC 后可从文档跳到 POC 库', async () => {
     render(
       <MemoryRouter>

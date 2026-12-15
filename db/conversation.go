@@ -130,6 +130,11 @@ WHERE id=?1 RETURNING `+convCols, c.ID, llmProfileID))
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	// SQLite reuses the largest deleted id. Drop any per-session files left by a
+	// previous conversation with this id so the new thread starts with no memory.
+	if d.convArtifactPurger != nil {
+		d.convArtifactPurger(c.ID)
+	}
 	return &c, nil
 }
 

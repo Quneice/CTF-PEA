@@ -904,6 +904,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/nday/pocs/export", s.ndayExportPocs)
 	mux.HandleFunc("GET /api/nday/pocs/{id}", s.ndayGetPoc)
 	mux.HandleFunc("PUT /api/nday/pocs/{id}", s.ndayUpdatePoc)
+	mux.HandleFunc("DELETE /api/nday/pocs/{id}", s.ndayDeletePoc)
 	mux.HandleFunc("POST /api/nday/pocs/{id}/validate", s.ndayValidatePoc)
 	mux.HandleFunc("POST /api/nday/pocs/{id}/run", s.ndayRunPoc)
 	mux.HandleFunc("GET /api/nday/runs", s.ndayListRuns)
@@ -962,6 +963,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
+	mux.HandleFunc("GET /api/tasks/{id}/attack-graph", s.taskAttackGraph)
 	// Asset relationships are read directly from the asset store. This action
 	// only runs the topology explanation and produces the asset/network reports.
 	mux.HandleFunc("POST /api/tasks/{id}/topology-mapping", s.taskAssetMapping)

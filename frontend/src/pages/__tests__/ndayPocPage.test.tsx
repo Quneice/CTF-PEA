@@ -41,6 +41,9 @@ beforeEach(() => {
       }));
     }
     if (url.includes('/api/nday/search')) return Promise.resolve(jsonResponse(200, { total: 0, items: [] }));
+    if (url.includes('/api/nday/pocs/11') && method === 'DELETE') {
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
     if (url.includes('/api/nday/pocs/11') && method === 'PUT') {
       const body = JSON.parse(String(init?.body ?? '{}'));
       return Promise.resolve(jsonResponse(200, {
@@ -91,6 +94,47 @@ describe('Nday POC library', () => {
     expect(await screen.findByText('禁止使用 subprocess')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重新校验' }));
     expect(await screen.findByText('禁止使用 subprocess')).toBeTruthy();
+  });
+
+  it('确认后删除 POC 并关闭详情', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'POC 库' }));
+    fireEvent.click(await screen.findByText('Confluence fixture'));
+    await screen.findByLabelText('POC 代码');
+    fireEvent.click(screen.getByRole('button', { name: '删除 POC' }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).includes('/api/nday/pocs/11') && init?.method === 'DELETE',
+      );
+      expect(call).toBeTruthy();
+    });
+    expect(confirmSpy).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByLabelText('POC 代码')).toBeNull());
+    confirmSpy.mockRestore();
+  });
+
+  it('取消删除时不发请求', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(
+      <MemoryRouter>
+        <NdayPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'POC 库' }));
+    fireEvent.click(await screen.findByText('Confluence fixture'));
+    await screen.findByLabelText('POC 代码');
+    fireEvent.click(screen.getByRole('button', { name: '删除 POC' }));
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) => String(url).includes('/api/nday/pocs/11') && init?.method === 'DELETE',
+      ),
+    ).toBe(false);
+    confirmSpy.mockRestore();
   });
 
   it('展示分类编号、按语言筛选并导出', async () => {

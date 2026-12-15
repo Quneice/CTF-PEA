@@ -6,6 +6,10 @@
 
 ### 新增与改进
 
+- 任务页新增「攻击路径」tab：合并任务已登记的 `assets`、`network_segments`、`pivots`、`host_access`、`network_paths` 与 `findings`，生成从外部入口 → 暴露资产/漏洞 → 跳板 → 内网网段 → 下一跳资产的完整攻击链路图（`GET /api/tasks/{id}/attack-graph`，前端 React Flow 只读画布 + 节点详情抽屉 + 20 秒轮询）。资产所属网段即使由其他任务发现也会补入并绘制 `contains` 关系；`internal` 资产若位于尚未被任何跳板/路径到达的网段，仍会标记为外部入口。同时修复探索图数据缺失：聊天记录的 fact/finding 无 intent 时改为连到 origin，并对历史孤立节点做一次性 `derived_from`/`spawns` 边回填。
+
+- 修复新对话继承旧对话记忆：删除会话时同步清理 `transcripts/conv-<id>.jsonl`、子会话 transcript、`sessions/conv-<id>`（附件/脚本）和 noa 归档；SQLite 复用已删除会话 ID 时，新建会话也会先清掉旧残留，确保新窗口从空上下文开始。
+- Nday POC 库删除与防重复生成：POC 详情新增「删除 POC」（同步删除代码文件、运行记录并解除 generation 关联）；文档搜索结果与分类树对已生成 POC 的文档显示「已生成」角标，文档详情展示已有 POC 并禁用再次生成；服务端在文档已有 POC 时拒绝重复生成（409），需先在 POC 库删除后再重新生成。接口：`DELETE /api/nday/pocs/{id}`。
 - 统一出口配置：系统设置只保留「出口代理」一张卡（代理池成员轮换/健康切换/直连一键切换），移除重复的「全局出口代理」卡；抓包卡明确为本地录制、出网仍走统一出口；网络搜索取消独立出口代理，默认继承统一出口；兼容旧库的 `global_proxy`/`web_search_proxy` 自动迁移/清空。
 - 出口代理故障可观测与一键直连：转发器上游失败统一返回 `502 + X-CTFP-Egress-Error: proxy_unavailable`，sidecar 全部 HTTP 工具把它转换为 `egress proxy unavailable` 工具错误（不再当成目标返回的 502）；顶栏出口探测失败时提供「直连」按钮，用户确认真实 IP 风险后调用 `POST /api/egress/direct` 临时直连，恢复代理在代理池重新激活。fscan 同步加固：拒绝 URL/host:port target、区分 0 目标/0 端口/代理故障/非零退出码、回传 stderr、解码 Windows GB18030 输出。
 - 资产库公司名检索与任务范围提示：`list_assets` 新增 `company` / `company_name` DSL 字段（`=` 模糊、`==` 精确、`!=` 排除，裸词也匹配公司名），阶段 Agent 默认绑定 `list_companies`（老库由 `phase_agents_company_tool_v1` 补绑）。`list_companies` 的 `search` 会匹配**全局公司名**：未关联/未共享资产的公司返回 `{id,name,asset_count,visible:false}`（仅名称与资产总数，不含 scope），因此任务隔离下 AI 也能确认公司存在；`list_assets` 空结果附带 hint，避免误判“公司不存在”。任务总览另提供「共享全局资产」开关（`PATCH /api/tasks/{id}`），开启后才可检索其资产。旧库中被 DB 覆盖的内置工具描述/schema 会按旧文本标记安全刷新（用户编辑不覆盖）。

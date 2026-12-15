@@ -26,6 +26,12 @@ export default function NdayDocWorkspace({
   onClose: () => void;
 }) {
   const resolveImage = doc ? ndayAssetResolver(doc.id, apiBase(), getApiToken()) : undefined;
+  const pocCount = doc?.poc_count ?? 0;
+  const generationActive = generation?.status === 'queued' || generation?.status === 'running';
+  const generationHasPoc = Boolean(generation?.poc_id || generation?.nuclei_poc_id);
+  const hasGeneratedPoc = pocCount > 0 || generationHasPoc;
+  const generateBusy = Boolean(generating) || generationActive;
+  const generateDisabled = generateBusy || hasGeneratedPoc;
   return (
     <section className="flex min-h-[24rem] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:min-h-0">
       <header className="flex items-center gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
@@ -74,12 +80,18 @@ export default function NdayDocWorkspace({
                 <button
                   type="button"
                   className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs text-white hover:bg-emerald-500 disabled:opacity-50"
-                  disabled={generating}
+                  disabled={generateDisabled}
                   onClick={() => onGenerate?.(doc.id)}
                 >
-                  {generating ? 'AI 判断中…' : 'AI 生成 POC'}
+                  {generateBusy ? 'AI 判断中…' : hasGeneratedPoc ? '已生成 POC' : 'AI 生成 POC'}
                 </button>
               </div>
+              {hasGeneratedPoc && (
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                  {pocCount > 0 ? `该文档已有 ${pocCount} 个 POC` : '该文档已生成 POC'}
+                  ；如需重新生成，请先在 POC 库删除现有 POC。
+                </p>
+              )}
               {generationError && <p className="mt-2 text-xs text-rose-500">{generationError}</p>}
               {generation && <GenerationStatus generation={generation} onOpenPoc={onOpenPoc} />}
             </section>

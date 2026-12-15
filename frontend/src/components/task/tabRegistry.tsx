@@ -37,6 +37,7 @@ export const TASK_TABS: TaskTabEntry[] = [
   { key: 'sessions', label: '会话', component: lazy(() => import('./sessions/SessionsTab')) },
   { key: 'overview', label: '总览', component: lazy(() => import('./overview/OverviewTab')) },
   { key: 'graph', label: '探索链路', component: lazy(() => import('./GraphTab')) },
+  { key: 'attack-path', label: '攻击路径', component: lazy(() => import('./AttackPathTab')) },
   { key: 'broadcast', label: '播报板', component: lazy(() => import('./BroadcastTab')) },
   { key: 'findings', label: '发现', component: lazy(() => import('./FindingsTab')) },
   { key: 'intelligence', label: '任务情报', component: lazy(() => import('./IntelligenceTab')) },

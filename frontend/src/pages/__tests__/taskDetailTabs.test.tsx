@@ -78,12 +78,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("tabRegistry(15 tab 注册表)", () => {
-  it("15 个 key 且顺序与上游一致", () => {
+describe("tabRegistry(16 tab 注册表)", () => {
+  it("16 个 key 且顺序与上游一致", () => {
     expect(TASK_TABS.map((t) => t.key)).toEqual([
       "sessions",
       "overview",
       "graph",
+      "attack-path",
       "broadcast",
       "findings",
       "intelligence",
@@ -97,7 +98,7 @@ describe("tabRegistry(15 tab 注册表)", () => {
       "intercept",
       "report",
     ]);
-    expect(TASK_TABS).toHaveLength(15);
+    expect(TASK_TABS).toHaveLength(16);
     for (const t of TASK_TABS) expect(t.label).toBeTruthy();
   });
 
@@ -122,18 +123,24 @@ describe("TaskDetailPage 外壳(?tab= 同步)", () => {
     expect(screen.queryByText("还没有会话分段,发起对话后自动创建。")).toBeNull();
   });
 
+  it("?tab=attack-path → 打开攻击路径面板(空任务时空态)", async () => {
+    renderDetail("/tasks/7?tab=attack-path");
+    expect(await screen.findByText("暂无攻击路径数据")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "攻击路径" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("未知 tab 回退 sessions", async () => {
     renderDetail("/tasks/7?tab=bogus");
     expect(await screen.findByText("还没有会话分段,发起对话后自动创建。")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "会话" }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("?tab=report → 报告 tab:markdown 渲染 + 复制/下载入口,tab 条 15 项齐全", async () => {
+  it("?tab=report → 报告 tab:markdown 渲染 + 复制/下载入口,tab 条 16 项齐全", async () => {
     renderDetail("/tasks/7?tab=report");
     expect(await screen.findByRole("tab", { name: "报告" }).then((el) => el.getAttribute("aria-selected"))).toBe(
       "true",
     );
-    expect(screen.getAllByRole("tab")).toHaveLength(15);
+    expect(screen.getAllByRole("tab")).toHaveLength(16);
     expect(await screen.findByText("渗透测试报告(Markdown)")).toBeTruthy();
     expect(await screen.findByText("复制")).toBeTruthy();
     // 终态任务提供「下载 .md」(download=1 attachment);非终态不显示「重新生成」

@@ -142,3 +142,34 @@ func TestGetDocReturnsBodyAndRelated(t *testing.T) {
 		t.Fatal("unknown doc should return an error")
 	}
 }
+
+func TestSearchMarksDocsWithGeneratedPoc(t *testing.T) {
+	s := testStore(t)
+	syncFixture(t, s)
+	first, err := s.Search(SearchQuery{Q: "Confluence", Page: 1, PageSize: 10})
+	if err != nil || len(first.Items) != 1 {
+		t.Fatalf("initial search = %+v, %v", first, err)
+	}
+	docID := first.Items[0].ID
+	if first.Items[0].PocCount != 0 || first.Items[0].LatestGenerationStatus != "" {
+		t.Fatalf("unexpected initial marks: %+v", first.Items[0])
+	}
+	if _, err := s.CreatePoc(docID, "marked", validPocFixture, "ai", "", "", PocLanguagePython, StaticValidate(validPocFixture)); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := s.CreateGeneration(docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateGeneration(gen.ID, GenInvalid, "[]", "", "静态校验未通过", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	marked, err := s.Search(SearchQuery{Q: "Confluence", Page: 1, PageSize: 10})
+	if err != nil || len(marked.Items) != 1 {
+		t.Fatalf("marked search = %+v, %v", marked, err)
+	}
+	item := marked.Items[0]
+	if item.PocCount != 1 || item.LatestGenerationStatus != GenInvalid {
+		t.Fatalf("search marks = %+v", item)
+	}
+}

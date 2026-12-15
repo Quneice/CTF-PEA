@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,6 +157,32 @@ func dualGenerationJSON(eligible bool, pythonCode, nucleiCode string) string {
 	}
 	b, _ := json.Marshal(payload)
 	return string(b)
+}
+
+func TestNdayGenerationRejectsDocWithExistingPoc(t *testing.T) {
+	s, st, docID := ndayGenFixture(t)
+	if _, err := st.CreatePoc(docID, "existing", serverTestPoc, "ai", "", "", ndaylib.PocLanguagePython, ndaylib.StaticValidate(serverTestPoc)); err != nil {
+		t.Fatal(err)
+	}
+	setFakeGlobalLLM(s, dualGenerationJSON(true, serverTestPoc, serverTestNuclei))
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/api/nday/docs/"+strconv.FormatInt(docID, 10)+"/generate-poc", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, r)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate generation = %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "已生成") {
+		t.Fatalf("error body = %s", rec.Body.String())
+	}
+	pocs, err := st.ListPocs(ndaylib.PocFilter{DocID: docID, Page: 1, PageSize: 20})
+	if err != nil || len(pocs) != 1 {
+		t.Fatalf("duplicate generation created pocs: %+v, %v", pocs, err)
+	}
 }
 
 func TestNdayGenerationEligibleCreatesTwoPocs(t *testing.T) {
