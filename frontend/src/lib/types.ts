@@ -1539,3 +1539,27 @@ export interface SystemSettings {
   notifyPublicBaseUrl?: string;
   notifyDigestIntervalMin?: number;
 }
+
+export interface TunRulesSummary {
+  exempt_proxy_endpoints: number;
+  exempt_local_proxy_procs: number;
+  exempt_llm_hosts: number;
+}
+
+export interface TunStatus {
+  supported: boolean;
+  enabled: boolean;
+  state: "disabled" | "enabling" | "active" | "error" | "unsupported" | string;
+  error_code?: string;
+  error?: string;
+  mihomo_path?: string;
+  mihomo_configured_path?: string;
+  mihomo_version?: string;
+  wintun_ok: boolean;
+  helper_pid?: number;
+  mihomo_pid?: number;
+  dns_addr?: string;
+  upstream_proxy?: string;
+  rules_summary: TunRulesSummary;
+  since?: string;
+}

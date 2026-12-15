@@ -9,6 +9,7 @@ import PublicServerCard from '@/components/settings/PublicServerCard';
 import PythonCard from '@/components/settings/PythonCard';
 import SearchEngineCard from '@/components/settings/SearchEngineCard';
 import UpdateDisabledCard from '@/components/settings/UpdateDisabledCard';
+import TunCard from '@/components/settings/TunCard';
 import WebSearchCard from '@/components/settings/WebSearchCard';
 import { useSystemSettingsStore } from '@/stores/useSystemSettingsStore';
 
@@ -46,6 +47,7 @@ export default function SystemSettingsPage() {
 
       <div className="flex flex-col gap-4">
         <ProxyPoolCard />
+        <TunCard />
         <CaptureCard />
         <WebSearchCard />
         <SearchEngineCard />
