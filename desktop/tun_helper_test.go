@@ -102,7 +102,7 @@ func baseHelperDeps(start func(ctx context.Context, bin, dataDir, configPath str
 
 func waitHelperStatus(t *testing.T, client *tunproxy.ControlClient, pred func(tunproxy.ControlStatus) bool) tunproxy.ControlStatus {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(4 * time.Second)
 	var last tunproxy.ControlStatus
 	var lastErr error
 	for time.Now().Before(deadline) {
@@ -187,6 +187,7 @@ func TestRunTunHelperReadinessFailure(t *testing.T) {
 	defer ctrl.Close()
 	dir := t.TempDir()
 	req := helperTestRequest(t, dir, ctrl.URL)
+	req.StartupTimeoutSeconds = 1
 	statePath := filepath.Join(dir, "tun", "helper-state.json")
 	proc := newHelperFakeProc()
 	deps := baseHelperDeps(func(context.Context, string, string, string, io.Writer) (int, func() error, func() error, error) {
@@ -224,6 +225,7 @@ func TestRunTunHelperRequiresIPv6WhenBaselineHasIPv6(t *testing.T) {
 	defer ctrl.Close()
 	dir := t.TempDir()
 	req := helperTestRequest(t, dir, ctrl.URL)
+	req.StartupTimeoutSeconds = 1
 	statePath := filepath.Join(dir, "tun", "helper-state.json")
 	proc := newHelperFakeProc()
 	var started atomic.Bool
@@ -254,6 +256,47 @@ func TestRunTunHelperRequiresIPv6WhenBaselineHasIPv6(t *testing.T) {
 	}
 	shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_ = client.Shutdown(shCtx)
+	cancel()
+	if code := waitHelperExit(t, done); code != 0 {
+		t.Fatalf("helper exit code = %d", code)
+	}
+}
+
+func TestRunTunHelperWaitsForDelayedTunAdapter(t *testing.T) {
+	ctrl := newFakeMihomoController(t)
+	defer ctrl.Close()
+	dir := t.TempDir()
+	req := helperTestRequest(t, dir, ctrl.URL)
+	statePath := filepath.Join(dir, "tun", "helper-state.json")
+	proc := newHelperFakeProc()
+	deps := baseHelperDeps(func(context.Context, string, string, string, io.Writer) (int, func() error, func() error, error) {
+		return 101, proc.wait, proc.stop, nil
+	})
+	var snapCalls int32
+	deps.SnapshotAdapters = func() (tunproxy.AdapterSnapshot, error) {
+		// Baseline before mihomo starts: no TUN adapter. The TUN adapter appears
+		// asynchronously only after a few verification polls.
+		if atomic.AddInt32(&snapCalls, 1) < 5 {
+			return tunproxy.AdapterSnapshot{{Index: 1, Name: "Ethernet"}}, nil
+		}
+		return tunproxy.AdapterSnapshot{{Index: 1, Name: "Ethernet"}, {Index: 7, Name: "Mihomo"}}, nil
+	}
+	ready := make(chan string, 1)
+	done := make(chan int, 1)
+	go func() { done <- runTunHelper(req, statePath, deps, ready) }()
+	addr := <-ready
+	client := tunproxy.NewControlClient("http://"+addr, req.Token)
+	st := waitHelperStatus(t, client, func(st tunproxy.ControlStatus) bool { return st.State == tunproxy.StateActive })
+	if !st.TUNVerified || st.MihomoPID != 101 {
+		t.Fatalf("status = %+v", st)
+	}
+	if got := atomic.LoadInt32(&snapCalls); got < 5 {
+		t.Fatalf("snapshot polls = %d, want >= 5", got)
+	}
+	shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if err := client.Shutdown(shCtx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
 	cancel()
 	if code := waitHelperExit(t, done); code != 0 {
 		t.Fatalf("helper exit code = %d", code)

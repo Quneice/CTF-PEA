@@ -171,10 +171,12 @@ func (s *helperRuntimeState) publish(fn func(*tunproxy.HelperState)) {
 	s.state.UpdatedAt = now()
 	snapshot := s.state
 	path := s.statePath
-	s.mu.Unlock()
+	// Persist before releasing the lock so a Status() observer that sees the
+	// new state can also rely on the state file already being updated.
 	if path != "" {
 		_ = tunproxy.WritePrivateJSON(path, snapshot)
 	}
+	s.mu.Unlock()
 }
 
 func (s *helperRuntimeState) controlStatus() tunproxy.ControlStatus {
@@ -271,6 +273,7 @@ func waitMihomoActive(ctx context.Context, req tunproxy.HelperRequest, timeout t
 	defer timer.Stop()
 	ticker := time.NewTicker(deps.PollInterval)
 	defer ticker.Stop()
+	var lastVerifyErr error
 	for {
 		select {
 		case <-shutdownCh:
@@ -282,6 +285,9 @@ func waitMihomoActive(ctx context.Context, req tunproxy.HelperRequest, timeout t
 		case <-exitCh:
 			return "", tunproxy.Errorf(tunproxy.CodeMihomoExited, "mihomo 在就绪前退出")
 		case <-timer.C:
+			if lastVerifyErr != nil {
+				return "", lastVerifyErr
+			}
 			return "", tunproxy.Errorf(tunproxy.CodeStartupTimeout, "等待 mihomo 控制端口就绪超时")
 		case <-ticker.C:
 			vctx, vcancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
@@ -290,16 +296,22 @@ func waitMihomoActive(ctx context.Context, req tunproxy.HelperRequest, timeout t
 			if verr != nil {
 				continue
 			}
+			// mihomo starts the controller/DNS before asynchronously creating
+			// the TUN adapter and routes, so coverage must be re-checked until
+			// it appears (or the startup deadline expires).
 			after, aerr := deps.SnapshotAdapters()
 			if aerr != nil {
-				return "", tunproxy.Errorf(tunproxy.CodeTunSetupFailed, "读取网卡列表失败: %v", aerr)
+				lastVerifyErr = tunproxy.Errorf(tunproxy.CodeTunSetupFailed, "读取网卡列表失败: %v", aerr)
+				continue
 			}
 			routes, rerr := deps.RouteEntries()
 			if rerr != nil {
-				return "", tunproxy.Errorf(tunproxy.CodeTunSetupFailed, "读取路由表失败: %v", rerr)
+				lastVerifyErr = tunproxy.Errorf(tunproxy.CodeTunSetupFailed, "读取路由表失败: %v", rerr)
+				continue
 			}
 			if err := tunproxy.VerifyTunCoverage(before, after, routes, requireIPv6); err != nil {
-				return "", err
+				lastVerifyErr = err
+				continue
 			}
 			_ = pid
 			return version, nil
