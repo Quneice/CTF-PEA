@@ -55,6 +55,8 @@ type tunManager struct {
 	tokenFn        func() (string, error)
 	pickAddr       func() string
 	startupTimeout time.Duration
+	pollInterval   time.Duration
+	monitorCancel  context.CancelFunc
 }
 
 func randomHex(n int) (string, error) {
@@ -83,6 +85,7 @@ func newTunManager(m *Manager, rt tunRuntime) *tunManager {
 		tokenFn:        func() (string, error) { return randomHex(32) },
 		pickAddr:       pickFreeLoopbackAddr,
 		startupTimeout: tunDefaultStartup,
+		pollInterval:   2 * time.Second,
 	}
 	supported := rt != nil && rt.Supported()
 	tm.status = tunproxy.Status{Supported: supported, State: tunproxy.StateDisabled}
@@ -171,6 +174,7 @@ func tunAsError(err error) *tunproxy.Error {
 func (tm *tunManager) fail(err error) (tunproxy.Status, error) {
 	te := tunAsError(err)
 	tm.mu.Lock()
+	tm.stopMonitorLocked()
 	tm.desired = false
 	tm.ctl = nil
 	tm.status.Supported = tm.rt != nil && tm.rt.Supported()
@@ -289,6 +293,14 @@ func (m *Manager) EnableTun(ctx context.Context) (tunproxy.Status, error) {
 			_ = tm.rt.Shutdown(context.Background(), ctl)
 		}
 		_ = tunproxy.RemoveFile(reqPath)
+		// Sweep a helper that may have arrived after the UAC/start timeout so
+		// no unmanaged TUN is left behind while the UI reports disabled.
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cerr := tm.rt.CleanupStale(cleanCtx)
+		cleanCancel()
+		if tunproxy.CodeOf(cerr) == tunproxy.CodeStaleTunHelper {
+			return tm.fail(cerr)
+		}
 		return tm.fail(err)
 	}
 
@@ -341,9 +353,118 @@ func (m *Manager) EnableTun(ctx context.Context) (tunproxy.Status, error) {
 	tm.status = st
 	tm.desired = true
 	tm.mu.Unlock()
+	if ctl != nil {
+		tm.startMonitor(ctl)
+	}
 	m.writeTunDNSState(true, st.DNSAddr)
 	m.invalidateEgressCache()
 	return m.TunStatus(), nil
+}
+
+func (tm *tunManager) stopMonitorLocked() {
+	if tm.monitorCancel != nil {
+		tm.monitorCancel()
+		tm.monitorCancel = nil
+	}
+}
+
+func (tm *tunManager) startMonitor(ctl tunproxy.Control) {
+	tm.mu.Lock()
+	tm.stopMonitorLocked()
+	ctx, cancel := context.WithCancel(context.Background())
+	tm.monitorCancel = cancel
+	interval := tm.pollInterval
+	tm.mu.Unlock()
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	go tm.monitorLoop(ctx, ctl, interval)
+}
+
+// monitorLoop mirrors helper-side state transitions (mihomo exit/unreachable)
+// into the status API so the UI never shows a stale "active" after TUN died.
+func (tm *tunManager) monitorLoop(ctx context.Context, ctl tunproxy.Control, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	fails := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		sctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		st, err := ctl.Status(sctx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			fails++
+			if fails < 3 {
+				continue
+			}
+			deactivateDNS := false
+			tm.mu.Lock()
+			if tm.desired && tm.ctl == ctl && (tm.status.State == tunproxy.StateActive || tm.status.State == tunproxy.StateEnabling) {
+				tm.status.State = tunproxy.StateError
+				tm.status.ErrorCode = tunproxy.CodeHelperFailed
+				tm.status.Error = "TUN helper 不可达"
+				deactivateDNS = true
+			}
+			tm.mu.Unlock()
+			if deactivateDNS {
+				tm.m.writeTunDNSState(false, "")
+			}
+			continue
+		}
+		fails = 0
+		deactivateDNS := false
+		reactivateDNS := false
+		dnsAddr := ""
+		tm.mu.Lock()
+		if !tm.desired || tm.ctl != ctl {
+			tm.mu.Unlock()
+			return
+		}
+		switch st.State {
+		case tunproxy.StateError:
+			code := st.ErrorCode
+			if code == "" {
+				code = tunproxy.CodeHelperFailed
+			}
+			if tm.status.State != tunproxy.StateError || tm.status.ErrorCode != code || tm.status.Error != maskSecrets(st.Error) {
+				tm.status.State = tunproxy.StateError
+				tm.status.ErrorCode = code
+				tm.status.Error = maskSecrets(st.Error)
+				if st.MihomoPID != 0 {
+					tm.status.MihomoPID = st.MihomoPID
+				}
+				deactivateDNS = true
+			}
+		case tunproxy.StateActive:
+			if tm.status.State == tunproxy.StateError && (tm.status.ErrorCode == tunproxy.CodeMihomoExited || tm.status.ErrorCode == tunproxy.CodeHelperFailed) {
+				tm.status.State = tunproxy.StateActive
+				tm.status.ErrorCode = ""
+				tm.status.Error = ""
+				if st.MihomoPID != 0 {
+					tm.status.MihomoPID = st.MihomoPID
+				}
+				if st.MihomoVersion != "" {
+					tm.status.MihomoVersion = st.MihomoVersion
+				}
+				dnsAddr = tm.status.DNSAddr
+				reactivateDNS = true
+			}
+		}
+		tm.mu.Unlock()
+		if deactivateDNS {
+			tm.m.writeTunDNSState(false, "")
+		}
+		if reactivateDNS {
+			tm.m.writeTunDNSState(true, dnsAddr)
+		}
+	}
 }
 
 // DisableTun stops the helper (if any) and resets state; idempotent.
@@ -376,6 +497,7 @@ func (m *Manager) DisableTun(ctx context.Context) error {
 	}
 	tm := m.tun
 	tm.mu.Lock()
+	tm.stopMonitorLocked()
 	ctl := tm.ctl
 	supported := tm.rt != nil && tm.rt.Supported()
 	tm.ctl = nil

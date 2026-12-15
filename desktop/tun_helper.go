@@ -250,8 +250,21 @@ func helperErrorCode(err error, fallback string) (string, string) {
 	return fallback, err.Error()
 }
 
+func hasIPv6DefaultRoute(routes []tunproxy.RouteEntry) bool {
+	for _, r := range routes {
+		if !r.Destination.IsValid() || r.Destination.Bits() > 1 {
+			continue
+		}
+		addr := r.Destination.Addr()
+		if addr.Is6() && !addr.Is4In6() {
+			return true
+		}
+	}
+	return false
+}
+
 func waitMihomoActive(ctx context.Context, req tunproxy.HelperRequest, timeout time.Duration, pid int,
-	before tunproxy.AdapterSnapshot, deps helperDeps, exitCh <-chan error, shutdownCh, parentCh <-chan struct{}) (string, error) {
+	before tunproxy.AdapterSnapshot, requireIPv6 bool, deps helperDeps, exitCh <-chan error, shutdownCh, parentCh <-chan struct{}) (string, error) {
 	client := tunproxy.NewMihomoClient(req.ControllerAddr, req.ControllerSecret)
 	client.HTTP = &http.Client{Timeout: 1500 * time.Millisecond}
 	timer := time.NewTimer(timeout)
@@ -285,7 +298,7 @@ func waitMihomoActive(ctx context.Context, req tunproxy.HelperRequest, timeout t
 			if rerr != nil {
 				return "", tunproxy.Errorf(tunproxy.CodeTunSetupFailed, "读取路由表失败: %v", rerr)
 			}
-			if err := tunproxy.VerifyTunCoverage(before, after, routes, false); err != nil {
+			if err := tunproxy.VerifyTunCoverage(before, after, routes, requireIPv6); err != nil {
 				return "", err
 			}
 			_ = pid
@@ -316,6 +329,7 @@ func runTunHelper(req tunproxy.HelperRequest, statePath string, deps helperDeps,
 			st.ErrorCode = tunproxy.CodeHelperFailed
 			st.Error = err.Error()
 		})
+		store.remove()
 		return 1
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
@@ -406,12 +420,18 @@ func runTunHelper(req tunproxy.HelperRequest, statePath string, deps helperDeps,
 		publishError(tunproxy.Errorf(tunproxy.CodeTunSetupFailed, "读取网卡快照失败: %v", err), "")
 		return waitStop()
 	}
+	beforeRoutes, rerr := deps.RouteEntries()
+	if rerr != nil {
+		publishError(tunproxy.Errorf(tunproxy.CodeTunSetupFailed, "读取路由表快照失败: %v", rerr), "")
+		return waitStop()
+	}
+	requireIPv6 := hasIPv6DefaultRoute(beforeRoutes)
 	pid, exitCh, err := startProc()
 	if err != nil {
 		publishError(tunproxy.Errorf(tunproxy.CodeMihomoExited, "启动 mihomo 失败: %v", err), "")
 		return waitStop()
 	}
-	version, werr := waitMihomoActive(ctx, req, timeout, pid, before, deps, exitCh, shutdownCh, parentCh)
+	version, werr := waitMihomoActive(ctx, req, timeout, pid, before, requireIPv6, deps, exitCh, shutdownCh, parentCh)
 	if werr != nil {
 		if errors.Is(werr, errHelperStopped) {
 			return finish()
@@ -451,7 +471,7 @@ func runTunHelper(req tunproxy.HelperRequest, statePath string, deps helperDeps,
 					lastErr = serr
 					continue
 				}
-				ver2, werr2 := waitMihomoActive(ctx, req, timeout, pid2, before, deps, exit2, shutdownCh, parentCh)
+				ver2, werr2 := waitMihomoActive(ctx, req, timeout, pid2, before, requireIPv6, deps, exit2, shutdownCh, parentCh)
 				if werr2 == nil {
 					newPID, newVersion, newExit = pid2, ver2, exit2
 					restarted = true

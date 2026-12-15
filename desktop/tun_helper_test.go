@@ -219,6 +219,47 @@ func TestRunTunHelperReadinessFailure(t *testing.T) {
 	}
 }
 
+func TestRunTunHelperRequiresIPv6WhenBaselineHasIPv6(t *testing.T) {
+	ctrl := newFakeMihomoController(t)
+	defer ctrl.Close()
+	dir := t.TempDir()
+	req := helperTestRequest(t, dir, ctrl.URL)
+	statePath := filepath.Join(dir, "tun", "helper-state.json")
+	proc := newHelperFakeProc()
+	var started atomic.Bool
+	deps := baseHelperDeps(func(ctx context.Context, bin, dataDir, configPath string, logw io.Writer) (int, func() error, func() error, error) {
+		started.Store(true)
+		return 101, proc.wait, proc.stop, nil
+	})
+	deps.RouteEntries = func() ([]tunproxy.RouteEntry, error) {
+		if !started.Load() {
+			return []tunproxy.RouteEntry{
+				{InterfaceIndex: 1, Destination: netip.MustParsePrefix("0.0.0.0/0")},
+				{InterfaceIndex: 1, Destination: netip.MustParsePrefix("::/0")},
+			}, nil
+		}
+		return []tunproxy.RouteEntry{
+			{InterfaceIndex: 7, Destination: netip.MustParsePrefix("0.0.0.0/1")},
+			{InterfaceIndex: 7, Destination: netip.MustParsePrefix("128.0.0.0/1")},
+		}, nil
+	}
+	ready := make(chan string, 1)
+	done := make(chan int, 1)
+	go func() { done <- runTunHelper(req, statePath, deps, ready) }()
+	addr := <-ready
+	client := tunproxy.NewControlClient("http://"+addr, req.Token)
+	st := waitHelperStatus(t, client, func(st tunproxy.ControlStatus) bool { return st.State == tunproxy.StateError })
+	if st.ErrorCode != tunproxy.CodeTunSetupFailed {
+		t.Fatalf("status = %+v, want tun_setup_failed (baseline IPv6 must be covered)", st)
+	}
+	shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = client.Shutdown(shCtx)
+	cancel()
+	if code := waitHelperExit(t, done); code != 0 {
+		t.Fatalf("helper exit code = %d", code)
+	}
+}
+
 func TestRunTunHelperWatchdogRestart(t *testing.T) {
 	ctrl := newFakeMihomoController(t)
 	defer ctrl.Close()

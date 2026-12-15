@@ -137,6 +137,33 @@ func TestCleanupStaleAliveReturnsStaleError(t *testing.T) {
 	}
 }
 
+func TestCleanupStalePortZeroIsDebris(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{dir: dir}
+	tunDir := filepath.Join(dir, "tun")
+	if err := os.MkdirAll(tunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(tunDir, "helper-state.json")
+	if err := tunproxy.WritePrivateJSON(statePath, tunproxy.HelperState{
+		Port: 0, Token: "", State: tunproxy.StateError, ErrorCode: tunproxy.CodeHelperFailed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rt := &defaultTunRuntime{
+		m:              m,
+		pollInterval:   5 * time.Millisecond,
+		cleanupTimeout: 30 * time.Millisecond,
+		now:            time.Now,
+	}
+	if err := rt.CleanupStale(context.Background()); err != nil {
+		t.Fatalf("CleanupStale Port=0 debris: %v", err)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("Port=0 state file not removed: %v", err)
+	}
+}
+
 func TestStartTimeout(t *testing.T) {
 	dir := t.TempDir()
 	req := tunproxy.HelperRequest{

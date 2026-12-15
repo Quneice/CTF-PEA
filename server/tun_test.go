@@ -61,6 +61,7 @@ type fakeTunRuntime struct {
 	discoverInfo  tunproxy.BinaryInfo
 	discoverErr   error
 	cleanupErr    error
+	cleanupCalls  int
 	buildInput    tunproxy.ConfigInput
 	buildErr      error
 	startErr      error
@@ -126,6 +127,7 @@ func (f *fakeTunRuntime) Shutdown(context.Context, tunproxy.Control) error {
 func (f *fakeTunRuntime) CleanupStale(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.cleanupCalls++
 	return f.cleanupErr
 }
 
@@ -241,6 +243,60 @@ func TestTunEnableDisableLifecycle(t *testing.T) {
 	}
 	if rt.shutdownCalls != 1 {
 		t.Fatalf("idempotent disable called shutdown again: %d", rt.shutdownCalls)
+	}
+}
+
+func TestTunMonitorMirrorsHelperError(t *testing.T) {
+	rt := newFakeTunRuntime()
+	m := newTunTestManager(t, rt)
+	m.tun.pollInterval = 5 * time.Millisecond
+	if _, err := m.EnableTun(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rt.ctl.mu.Lock()
+	rt.ctl.status = tunproxy.ControlStatus{
+		State: tunproxy.StateError, ErrorCode: tunproxy.CodeMihomoExited,
+		Error: "mihomo 异常退出，重启耗尽", MihomoPID: 55, HelperPID: 66,
+	}
+	rt.ctl.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st := m.TunStatus()
+		if st.State == tunproxy.StateError && st.ErrorCode == tunproxy.CodeMihomoExited {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status never mirrored helper error: %+v", st)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !m.TunRequiresProxy() {
+		t.Fatal("TunRequiresProxy must stay true in error state until disable")
+	}
+	if err := m.DisableTun(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.TunStatus(); st.State != tunproxy.StateDisabled {
+		t.Fatalf("status after disable = %+v", st)
+	}
+}
+
+func TestTunEnableStartFailureCleansLateHelper(t *testing.T) {
+	rt := newFakeTunRuntime()
+	rt.startErr = tunproxy.Errorf(tunproxy.CodeStartupTimeout, "等待 TUN helper 授权/启动超时")
+	m := newTunTestManager(t, rt)
+	_, err := m.EnableTun(context.Background())
+	if tunproxy.CodeOf(err) != tunproxy.CodeStartupTimeout {
+		t.Fatalf("err = %v, want startup_timeout", err)
+	}
+	rt.mu.Lock()
+	calls := rt.cleanupCalls
+	rt.mu.Unlock()
+	if calls < 2 {
+		t.Fatalf("CleanupStale calls = %d, want >= 2 (initial + sweep late helper)", calls)
+	}
+	if m.TunRequiresProxy() {
+		t.Fatal("TunRequiresProxy must be false after failed enable")
 	}
 }
 

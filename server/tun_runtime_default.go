@@ -198,12 +198,18 @@ func (r *defaultTunRuntime) CleanupStale(ctx context.Context) error {
 		_ = tunproxy.RemoveFile(reqPath)
 		return nil
 	}
-	if hs.Port > 0 && hs.Token != "" {
-		ctl := tunproxy.NewControlClient("http://127.0.0.1:"+strconv.Itoa(hs.Port), hs.Token)
-		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = ctl.Shutdown(sctx)
-		cancel()
+	if hs.Port <= 0 || strings.TrimSpace(hs.Token) == "" {
+		// A helper that failed before binding its control port leaves a
+		// Port=0 debris file; it cannot be alive, so clean it instead of
+		// permanently blocking enable.
+		_ = tunproxy.RemoveFile(statePath)
+		_ = tunproxy.RemoveFile(reqPath)
+		return nil
 	}
+	ctl := tunproxy.NewControlClient("http://127.0.0.1:"+strconv.Itoa(hs.Port), hs.Token)
+	sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = ctl.Shutdown(sctx)
+	cancel()
 	timeout := r.cleanupTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
@@ -218,16 +224,13 @@ func (r *defaultTunRuntime) CleanupStale(ctx context.Context) error {
 			_ = tunproxy.RemoveFile(reqPath)
 			return nil
 		}
-		if hs.Port > 0 && hs.Token != "" {
-			ctl := tunproxy.NewControlClient("http://127.0.0.1:"+strconv.Itoa(hs.Port), hs.Token)
-			sctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-			_, serr := ctl.Status(sctx)
-			cancel()
-			if serr != nil {
-				_ = tunproxy.RemoveFile(statePath)
-				_ = tunproxy.RemoveFile(reqPath)
-				return nil
-			}
+		sctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		_, serr := ctl.Status(sctx)
+		cancel()
+		if serr != nil {
+			_ = tunproxy.RemoveFile(statePath)
+			_ = tunproxy.RemoveFile(reqPath)
+			return nil
 		}
 		if time.Now().After(deadline) {
 			return tunproxy.Errorf(tunproxy.CodeStaleTunHelper, "检测到残留 TUN helper（端口 %d），请关闭残留进程或重启应用", hs.Port)

@@ -1,6 +1,9 @@
 package tunproxy
 
-import "net/netip"
+import (
+	"net/netip"
+	"strings"
+)
 
 // AdapterInfo is one network interface in a snapshot.
 type AdapterInfo struct {
@@ -18,9 +21,19 @@ type RouteEntry struct {
 	Destination    netip.Prefix
 }
 
-// VerifyTunCoverage checks that a new adapter appeared and that default-route
-// coverage (prefix length <= 1, or /0) points at it. IPv6 is required when
-// requireIPv6 is set.
+func isTunLikeAdapter(a AdapterInfo) bool {
+	s := strings.ToLower(a.Name + " " + a.Description)
+	for _, marker := range []string{"wintun", "mihomo", "clash", "sing-tun", "tun"} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// VerifyTunCoverage checks that a new TUN-like adapter appeared and that
+// default-route coverage (prefix length <= 1, or /0) points at it. IPv6 is
+// required when requireIPv6 is set.
 func VerifyTunCoverage(before, after AdapterSnapshot, routes []RouteEntry, requireIPv6 bool) error {
 	beforeSet := map[uint32]bool{}
 	for _, a := range before {
@@ -28,7 +41,7 @@ func VerifyTunCoverage(before, after AdapterSnapshot, routes []RouteEntry, requi
 	}
 	newSet := map[uint32]bool{}
 	for _, a := range after {
-		if a.Index != 0 && !beforeSet[a.Index] {
+		if a.Index != 0 && !beforeSet[a.Index] && isTunLikeAdapter(a) {
 			newSet[a.Index] = true
 		}
 	}
