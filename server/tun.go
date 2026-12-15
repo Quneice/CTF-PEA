@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -38,32 +37,14 @@ type tunRuntime interface {
 	CleanupStale(ctx context.Context) error
 }
 
-type defaultTunRuntime struct{ m *Manager }
-
-func newDefaultTunRuntime(m *Manager) tunRuntime { return &defaultTunRuntime{m: m} }
-
-func (r *defaultTunRuntime) Supported() bool { return runtime.GOOS == "windows" }
-func (r *defaultTunRuntime) Discover(context.Context, string) (tunproxy.BinaryInfo, error) {
-	return tunproxy.BinaryInfo{}, tunproxy.Errorf(tunproxy.CodeHelperFailed, "TUN helper not implemented")
-}
-func (r *defaultTunRuntime) BuildInput(context.Context, tunproxy.BinaryInfo, string, string) (tunproxy.ConfigInput, error) {
-	return tunproxy.ConfigInput{}, tunproxy.Errorf(tunproxy.CodeHelperFailed, "TUN helper not implemented")
-}
-func (r *defaultTunRuntime) Start(context.Context, tunproxy.HelperRequest) (tunproxy.Control, error) {
-	return nil, tunproxy.Errorf(tunproxy.CodeHelperFailed, "TUN helper not implemented")
-}
-func (r *defaultTunRuntime) Shutdown(context.Context, tunproxy.Control) error { return nil }
-func (r *defaultTunRuntime) CleanupStale(context.Context) error {
-	return tunproxy.Errorf(tunproxy.CodeHelperFailed, "TUN helper not implemented")
-}
-
 type tunManager struct {
 	m  *Manager
 	rt tunRuntime
 
-	mu             sync.Mutex
-	status         tunproxy.Status
-	desired        bool
+	mu               sync.Mutex
+	status           tunproxy.Status
+	desired          bool
+	staleBlocked     bool
 	ctl              tunproxy.Control
 	info             tunproxy.BinaryInfo
 	controllerAddr   string
@@ -213,6 +194,10 @@ func (m *Manager) EnableTun(ctx context.Context) (tunproxy.Status, error) {
 	}
 	tm := m.tun
 	tm.mu.Lock()
+	if tm.staleBlocked {
+		tm.mu.Unlock()
+		return m.TunStatus(), tunproxy.Errorf(tunproxy.CodeStaleTunHelper, "检测到残留 TUN helper，请先清理或重启应用")
+	}
 	switch tm.status.State {
 	case tunproxy.StateActive:
 		st := m.withTunConfiguredPath(tm.status)
@@ -284,7 +269,7 @@ func (m *Manager) EnableTun(ctx context.Context) (tunproxy.Status, error) {
 	req := tunproxy.HelperRequest{
 		MihomoPath:            info.MihomoPath,
 		ConfigPath:            cfgPath,
-		DataDir:               dataDir,
+		DataDir:               m.dir,
 		Token:                 token,
 		ControllerAddr:        controllerAddr,
 		ControllerSecret:      secret,
@@ -362,6 +347,26 @@ func (m *Manager) EnableTun(ctx context.Context) (tunproxy.Status, error) {
 }
 
 // DisableTun stops the helper (if any) and resets state; idempotent.
+// CleanupStaleOnStartup stops any leftover elevated helper from a prior run.
+// Failure blocks enabling until the user restarts or cleans up.
+func (tm *tunManager) CleanupStaleOnStartup(ctx context.Context) {
+	if tm == nil || tm.rt == nil {
+		return
+	}
+	if err := tm.rt.CleanupStale(ctx); err != nil {
+		te := tunAsError(err)
+		tm.mu.Lock()
+		tm.status.Supported = tm.rt.Supported()
+		tm.status.State = tunproxy.StateError
+		tm.status.Enabled = false
+		tm.status.ErrorCode = te.Code
+		tm.status.Error = maskSecrets(te.Message)
+		tm.desired = false
+		tm.staleBlocked = true
+		tm.mu.Unlock()
+	}
+}
+
 func (m *Manager) DisableTun(ctx context.Context) error {
 	if m == nil || m.tun == nil {
 		return nil
@@ -375,6 +380,7 @@ func (m *Manager) DisableTun(ctx context.Context) error {
 	supported := tm.rt != nil && tm.rt.Supported()
 	tm.ctl = nil
 	tm.desired = false
+	tm.staleBlocked = false
 	tm.status = tunproxy.Status{Supported: supported, State: tunproxy.StateDisabled}
 	tm.mu.Unlock()
 	m.tunRequireProxy.Store(false)

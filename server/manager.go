@@ -717,6 +717,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// switch reroutes running scripts without breaking HTTPS either way.
 	m.initAgentEgress()
 	m.tun = newTunManager(m, newDefaultTunRuntime(m))
+	m.tun.CleanupStaleOnStartup(context.Background())
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.

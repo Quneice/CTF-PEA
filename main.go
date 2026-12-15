@@ -3,6 +3,7 @@ package main
 
 import (
 	"embed"
+	"os"
 
 	"github.com/Quneice/CTF-PEA/desktop"
 	"github.com/wailsapp/wails/v2"
@@ -15,6 +16,9 @@ import (
 var assets embed.FS
 
 func main() {
+	if desktop.IsTunHelperCommand(os.Args[1:]) {
+		os.Exit(desktop.RunTunHelper(os.Args[1:]))
+	}
 	app := NewApp()
 
 	err := wails.Run(&options.App{

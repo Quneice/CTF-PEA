@@ -54,6 +54,11 @@ func (h *BootHandle) Stop(timeout time.Duration) error {
 	defer cancel()
 	err := h.http.Shutdown(ctx)
 	h.srv.Close()
+	if h.mgr != nil {
+		if derr := h.mgr.DisableTun(ctx); derr != nil {
+			log.Printf("[desktop] disable tun: %v", derr)
+		}
+	}
 	if merr := h.mgr.Close(); err == nil {
 		err = merr
 	}
