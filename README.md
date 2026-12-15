@@ -326,6 +326,41 @@ CGO_ENABLED=0 go build -tags embedui -o ctf-pentest ./cmd/ctf-pentest
 
 **常用参数**：`./start.sh -addr :8787 -proxy :8788`（`-addr` 前端+API，`-proxy` 流量录制代理）。启动脚本会把参数原样透传给 `ctf-pentest`。
 
+### TUN 透明代理（整机，Windows 桌面端）
+
+Windows 桌面版在「系统设置 → 出口代理」下方提供 **TUN 透明代理（整机）** 卡片，用受管 `mihomo` 进程的 TUN 模式接管整机 IPv4/IPv6 流量与 DNS，让原始 TCP/UDP（如 `ssh`/`nc`/`nmap`/fscan 端口扫描、`service-conn`、FTP 爆破等不读 `HTTP_PROXY` 的工具）也强制经当前全局代理/代理池出网。Linux/Docker/macOS 不提供该功能（接口返回 `unsupported_platform`）。
+
+**使用前提（不会自动联网下载）：**
+
+1. 自备 `mihomo.exe`（版本需 `>= 1.19.0`）与同目录的 `wintun.dll`，放到以下任一位置（按优先级）：
+   `CTF_PENTEST_MIHOMO_PATH` 环境变量 → 设置项 `tun_mihomo_path`（卡片内「保存路径」）→ 应用 exe 同目录 `mihomo.exe` → exe 同目录 `build\bin\mihomo.exe` → `PATH` 中的 `mihomo.exe`。
+2. 已在出口代理池中配置可用的全局代理（或旧版 `global_proxy`）；未配置时开启会被拒绝（`no_upstream_proxy`）。
+3. 开启时通过 UAC 授权一个有管理员权限的独立 helper（同一 exe 的 `--tun-helper` 模式）托管 mihomo 并创建/撤销 TUN 路由；主程序本身保持普通权限。
+
+**行为与边界：**
+
+- **整机接管**：开启后除回环（`127.0.0.0/8`、`::1`）与本机控制/转发器通道外，所有出网流量（含内网网段）走当前全局代理/代理池；代理池 active 切换时经 controller 切换节点，无需重启 TUN。
+- **Fail-closed**：TUN 开启期间不允许清空全局代理（`POST /api/egress/direct`、清空 `global_proxy`、删除/禁用最后一个池成员、导入空池等均返回 409 `tun_active_requires_proxy`）；代理不可用时连接直接失败，不会静默直连。
+- **还原度与例外**：代理池条目映射为 mihomo 原生 `http/https/socks5` 节点；本地回环代理（如 `127.0.0.1:7897`）按其监听端口反查进程并写 `PROCESS-NAME/PATH → DIRECT` 防环，查不到进程会拒绝开启（`local_proxy_process_unresolved`）。LLM 保持现有直连/专用代理策略（LLM base URL 主机与 LLM 代理端点/进程加入 DIRECT 例外，不经过代理池）；**其余独立代理配置**（`web_search_proxy`、更新代理、搜索引擎/资产导入请求里的 proxy、自定义 HTTP 工具 `spec.Proxy`）在 TUN 开启时被忽略，统一走当前全局代理。
+- **DNS**：使用 `dns-mode: native` 把系统 DNS 指向 TUN，由 mihomo 经代理 DoH/DoT 解析（`redir-host`，工具看到真实 IP）；直接发往外部 :53 的原始 UDP DNS 会被阻断，子域枚举/资产 DNS 探测在 TUN 开启时改走 mihomo 本地 DNS 监听（仍经代理）。应用自带 DoH/DoT 作为普通 TCP 经代理。
+- **UDP**：v1 不代理非 DNS 的 UDP（上游可能是纯 HTTP 代理），一律 REJECT；QUIC 会自动回退 TCP，其他依赖 UDP 的业务在 TUN 开启期间不可用。
+- **已知限制**：不做内核级 kill switch。mihomo/helper 异常退出时 Windows 可能短暂恢复默认路由直连；helper 会按 1s/2s/4s 重启 mihomo 最多 3 次并在失败时置错误状态，主程序轮询状态并显示错误。启动时若发现上次残留的 helper 会先尝试验证并关闭，无法关闭时进入 `stale_tun_helper` 并阻止再次开启。
+- 关闭 TUN、退出应用或结束 helper 后会自动恢复系统网卡与路由；应用重启后 TUN 默认关闭（不自动开启，避免无预期 UAC 弹窗）。
+- 接口：`GET /api/tun/status`、`POST /api/tun/enable`、`POST /api/tun/disable`、`PUT /api/tun/settings`。
+
+**Windows 真机手工验收清单（自动化测试不覆盖真实 TUN/UAC/mihomo）：**
+
+1. 未配置全局代理时开启 → 拒绝并提示 `no_upstream_proxy`。
+2. 放置 `mihomo.exe` + `wintun.dll` → 开启 → UAC 授权后状态 `active`；取消 UAC → `elevation_cancelled` 且系统网络不受影响。
+3. `curl ifconfig.me`、浏览器、`nslookup` 均显示代理出口 IP 且解析结果为真实 IP；系统 DNS 经代理 DoH/DoT。
+4. `service-conn`、`nc`、fscan 端口扫描、Bash 内 `python socket` 均经代理；代理日志无直连目标。
+5. 本地回环上游（如 `127.0.0.1:7897`）与远端 http/socks5 上游各验一次：无路由回环/DNS 递归，PROCESS 规则命中日志可见。
+6. 非 DNS UDP（QUIC/自定义 UDP）被阻断；HTTPS 可回退 TCP；外部原始 UDP 53 被阻断；子域枚举经 mihomo 本地 DNS 正常。
+7. 代理池手动/健康/轮换切换出口立即变化；池成员增删触发配置同步；全部不健康时流量阻断/502；点「直连」/清空代理/删最后一个成员被 409 拒绝。
+8. LLM 直连与 LLM 专用代理两种配置均不经全局代理池；`web_search_proxy` 等独立代理被忽略并走统一出口。
+9. 关闭 TUN / 退出应用 / 结束 helper 后网卡与路由恢复；强杀应用后重启能清理残留 helper 或明确报 `stale_tun_helper`。
+10. 缺失 mihomo 或 `wintun.dll` 返回可读错误与放置说明，不自动联网下载。
+
 ### 可选的 HTTP Basic Auth 访问验证
 
 在 **系统配置 → HTTP Basic Auth** 中填写独立的验证用户名和密码，打开「启用访问验证」并点击「保存访问验证」。默认关闭，保存后立即生效，无需重启；密码至少 8 位、最多 72 字节，用户名不能包含冒号。
