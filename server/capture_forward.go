@@ -47,7 +47,7 @@ func newCaptureForwardProxy(m *Manager) (*dynamicForwardProxy, error) {
 	// Consulted only when the resolved upstream is empty: direct when no global
 	// proxy is configured. (While capturing, the MITM is always the upstream.)
 	fp.direct = func() bool {
-		return m == nil || strings.TrimSpace(m.GlobalProxy()) == ""
+		return m == nil || m.forwardDirectAllowed()
 	}
 	return fp, nil
 }

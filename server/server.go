@@ -26,6 +26,7 @@ import (
 	"github.com/Quneice/CTF-PEA/db"
 	"github.com/Quneice/CTF-PEA/intercept"
 	"github.com/Quneice/CTF-PEA/intercept/jev"
+	"github.com/Quneice/CTF-PEA/internal/tunproxy"
 	"github.com/Quneice/CTF-PEA/llmpool"
 	"github.com/Quneice/CTF-PEA/llmrec"
 	ndaylib "github.com/Quneice/CTF-PEA/nday"
@@ -48,12 +49,12 @@ type Server struct {
 	m           *Manager
 	engine      *Engine
 	ctx         context.Context
-	dataDir    string
-	fuzzMu     sync.Mutex
-	fuzz       *fuzzRegistry
-	metricsMu  sync.Mutex
-	lastCPUUse uint64
-	lastCPUAt  time.Time
+	dataDir     string
+	fuzzMu      sync.Mutex
+	fuzz        *fuzzRegistry
+	metricsMu   sync.Mutex
+	lastCPUUse  uint64
+	lastCPUAt   time.Time
 
 	// Local Nday knowledge index. Files stay in ndayRoot; nday lives under dataDir.
 	ndayMu      sync.Mutex
@@ -323,7 +324,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
-		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
+		wireTools(m.pg, domainReg)        // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		s.ensureInternalAssetToolSchema() // 老库 insert_assets schema 补 network_position
 		// 绑定任务的对话使用该任务真实的 ExplorationStore,任务域工具不再因
 		// task-less 注册表而报“需要任务上下文”。
@@ -1180,6 +1181,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/egress/ip", s.getCurrentEgress)
 	// 出口代理全部不可用时，用户确认风险后临时直连（持久化，可在代理池重新激活代理）。
 	mux.HandleFunc("POST /api/egress/direct", s.setEgressDirect)
+	// TUN 透明代理（托管 mihomo，仅 Windows 桌面端）。
+	mux.HandleFunc("GET /api/tun/status", s.getTunStatus)
+	mux.HandleFunc("POST /api/tun/enable", s.enableTun)
+	mux.HandleFunc("POST /api/tun/disable", s.disableTun)
+	mux.HandleFunc("PUT /api/tun/settings", s.putTunSettings)
 	mux.HandleFunc("GET /api/settings/proxy-pool", s.getProxyPool)
 	mux.HandleFunc("POST /api/settings/proxy-pool/import", s.importProxyPool)
 	mux.HandleFunc("PUT /api/settings/proxy-pool/{id}", s.updateProxyPool)
@@ -4246,6 +4252,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		// Validation failure (bad scheme/host) is a client error, not a 500.
 		if err := s.m.SetGlobalProxy(globalProxyValue); err != nil {
+			if errors.Is(err, ErrTunActiveRequiresProxy) {
+				writeTunErr(w, http.StatusConflict, tunproxy.CodeTunActiveRequiresProxy, err.Error())
+				return
+			}
 			writeErr(w, 400, err.Error())
 			return
 		}
