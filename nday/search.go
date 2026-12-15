@@ -45,7 +45,8 @@ type SearchResult struct {
 	Items []DocSummary `json:"items"`
 }
 
-// Search uses FTS5 trigram for >=3 runes and a LIKE fallback for shorter queries.
+// Search splits the query on whitespace and ANDs every term: terms with at least
+// 3 runes use FTS5 trigram, shorter terms use LIKE across the indexed columns.
 // FTS operators in user input are always quoted, never interpreted.
 func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 	if q.Page <= 0 {
@@ -57,9 +58,8 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 	if q.PageSize > 100 {
 		q.PageSize = 100
 	}
-	text := strings.TrimSpace(q.Q)
-	fts := ftsQuery(text)
-	useFTS := fts != "" && utf8.RuneCountInString(text) >= 3
+	ftsTerms, likeTerms := splitSearchTerms(searchTerms(q.Q))
+	useFTS := len(ftsTerms) > 0
 
 	from := "docs d"
 	var where []string
@@ -67,9 +67,10 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 	if useFTS {
 		from = "docs_fts JOIN docs d ON d.id=docs_fts.rowid"
 		where = append(where, "docs_fts MATCH ?")
-		args = append(args, fts)
-	} else if text != "" {
-		like := "%" + likeEsc(text) + "%"
+		args = append(args, ftsQuery(ftsTerms))
+	}
+	for _, term := range likeTerms {
+		like := "%" + likeEsc(term) + "%"
 		where = append(where, `(d.title LIKE ? ESCAPE '\' OR d.vendor LIKE ? ESCAPE '\' OR d.category LIKE ? ESCAPE '\' OR d.cve LIKE ? ESCAPE '\' OR d.tags LIKE ? ESCAPE '\' OR d.body LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like, like, like, like)
 	}
@@ -182,17 +183,41 @@ rel_path,body,excerpt,related_files,size,mtime FROM docs WHERE id=?1`, id).Scan(
 	return &d, nil
 }
 
-func ftsQuery(q string) string {
+// searchTerms splits a query on whitespace and strips double quotes, which FTS5
+// would otherwise interpret as syntax.
+func searchTerms(q string) []string {
 	fields := strings.Fields(q)
-	terms := make([]string, 0, len(fields))
+	out := make([]string, 0, len(fields))
 	for _, f := range fields {
 		f = strings.ReplaceAll(f, `"`, "")
-		if f == "" {
-			continue
+		if f != "" {
+			out = append(out, f)
 		}
-		terms = append(terms, `"`+f+`"`)
 	}
-	return strings.Join(terms, " AND ")
+	return out
+}
+
+// splitSearchTerms routes each term to FTS5 trigram when it has at least 3
+// runes, or to a LIKE constraint when it is shorter (trigram cannot match 1-2
+// rune terms).
+func splitSearchTerms(terms []string) (fts, like []string) {
+	for _, t := range terms {
+		if utf8.RuneCountInString(t) >= 3 {
+			fts = append(fts, t)
+		} else {
+			like = append(like, t)
+		}
+	}
+	return fts, like
+}
+
+// ftsQuery quotes each pre-cleaned term and ANDs them together.
+func ftsQuery(terms []string) string {
+	quoted := make([]string, 0, len(terms))
+	for _, t := range terms {
+		quoted = append(quoted, `"`+t+`"`)
+	}
+	return strings.Join(quoted, " AND ")
 }
 
 func likeEsc(s string) string {

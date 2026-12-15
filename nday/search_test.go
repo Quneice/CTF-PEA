@@ -61,6 +61,41 @@ func TestNdaySearchChineseAndCVE(t *testing.T) {
 	}
 }
 
+func TestNdaySearchMultiTermShortAndLong(t *testing.T) {
+	s := testStore(t)
+	syncFixture(t, s)
+
+	cases := []struct {
+		name  string
+		q     string
+		total int
+		title string
+	}{
+		{"all short terms", "华天 注入", 1, "huatian-workFlowService-sqli"},
+		{"short term with long fts term", "WordPress 注入", 1, "CVE-2017-5487 用户信息泄漏"},
+		{"long chinese term plus short term", "SQL注入 泄漏", 1, "CVE-2017-5487 用户信息泄漏"},
+		{"quoted long term plus short term", `"WordPress" 注入`, 1, "CVE-2017-5487 用户信息泄漏"},
+		{"multiple long terms", "Confluence Remote", 1, "Confluence - Remote Code Execution"},
+		{"terms in different docs do not match", "WordPress 华天", 0, ""},
+		{"short terms in different docs do not match", "华天 泄漏", 0, ""},
+		{"literal underscore in short term is escaped", "W_ 注入", 0, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := s.Search(SearchQuery{Q: tc.q, Page: 1, PageSize: 20})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Total != tc.total {
+				t.Fatalf("search %q total = %d, want %d (items=%+v)", tc.q, res.Total, tc.total, res.Items)
+			}
+			if tc.title != "" && (len(res.Items) == 0 || res.Items[0].Title != tc.title) {
+				t.Fatalf("search %q items = %+v, want title %q", tc.q, res.Items, tc.title)
+			}
+		})
+	}
+}
+
 func TestNdaySearchFiltersAndPagination(t *testing.T) {
 	s := testStore(t)
 	syncFixture(t, s)

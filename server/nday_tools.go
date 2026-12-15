@@ -217,7 +217,8 @@ func nonNilStrings(in []string) []string {
 
 var ndaySeedMu sync.Mutex
 
-// seedNdayTools seeds the Nday tool rows and their default bindings once.
+// seedNdayTools seeds the Nday tool rows and their default bindings once, plus
+// the v3 one-shot migration that binds the knowledge tools to phase agents.
 // Existing user edits to descriptions/bindings are preserved afterwards.
 func (s *Server) seedNdayTools() {
 	if s.m == nil || s.m.pg == nil {
@@ -226,19 +227,27 @@ func (s *Server) seedNdayTools() {
 	ndaySeedMu.Lock()
 	defer ndaySeedMu.Unlock()
 	const flag = "nday_tools_seed_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
+	if v, _, _ := s.m.pg.GetSetting(flag); v != "true" {
+		// 新库默认绑定：通用 agent + 需要漏洞案例检索的阶段 agent。
+		agents := json.RawMessage(`["worker","planner","pentest","auto","recon","vuln_test","exploit"]`)
+		for _, tool := range s.ndayHostTools() {
+			schema, _ := json.Marshal(tool.InputSchema())
+			if err := s.m.pg.SeedTool(tool.Name(), tool.Description(), schema, agents); err != nil {
+				continue
+			}
+			for _, key := range []string{"worker", "planner", "pentest", "auto", "recon", "vuln_test", "exploit"} {
+				_ = s.m.pg.AddAgentToToolBinding(key, []string{tool.Name()})
+			}
+		}
+		_ = s.m.pg.SetSetting(flag, "true")
 	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
-	agents := json.RawMessage(`["worker","planner","pentest","auto"]`)
-	for _, tool := range s.ndayHostTools() {
-		schema, _ := json.Marshal(tool.InputSchema())
-		if err := s.m.pg.SeedTool(tool.Name(), tool.Description(), schema, agents); err != nil {
-			continue
+	// v3: 老库 v1 已烧，补绑知识库检索工具到侦察/漏洞测试/漏洞利用阶段。
+	const phaseFlag = "phase_agents_tool_bindings_v3"
+	if v, _, _ := s.m.pg.GetSetting(phaseFlag); v != "true" {
+		for _, key := range []string{"recon", "vuln_test", "exploit"} {
+			_ = s.m.pg.AddAgentToToolBinding(key, []string{"nday_search", "nday_get_doc"})
 		}
-		for _, key := range []string{"worker", "planner", "pentest", "auto"} {
-			_ = s.m.pg.AddAgentToToolBinding(key, []string{tool.Name()})
-		}
+		_ = s.m.pg.SetSetting(phaseFlag, "true")
 	}
 }
 

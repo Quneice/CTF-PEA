@@ -87,7 +87,7 @@ func TestNdayToolsSeededAndBound(t *testing.T) {
 		if err != nil || tool == nil {
 			t.Fatalf("tool %s not seeded: %v", key, err)
 		}
-		for _, agent := range []string{"worker", "planner", "pentest", "auto"} {
+		for _, agent := range []string{"worker", "planner", "pentest", "auto", "recon", "vuln_test", "exploit"} {
 			found := false
 			for _, a := range tool.Agents {
 				if a == agent {
@@ -99,5 +99,59 @@ func TestNdayToolsSeededAndBound(t *testing.T) {
 				t.Fatalf("tool %s not bound to %s: %v", key, agent, tool.Agents)
 			}
 		}
+		for _, agent := range []string{"privesc", "lateral", "cleanup"} {
+			for _, a := range tool.Agents {
+				if a == agent {
+					t.Fatalf("tool %s must not be bound to %s: %v", key, agent, tool.Agents)
+				}
+			}
+		}
+	}
+}
+
+func toolAgentsContain(agents []string, want string) bool {
+	for _, a := range agents {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNdayPhaseToolBindingsMigrateV3(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	legacy := json.RawMessage(`["worker","planner","pentest","auto"]`)
+	for _, key := range []string{"nday_search", "nday_get_doc"} {
+		if err := d.SeedTool(key, "", json.RawMessage(`{}`), legacy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.SetSetting("nday_tools_seed_v1", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSetting("phase_agents_tool_bindings_v2", "true"); err != nil {
+		t.Fatal(err)
+	}
+	s.seedNdayTools()
+	s.seedNdayTools() // idempotent: no duplicate phase entries
+
+	for _, key := range []string{"nday_search", "nday_get_doc"} {
+		tool, err := d.GetTool(key)
+		if err != nil || tool == nil {
+			t.Fatalf("tool %s missing: %v", key, err)
+		}
+		for _, agent := range []string{"worker", "planner", "pentest", "auto", "recon", "vuln_test", "exploit"} {
+			if !toolAgentsContain(tool.Agents, agent) {
+				t.Fatalf("%s not bound to %s: %v", key, agent, tool.Agents)
+			}
+		}
+		for _, agent := range []string{"privesc", "lateral", "cleanup"} {
+			if toolAgentsContain(tool.Agents, agent) {
+				t.Fatalf("%s unexpectedly bound to %s: %v", key, agent, tool.Agents)
+			}
+		}
+	}
+	if v, _, _ := d.GetSetting("phase_agents_tool_bindings_v3"); v != "true" {
+		t.Fatalf("phase_agents_tool_bindings_v3 = %q, want true", v)
 	}
 }
