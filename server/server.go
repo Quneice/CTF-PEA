@@ -642,6 +642,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	if t := s.m.ActiveTask(); t != nil {
 		t.Notify()
 	}
+	s.m.syncTunConfigIfActive(context.Background())
 	return nil
 }
 

@@ -101,7 +101,7 @@ func (s *Server) importEngineSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("%s 尚未配置凭据(设置页填写后重试)", engine))
 		return
 	}
-	client, err := engineClient(body.Proxy)
+	client, err := engineClient(s.featureProxy(body.Proxy))
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

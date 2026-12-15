@@ -226,7 +226,7 @@ func (s *Server) testSearchEngine(w http.ResponseWriter, r *http.Request) {
 		target := "example.com"
 		query, _ = assetimport.SimpleQuery(engine, target)
 	}
-	client, err := engineClient(body.Proxy)
+	client, err := engineClient(s.featureProxy(body.Proxy))
 	if err != nil {
 		fail("%v", err)
 		return

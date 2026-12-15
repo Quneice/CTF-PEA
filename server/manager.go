@@ -22,6 +22,7 @@ import (
 	"github.com/Quneice/CTF-PEA/enrich"
 	"github.com/Quneice/CTF-PEA/guard"
 	"github.com/Quneice/CTF-PEA/intercept"
+	"github.com/Quneice/CTF-PEA/internal/tunproxy"
 	"github.com/Quneice/CTF-PEA/traffic"
 )
 
@@ -311,6 +312,8 @@ type Manager struct {
 	// tunRequireProxy is read without locks on hot proxy paths.
 	tun             *tunManager
 	tunRequireProxy atomic.Bool
+	// tunResolveLocalProcess is injectable for tests; nil uses Windows netstat.
+	tunResolveLocalProcess func(context.Context, int) (tunproxy.LocalProcess, error)
 	// captureForwardProxy is the agent-Bash-only forwarder: it resolves the
 	// current capture state per connection, so flipping the capture switch
 	// reroutes running scripts between the MITM and global/direct without
@@ -840,7 +843,9 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	}
 	// 搜索流量统一走本地转发器；仅当旧配置仍显式给出代理时才覆盖。
 	searchProxy := strings.TrimSpace(proxy)
-	if searchProxy == "" {
+	if m.TunRequiresProxy() {
+		searchProxy = m.tunUnifiedProxyAddr()
+	} else if searchProxy == "" {
 		searchProxy = m.ForwardProxyAddr()
 	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: searchProxy}
@@ -1173,6 +1178,7 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	}
 	m.syncBrowserMCPProxy()
 	m.invalidateEgressCache()
+	m.syncTunConfigIfActive(context.Background())
 	return nil
 }
 

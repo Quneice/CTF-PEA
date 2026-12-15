@@ -472,6 +472,9 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
 // (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
 func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
+	if s.m != nil && s.m.TunRequiresProxy() && !spec.UseRecordingProxy {
+		spec.Proxy = s.m.tunUnifiedProxyAddr()
+	}
 	proxyStr := strings.TrimSpace(spec.Proxy)
 	var caFile string
 	if spec.UseRecordingProxy {

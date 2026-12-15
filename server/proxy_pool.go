@@ -342,7 +342,11 @@ func (m *Manager) applyActiveProxyLockedWithHealth(id, reason string, allowUnhea
 	if m.pg != nil {
 		m.syncBrowserMCPProxy()
 	}
-	return m.persistProxyPoolLocked()
+	if err := m.persistProxyPoolLocked(); err != nil {
+		return err
+	}
+	m.tunOnActiveChanged(id)
+	return nil
 }
 
 func (m *Manager) selectHealthyLocked(exclude string) string {
@@ -844,6 +848,7 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 	// Probe imported/unchecked entries before any pool-wide pause decision. The
 	// task state is untouched until this round has completed.
 	s.proxyPoolTick()
+	s.m.syncTunConfigIfActive(r.Context())
 	entriesOut, activeOut, logs := s.m.ProxyPoolSnapshot()
 	writeJSON(w, 200, map[string]any{"entries": entriesOut, "active_id": activeOut, "switch_log": logs, "errors": errs})
 }
@@ -1041,6 +1046,7 @@ func (s *Server) updateProxyPool(w http.ResponseWriter, r *http.Request) {
 		if recoverPaused {
 			s.proxyReconnectSuccessWithGuards(proxyGuards, nil)
 		}
+		s.m.syncTunConfigIfActive(r.Context())
 		writeJSON(w, 200, map[string]any{"entry": out})
 		return
 	}
@@ -1147,6 +1153,7 @@ func (s *Server) deleteProxyPool(w http.ResponseWriter, r *http.Request) {
 	if recoverPaused {
 		s.proxyReconnectSuccessWithGuards(proxyGuards, nil)
 	}
+	s.m.syncTunConfigIfActive(r.Context())
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

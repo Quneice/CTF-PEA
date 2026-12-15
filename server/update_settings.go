@@ -78,6 +78,7 @@ func (s *Server) updateClient() (*http.Client, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	client, err := selfupdate.NewClient(cfg.Proxy)
-	return client, cfg.Proxy, err
+	proxy := s.effectiveUpdateProxy(cfg.Proxy)
+	client, err := selfupdate.NewClient(proxy)
+	return client, proxy, err
 }

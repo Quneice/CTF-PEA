@@ -24,6 +24,7 @@ type fakeTunControl struct {
 	shutdowns  int
 	selects    []string
 	syncs      []string
+	syncErr    error
 	shutdownEr error
 }
 
@@ -41,6 +42,9 @@ func (f *fakeTunControl) Select(_ context.Context, node string) error {
 func (f *fakeTunControl) Sync(_ context.Context, path string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.syncErr != nil {
+		return f.syncErr
+	}
 	f.syncs = append(f.syncs, path)
 	return nil
 }

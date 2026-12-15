@@ -64,10 +64,11 @@ type tunManager struct {
 	mu             sync.Mutex
 	status         tunproxy.Status
 	desired        bool
-	ctl            tunproxy.Control
-	info           tunproxy.BinaryInfo
-	controllerAddr string
-	dnsListenAddr  string
+	ctl              tunproxy.Control
+	info             tunproxy.BinaryInfo
+	controllerAddr   string
+	dnsListenAddr    string
+	controllerSecret string
 
 	now            func() time.Time
 	tokenFn        func() (string, error)
@@ -120,6 +121,24 @@ func (m *Manager) forwardDirectAllowed() bool {
 
 func (m *Manager) tunDataDir() string {
 	return filepath.Join(m.dir, "tun")
+}
+
+// TunDNSStatePath is the non-secret state file the sidecar reads to discover
+// mihomo's local DNS listener while TUN is active.
+func (m *Manager) TunDNSStatePath() string {
+	return filepath.Join(m.tunDataDir(), "dns-state.json")
+}
+
+type tunDNSState struct {
+	Active  bool   `json:"active"`
+	DNSAddr string `json:"dns_addr"`
+}
+
+func (m *Manager) writeTunDNSState(active bool, dnsAddr string) {
+	if m == nil || strings.TrimSpace(m.dir) == "" {
+		return
+	}
+	_ = tunproxy.WritePrivateJSON(m.TunDNSStatePath(), tunDNSState{Active: active, DNSAddr: strings.TrimSpace(dnsAddr)})
 }
 
 func (m *Manager) tunConfiguredPath() string {
@@ -180,6 +199,7 @@ func (tm *tunManager) fail(err error) (tunproxy.Status, error) {
 	tm.status.Error = maskSecrets(te.Message)
 	tm.mu.Unlock()
 	tm.m.tunRequireProxy.Store(false)
+	tm.m.writeTunDNSState(false, "")
 	return tm.m.TunStatus(), te
 }
 
@@ -332,9 +352,11 @@ func (m *Manager) EnableTun(ctx context.Context) (tunproxy.Status, error) {
 	tm.info = info
 	tm.controllerAddr = controllerAddr
 	tm.dnsListenAddr = dnsAddr
+	tm.controllerSecret = secret
 	tm.status = st
 	tm.desired = true
 	tm.mu.Unlock()
+	m.writeTunDNSState(true, st.DNSAddr)
 	m.invalidateEgressCache()
 	return m.TunStatus(), nil
 }
@@ -356,6 +378,7 @@ func (m *Manager) DisableTun(ctx context.Context) error {
 	tm.status = tunproxy.Status{Supported: supported, State: tunproxy.StateDisabled}
 	tm.mu.Unlock()
 	m.tunRequireProxy.Store(false)
+	m.writeTunDNSState(false, "")
 	_ = tunproxy.RemoveFile(filepath.Join(m.tunDataDir(), "helper-request.json"))
 	var err error
 	if ctl != nil {

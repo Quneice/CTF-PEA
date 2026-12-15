@@ -107,7 +107,7 @@ func Boot(ctx context.Context, opts BootOptions) (*BootHandle, error) {
 	})
 
 	// The sidecar is optional: a missing binary must not block CTF-P startup.
-	tools, toolErr := StartToolService(ctx, ToolsDataDir(), false, mgr.ForwardProxyAddr())
+	tools, toolErr := StartToolService(ctx, ToolsDataDir(), false, mgr.ForwardProxyAddr(), mgr.TunDNSStatePath())
 	if toolErr != nil {
 		log.Printf("[desktop] 渗透工具服务未启动: %v", toolErr)
 	}
