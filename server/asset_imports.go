@@ -112,10 +112,11 @@ func (s *Server) importEngineSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	truncated := false
 	if len(res.Records) > assetImportPreviewCap {
 		res.Records = res.Records[:assetImportPreviewCap]
+		truncated = true
 	}
-	truncated := res.Total > int64(len(res.Records))
 	s.markPreexisting(res.Records)
 	writeJSON(w, 200, map[string]any{
 		"total": res.Total, "records": res.Records, "truncated": truncated,

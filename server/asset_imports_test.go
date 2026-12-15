@@ -94,6 +94,9 @@ func TestEngineSearchEndpoint(t *testing.T) {
 	if out.Total != 90 || len(out.Records) != 1 {
 		t.Fatalf("search result: %+v", out)
 	}
+	if out.Truncated {
+		t.Fatalf("total > page size must not be reported as preview truncation: %+v", out)
+	}
 	if out.Records[0]["preexisting"] != true {
 		t.Fatalf("preexisting flag missing: %v", out.Records[0])
 	}
@@ -108,6 +111,47 @@ func TestEngineSearchEndpoint(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("search must not write assets: %d", n)
 	}
+}
+
+// TestEngineSearchTruncatedOnlyWhenPreviewCapped: truncated=true only when the
+// preview cap actually drops records returned by the adapter.
+func TestEngineSearchTruncatedOnlyWhenPreviewCapped(t *testing.T) {
+	oldCap := assetImportPreviewCap
+	assetImportPreviewCap = 1
+	defer func() { assetImportPreviewCap = oldCap }()
+
+	s, pg := importTestServer(t)
+	mux := importMux(s)
+	s.putSearchEngines(httptest.NewRecorder(), httptest.NewRequest("PUT", "/x",
+		strings.NewReader(`{"fofa":{"email":"ops@example.com","key":"search-key-vv11"}}`)))
+
+	const twoRows = `{"error":false,"errmsg":"","size":2,"results":[` +
+		`["a.impcap.io","203.0.113.80","80","http","impcap.io","http://a.impcap.io/","A","nginx","","","","","","","","",""],` +
+		`["b.impcap.io","203.0.113.81","80","http","impcap.io","http://b.impcap.io/","B","nginx","","","","","","","","",""]]}`
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(twoRows)) //nolint:errcheck
+	}))
+	defer mock.Close()
+	s.searchEngineBases = map[string]string{"fofa": mock.URL}
+
+	req := httptest.NewRequest("POST", "/api/asset-imports/engines/fofa/search", strings.NewReader(`{"query":"domain=\"impcap.io\"","page":1,"size":100}`))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("search status: %d %s", w.Code, w.Body.String())
+	}
+	var out struct {
+		Total     int64            `json:"total"`
+		Records   []map[string]any `json:"records"`
+		Truncated bool             `json:"truncated"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Total != 2 || len(out.Records) != 1 || !out.Truncated {
+		t.Fatalf("cap truncation: total=%d records=%d truncated=%v", out.Total, len(out.Records), out.Truncated)
+	}
+	_ = pg
 }
 
 // TestImportEndpointRollback: import → counts → rollback deletes only the
