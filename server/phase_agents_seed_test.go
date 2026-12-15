@@ -347,6 +347,70 @@ func TestEnsurePhaseMCPGroupParamDiscover(t *testing.T) {
 	}
 }
 
+func TestEnsurePhaseMCPGroupFTPBrute(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if _, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	groupID, err := d.SaveMCP(&db.MCPServer{
+		Name: pentestToolsMCPName + " · 漏洞测试", Transport: "http", URL: "http://127.0.0.1:1",
+		Enabled: true, ToolFilter: []string{"pentest_sqlmap"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSetting("phase_agents_mcp_groups_v1", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedPhaseAgentMCPGroups(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range rows {
+		if m.ID != groupID {
+			continue
+		}
+		if !containsString(m.ToolFilter, "pentest_ftp_brute") {
+			t.Fatalf("ftp brute not added: %#v", m.ToolFilter)
+		}
+		if !containsString(m.ToolFilter, "pentest_sqlmap") {
+			t.Fatalf("existing filter lost: %#v", m.ToolFilter)
+		}
+	}
+	if v, _, _ := d.GetSetting("phase_agents_mcp_groups_ftp_brute_v1"); v != "true" {
+		t.Fatalf("migration flag = %q", v)
+	}
+}
+
+func TestEnsurePhaseMCPGroupFTPBruteKeepsEmptyFilter(t *testing.T) {
+	s, d, _ := newPhaseSeedServer(t)
+	if _, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	groupID, err := d.SaveMCP(&db.MCPServer{
+		Name: pentestToolsMCPName + " · 漏洞测试", Transport: "http", URL: "http://127.0.0.1:1",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ensurePhaseMCPGroupFTPBrute(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range rows {
+		if m.ID == groupID && len(m.ToolFilter) != 0 {
+			t.Fatalf("empty filter must stay empty: %#v", m.ToolFilter)
+		}
+	}
+}
+
 func TestEnsurePhaseMCPGroupListener(t *testing.T) {
 	s, d, _ := newPhaseSeedServer(t)
 	if _, err := d.SaveMCP(&db.MCPServer{Name: pentestToolsMCPName, Transport: "http", URL: "http://127.0.0.1:1", Enabled: true}); err != nil {

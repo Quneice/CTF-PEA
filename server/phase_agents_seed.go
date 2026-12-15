@@ -77,7 +77,7 @@ var phaseAgentMCPTools = map[string][]string{
 		"pentest_http_headers", "pentest_web_fingerprint", "pentest_dir_enum",
 		"pentest_param_discover",
 		"pentest_sqlmap", "pentest_ssti_jinja2", "pentest_packer_fuzzer", "pentest_listener",
-		"pentest_service_conn", "pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
+		"pentest_service_conn", "pentest_ftp_brute", "pentest_get_job", "pentest_cancel_job", "pentest_read_artifact",
 		"pentest_ssti_angularjs", "pentest_ssti_django", "pentest_ssti_ejs",
 		"pentest_ssti_erb", "pentest_ssti_fingerprint", "pentest_ssti_freemarker",
 		"pentest_ssti_go", "pentest_ssti_groovy", "pentest_ssti_handlebars",
@@ -450,6 +450,9 @@ func (s *Server) seedPhaseAgentMCPGroups() error {
 	if err := s.ensurePhaseMCPGroupParamDiscover(); err != nil {
 		return err
 	}
+	if err := s.ensurePhaseMCPGroupFTPBrute(); err != nil {
+		return err
+	}
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return nil
 	}
@@ -534,6 +537,42 @@ func (s *Server) ensurePhaseMCPGroupListener() error {
 func (s *Server) ensurePhaseMCPGroupParamDiscover() error {
 	const flag = "phase_agents_mcp_groups_param_discover_v1"
 	const tool = "pentest_param_discover"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	rows, err := s.m.pg.ListMCP()
+	if err != nil {
+		return err
+	}
+	byName := map[string]*db.MCPServer{}
+	for _, m := range rows {
+		byName[m.Name] = m
+	}
+	for phase, defaults := range phaseAgentMCPTools {
+		if !containsString(defaults, tool) {
+			continue
+		}
+		label := phaseAgentMCPGroupLabels[phase]
+		if label == "" {
+			label = phase
+		}
+		g := byName[pentestToolsMCPName+" · "+label]
+		if g == nil || len(g.ToolFilter) == 0 || containsString(g.ToolFilter, tool) {
+			continue
+		}
+		g.ToolFilter = append(g.ToolFilter, tool)
+		if _, err := s.m.pg.SaveMCP(g); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
+// ensurePhaseMCPGroupFTPBrute appends the FTP brute tool to phase groups seeded
+// before that tool existed. One-shot; empty (unfiltered) groups stay untouched.
+func (s *Server) ensurePhaseMCPGroupFTPBrute() error {
+	const flag = "phase_agents_mcp_groups_ftp_brute_v1"
+	const tool = "pentest_ftp_brute"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return nil
 	}
