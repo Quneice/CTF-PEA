@@ -35,6 +35,9 @@ func TestFOFASearch(t *testing.T) {
 		if q == "" {
 			t.Error("qbase64 empty")
 		}
+		if f := r.URL.Query().Get("fields"); strings.Contains(f, "lastupdatetime") {
+			t.Errorf("fields must not request lastupdatetime (FOFA 820001 on low-tier accounts): %q", f)
+		}
 		w.Write([]byte(sample(t, "fofa_search.json"))) //nolint:errcheck
 	}))
 	defer srv.Close()
@@ -74,8 +77,8 @@ func TestFOFASearch(t *testing.T) {
 	if r.Banner == "" || r.Extra["cert"] != "CN=www.example.io,Issuer=R3" || r.Favicon != "1234567890" {
 		t.Errorf("banner/cert/favicon: %+v extra=%v", r, r.Extra)
 	}
-	if r.LastSeen != "2026-11-30 09:00:00" {
-		t.Errorf("lastupdatetime: %+v", r)
+	if r.LastSeen != "" {
+		t.Errorf("LastSeen must stay empty without lastupdatetime: %+v", r)
 	}
 	// second record with empty fields stays zero-valued, not "0"/garbage
 	r2 := res.Records[1]

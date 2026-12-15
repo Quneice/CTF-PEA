@@ -16,11 +16,13 @@ func init() { register(fOfa{}) }
 
 // fOfa FOFA v1 search/all 接入。响应 results 是与 fields 参数同序的位置数组,
 // 字段顺序由 fofaFields 锁定,新增字段只能追加在尾部。
+// 不含 lastupdatetime:低等级账号查询该字段会返回 820001「没有权限搜索」。
+// 文件导入(CSV/xlsx)仍可按表头映射 LastSeen(见 parse.go)。
 type fOfa struct{}
 
 func (fOfa) Name() string { return "fofa" }
 
-const fofaFields = "host,ip,port,protocol,domain,link,title,server,icp,os,country_name,city,asn,org,banner,cert,favicon,lastupdatetime"
+const fofaFields = "host,ip,port,protocol,domain,link,title,server,icp,os,country_name,city,asn,org,banner,cert,favicon"
 
 func (fOfa) Search(ctx context.Context, base string, cred Credentials, query string, page, size int, hc *http.Client) (SearchResult, error) {
 	if cred.Email == "" || cred.Key == "" {
@@ -95,21 +97,20 @@ func fofaRowToRecord(row []any) EngineRecord {
 		}
 	}
 	r := EngineRecord{
-		IP:        get(1),
-		Protocol:  get(3),
-		Domain:    get(4),
-		Title:     get(6),
-		Server:    get(7),
-		ICP:       get(8),
-		OS:        get(9),
-		Country:   get(10),
-		City:      get(11),
-		ASN:       get(12),
-		Org:       get(13),
-		Banner:    get(14),
-		Favicon:   get(16),
-		LastSeen:  get(17),
-		Extra:     map[string]any{},
+		IP:       get(1),
+		Protocol: get(3),
+		Domain:   get(4),
+		Title:    get(6),
+		Server:   get(7),
+		ICP:      get(8),
+		OS:       get(9),
+		Country:  get(10),
+		City:     get(11),
+		ASN:      get(12),
+		Org:      get(13),
+		Banner:   get(14),
+		Favicon:  get(16),
+		Extra:    map[string]any{},
 	}
 	if p, err := strconv.Atoi(get(2)); err == nil {
 		r.Port = p
